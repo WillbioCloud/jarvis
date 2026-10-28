@@ -49,11 +49,14 @@ function isPathAllowed(targetPath: string): boolean {
 
     if (SENSITIVE_PATTERN.test(canonicalTarget)) return false;
 
-    // Raízes autorizadas: Desktop, Documentos, Downloads e Raiz do projeto (userData e home inteira NÃO permitidos)
+    // Raízes autorizadas: Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos e Raiz do projeto (userData e home inteira NÃO permitidos)
     const allowedRoots = [
       app.getPath('desktop'),
       app.getPath('documents'),
       app.getPath('downloads'),
+      app.getPath('pictures'),
+      app.getPath('music'),
+      app.getPath('videos'),
       getProjectRoot(),
     ];
 
@@ -167,6 +170,9 @@ export async function read_file(filePath: string): Promise<ToolResult<string>> {
         path.join(app.getPath('home'), 'OneDrive', 'Área de Trabalho'),
         app.getPath('documents'),
         app.getPath('downloads'),
+        app.getPath('pictures'),
+        app.getPath('music'),
+        app.getPath('videos'),
         getProjectRoot(),
       ];
       const searchName = path.basename(filePath.trim());
@@ -184,7 +190,7 @@ export async function read_file(filePath: string): Promise<ToolResult<string>> {
     if (!isPathAllowed(resolvedPath)) {
       return {
         success: false,
-        error: 'Acesso bloqueado: leitura permitida apenas no Desktop, Documentos, Downloads ou pasta do projeto.',
+        error: 'Acesso bloqueado: leitura permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.',
       };
     }
 
@@ -197,7 +203,7 @@ export async function read_file(filePath: string): Promise<ToolResult<string>> {
           if (files.length > 0) hint = ` Arquivos no Desktop: ${files.join(', ')}.`;
         }
       } catch {}
-      return { success: false, error: `Arquivo '${filePath}' não encontrado no Desktop/Documentos/Downloads nem no projeto.${hint}` };
+      return { success: false, error: `Arquivo '${filePath}' não encontrado no Desktop/Documentos/Downloads/Imagens/Músicas/Vídeos nem no projeto.${hint}` };
     }
 
     const stat = await fs.promises.stat(resolvedPath);
@@ -503,11 +509,11 @@ export async function open_folder(folderPath: string): Promise<ToolResult<{ path
       resolvedPath = path.resolve(raw);
     }
 
-    // Etapa 3.1.8: open_folder passa por isPathAllowed
+    // Etapa 3.1.8 e 3.3.2: open_folder passa por isPathAllowed
     if (!isPathAllowed(resolvedPath)) {
       return {
         success: false,
-        error: 'Acesso bloqueado: abertura de pastas permitida apenas no Desktop, Documentos, Downloads ou pasta do projeto.',
+        error: 'Acesso bloqueado: abertura de pastas permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.',
       };
     }
 
@@ -556,17 +562,21 @@ export async function list_directory(dirPath: string): Promise<ToolResult<{ path
       resolvedPath = app.getPath('documents');
     } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
       resolvedPath = app.getPath('pictures');
+    } else if (lower === 'music' || lower === 'músicas' || lower === 'musica') {
+      resolvedPath = app.getPath('music');
+    } else if (lower === 'videos' || lower === 'vídeos') {
+      resolvedPath = app.getPath('videos');
     } else if (lower === 'projeto' || lower === 'jarvis') {
       resolvedPath = getProjectRoot();
     } else if (raw) {
       resolvedPath = path.resolve(raw);
     }
 
-    // Etapa 3.1.8: list_directory passa por isPathAllowed
+    // Etapa 3.1.8 e 3.3.2: list_directory passa por isPathAllowed
     if (!isPathAllowed(resolvedPath)) {
       return {
         success: false,
-        error: 'Acesso bloqueado: listagem permitida apenas no Desktop, Documentos, Downloads ou pasta do projeto.',
+        error: 'Acesso bloqueado: listagem permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.',
       };
     }
 
