@@ -455,13 +455,23 @@ function parseActionTagArgs(rawArgs: string): Record<string, any> {
   return args;
 }
 
+export interface ExtractedActionTagsResult {
+  cleanText: string;
+  actions: Array<{ toolName: string; args: Record<string, any> }>;
+  hasUnclosedTag: boolean;
+  unclosedTagSnippet?: string;
+}
+
 /**
  * Extrai e remove tags de ação estilo <tool name="...">JSON</tool> ou [[ACTION:toolName, key:"value"]] do texto
+ * Garante que tags abertas/truncadas nunca vazem para o cleanText (TTS, UI ou histórico) (Etapa 3.1.2)
  */
-export function extractActionTags(text: string): { cleanText: string; actions: Array<{ toolName: string; args: Record<string, any> }> } {
+export function extractActionTags(text: string): ExtractedActionTagsResult {
   const actions: Array<{ toolName: string; args: Record<string, any> }> = [];
+  let hasUnclosedTag = false;
+  let unclosedTagSnippet: string | undefined = undefined;
 
-  // 1. Processar protocolo v2: <tool name="xyz">{JSON}</tool>
+  // 1. Processar protocolo v2 fechado: <tool name="xyz">{JSON}</tool>
   let workingText = text.replace(/<tool\s+name=["']([a-zA-Z0-9_]+)["']>([\s\S]*?)<\/tool>/gi, (_match, toolNameRaw, jsonBody) => {
     const toolName = (toolNameRaw || '').trim().toLowerCase();
     if (!ALLOWED_ACTION_TOOLS.has(toolName)) {
@@ -476,6 +486,14 @@ export function extractActionTags(text: string): { cleanText: string; actions: A
     }
     return '';
   });
+
+  // 1.1 Detectar e remover <tool aberto não fechado antes do fim da string
+  const unclosedToolMatch = workingText.match(/<tool\b[\s\S]*$/i);
+  if (unclosedToolMatch && unclosedToolMatch.index !== undefined) {
+    hasUnclosedTag = true;
+    unclosedTagSnippet = unclosedToolMatch[0].slice(0, 100);
+    workingText = workingText.slice(0, unclosedToolMatch.index);
+  }
 
   // 2. Processar protocolo legado: [[ACTION:toolName, key:"value", ...]] com scanner balanceado (tolerante a [ ], markdown e aspas)
   let result = '';
@@ -543,13 +561,32 @@ export function extractActionTags(text: string): { cleanText: string; actions: A
         }
         i = tagEnd;
         continue;
+      } else {
+        // Tag [[ACTION: não fechada antes do final do texto (truncamento)
+        hasUnclosedTag = true;
+        unclosedTagSnippet = workingText.slice(tagStart, tagStart + 100);
+        // Corta aqui para que a tag aberta nunca vá ao result (TTS, UI nem histórico)
+        break;
       }
     }
     result += workingText[i];
     i++;
   }
 
-  return { cleanText: result.trim(), actions };
+  // Sanitização final anti-vazamento de qualquer resquício
+  let cleanText = result.trim();
+  const residualActionIdx = cleanText.indexOf('[[ACTION:');
+  if (residualActionIdx !== -1) {
+    hasUnclosedTag = true;
+    cleanText = cleanText.slice(0, residualActionIdx).trim();
+  }
+  const residualToolIdx = cleanText.search(/<tool\b/i);
+  if (residualToolIdx !== -1) {
+    hasUnclosedTag = true;
+    cleanText = cleanText.slice(0, residualToolIdx).trim();
+  }
+
+  return { cleanText, actions, hasUnclosedTag, unclosedTagSnippet };
 }
 
 export function stripActionTags(text: string): string {
@@ -1806,7 +1843,7 @@ export class JarvisStreamService {
   /**
    * Extrai e remove tags de ação estilo [[ACTION:toolName, key:"value"]] do texto
    */
-  public extractActionTags(text: string): { cleanText: string; actions: Array<{ toolName: string; args: Record<string, any> }> } {
+  public extractActionTags(text: string): ExtractedActionTagsResult {
     return extractActionTags(text);
   }
 
@@ -3365,7 +3402,18 @@ export class JarvisStreamService {
       }
 
       // Executa ações declaradas por tags em spokenAnswer
-      const { cleanText: cleanSpoken, actions } = this.extractActionTags(spokenAnswer);
+      const extractedFinal = this.extractActionTags(spokenAnswer);
+      const { cleanText: cleanSpoken, actions, hasUnclosedTag, unclosedTagSnippet } = extractedFinal;
+
+      // Se a geração terminou com tag aberta, tratar como falha por truncamento e verbalizar (Etapa 3.1.2)
+      if (hasUnclosedTag) {
+        console.warn('[Jarvis Truncation Warning] Geração terminou com tag de ação aberta:', unclosedTagSnippet);
+        toolErrors.push({
+          toolName: 'geração',
+          error: 'resposta truncada antes do fechamento da tag de ação',
+        });
+      }
+
       const executedInStreamQuery = new Set(pendingActions.map(a => `${a.toolName}:${JSON.stringify(a.args)}`));
       for (const act of actions) {
         if (!executedInStreamQuery.has(`${act.toolName}:${JSON.stringify(act.args)}`)) {
@@ -3378,11 +3426,15 @@ export class JarvisStreamService {
         }
       }
 
-      // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4)
+      // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
       let outputText = cleanSpoken || fullText;
       if (toolErrors.length > 0) {
         const firstErr = toolErrors[0];
-        const actionDesc = firstErr.toolName === 'save_note' ? 'salvar a nota' : firstErr.toolName;
+        const actionDesc = firstErr.toolName === 'save_note'
+          ? 'salvar a nota'
+          : firstErr.toolName === 'geração'
+          ? 'concluir o comando'
+          : firstErr.toolName;
         const errDetail = firstErr.error.replace(/^(?:Erro|Falha|Exceção)(?:\s*ao\s*|\s*:\s*|\s*)/i, '');
         const errorFeedback = `Senhor, não consegui ${actionDesc}: ${errDetail}.`;
         console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
@@ -3852,7 +3904,18 @@ export class JarvisStreamService {
       }
 
       // Executa ações emitidas por tags válidas
-      const { cleanText: cleanSpoken, actions } = this.extractActionTags(spokenAnswer);
+      const extractedFinal = this.extractActionTags(spokenAnswer);
+      const { cleanText: cleanSpoken, actions, hasUnclosedTag, unclosedTagSnippet } = extractedFinal;
+
+      // Se a geração terminou com tag aberta, tratar como falha por truncamento e verbalizar (Etapa 3.1.2)
+      if (hasUnclosedTag) {
+        console.warn('[Jarvis Truncation Warning] Geração terminou com tag de ação aberta:', unclosedTagSnippet);
+        toolErrors.push({
+          toolName: 'geração',
+          error: 'resposta truncada antes do fechamento da tag de ação',
+        });
+      }
+
       const executedInStreamAudio = new Set(pendingActions.map(a => `${a.toolName}:${JSON.stringify(a.args)}`));
       for (const act of actions) {
         if (!executedInStreamAudio.has(`${act.toolName}:${JSON.stringify(act.args)}`)) {
@@ -3865,11 +3928,15 @@ export class JarvisStreamService {
         }
       }
 
-      // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4)
+      // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
       let outputSpoken = cleanSpoken;
       if (toolErrors.length > 0) {
         const firstErr = toolErrors[0];
-        const actionDesc = firstErr.toolName === 'save_note' ? 'salvar a nota' : firstErr.toolName;
+        const actionDesc = firstErr.toolName === 'save_note'
+          ? 'salvar a nota'
+          : firstErr.toolName === 'geração'
+          ? 'concluir o comando'
+          : firstErr.toolName;
         const errDetail = firstErr.error.replace(/^(?:Erro|Falha|Exceção)(?:\s*ao\s*|\s*:\s*|\s*)/i, '');
         const errorFeedback = `Senhor, não consegui ${actionDesc}: ${errDetail}.`;
         console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
