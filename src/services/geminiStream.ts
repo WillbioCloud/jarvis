@@ -891,7 +891,7 @@ export class JarvisStreamService {
       "As ferramentas só devem ser invocadas quando estritamente necessárias para atender ao pedido do Senhor. " +
       "NUNCA use placeholders fictícios (como 'nome', 'url', 'termo'); utilize sempre dados reais da interação. " +
       "Ferramentas disponíveis: " +
-      "[[ACTION:save_note, title:\"Título\", content:\"Conteúdo em Markdown\", kind:\"note\"|\"recipe\"|\"document\"|\"reference\"]] " +
+      "[[ACTION:save_note, title:\"Título\", content:\"Conteúdo em Markdown\", useLastContent:true, kind:\"note\"|\"recipe\"|\"document\"|\"reference\"]] " +
       "[[ACTION:list_notes]] [[ACTION:show_notes]] " +
       "[[ACTION:set_reminder, message:\"texto\", delayMs:60000, type:\"reminder\"|\"appointment\"]] [[ACTION:list_reminders]] [[ACTION:show_reminders]] " +
       "[[ACTION:search_web, query:\"termo real\"]] [[ACTION:search_images, query:\"termo visual\", count:6]] " +
@@ -908,7 +908,7 @@ export class JarvisStreamService {
       "BLOCO DE NOTAS (NOTAS RÁPIDAS): " +
         "1) Decida pela intenção: pedidos informativos normais ('como fazer bolo de cenoura?') devem ser respondidos normalmente na conversa sem acionar save_note. " +
         "2) Use save_note quando o Senhor pedir para anotar/salvar/guardar algo, ou quando confirmar interesse ('gostei, anota aí', 'pesquise X e salve'). " +
-        "3) Se o Senhor pedir para salvar o conteúdo/pesquisa anterior da sessão, emita save_note SEM content (ou com useLastContent:true); o sistema preenche o conteúdo completo automaticamente. Se for uma nova nota ditada pelo Senhor, passe o texto no campo content. " +
+        "3) Se o Senhor pedir para salvar o conteúdo/pesquisa anterior da sessão, emita save_note com useLastContent:true (sem campo content); o sistema preenche o conteúdo completo automaticamente a partir da memória de trabalho. Se for uma nova nota ditada pelo Senhor, passe o texto no campo content. " +
         "4) Na fala, diga apenas 1 frase curta informando que salvou nas Notas Rápidas (ex: 'Salvei a receita nas Notas Rápidas, senhor.'). NUNCA recite o conteúdo da nota na fala. " +
         "5) Use show_notes somente quando o Senhor pedir para ver ou abrir o bloco de notas.",
       "CONSULTAS E PESQUISAS: Quando houver [RESULTADO DA AÇÃO DO SISTEMA], os dados JÁ foram obtidos. Entregue os fatos diretamente na mesma resposta em 1 a 2 frases. NUNCA diga 'vou consultar' ou 'estou pesquisando'.",

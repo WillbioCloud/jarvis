@@ -87,29 +87,46 @@ export class WorkingMemoryService {
   }
 
   /**
-   * Avalia intenção de salvar/referenciar na query (Etapa 3.2.6)
-   * Remove 'salve' isolado (cumprimento), 'como era', 'qual era', 'vou fazer'.
+   * Avalia intenção de salvar/referenciar na query (Etapa 3.3.1)
+   * Remove saudações isoladas e perguntas sem ação de salvar.
+   * Aceita "pode salvar", "salva/guarda/anota nas notas/no bloco", "salva isso",
+   * mesmo com "vou fazer" ou "como era" presente na mesma sentença.
    */
   public hasSaveIntent(query: string): boolean {
     if (!query) return false;
     const clean = query.trim().toLowerCase();
 
-    // Ignora 'salve' isolado ou como saudação ("salve", "salve jarvis", "salve cara")
+    // 1. Ignora 'salve' isolado ou como saudação ("salve", "salve jarvis", "salve amigo")
     if (/^salve\b(?:\s+(?:jarvis|amigo|mano|cara|senhor|a[ií]))?$/i.test(clean)) {
       return false;
     }
 
-    // Ignora 'como era', 'qual era', 'vou fazer'
-    if (/(?:como\s+era|qual\s+era|vou\s+fazer)/i.test(clean)) {
+    // 2. Identifica se há verbo de intenção de salvamento
+    const hasSaveVerb =
+      /\b(?:pode\s+)?(?:salv(?:ar?|e|a|ou)|guard(?:ar?|e|a|ou)|anot(?:ar?|e|a|ou)|memoriz(?:ar?|e|a)|preserv(?:ar?|e|a))\b/i.test(
+        clean
+      );
+
+    // Se NÃO houver verbo de ação de salvar, perguntas como "como era", "qual era" ou "vou fazer" retornam false
+    if (!hasSaveVerb) {
       return false;
     }
 
-    // Requer verbos de salvamento combinados com demonstrativos ou alvos de conteúdo anterior
+    // 3. Verifica se a ação é direcionada a notas, bloco ou ao conteúdo anterior:
+    // a) salva/guarda/anota em notas/nota/bloco: (nas|na|no|em|pro|para o) (notas|nota|bloco)
+    // b) salva/guarda demonstrativo: isso/isto/aquilo/essa receita/o resultado
+    // c) termos diretos: "pode salvar", "salva aí", "salvar resultado"
     return (
-      /(?:salv(?:e|ar?|a)|guard(?:e|ar?|a)|anot(?:e|ar?|a)|memoriz(?:e|ar?)|preserv(?:e|ar?))\s+(?:isso|isto|aquilo|a\s+receita|o\s+texto|o\s+resultado|a\s+nota|ess[ae]|est[ae])/i.test(
+      /(?:salv(?:ar?|e|a)|guard(?:ar?|e|a)|anot(?:ar?|e|a)|memoriz(?:ar?|e|a)|preserv(?:ar?|e|a))\s+(?:(?:nas?|nos?|em|pr[ao]|para\s+(?:o|a))\s+)?(?:notas?|bloco)/i.test(
         clean
       ) ||
-      /\b(?:aquela receita|aquele texto|aquele resultado|gostei da receita|quero guardar essa receita|salvar resultado)\b/i.test(
+      /(?:salv(?:ar?|e|a)|guard(?:ar?|e|a)|anot(?:ar?|e|a)|memoriz(?:ar?|e|a)|preserv(?:ar?|e|a))\s+(?:isso|isto|aquilo|a\s+receita|o\s+texto|o\s+resultado|a\s+nota|ess[ae]|est[ae])/i.test(
+        clean
+      ) ||
+      /\b(?:pode\s+salvar|salvar\s+resultado|guardar\s+essa\s+receita|salva\s+a[ií]|anota\s+a[ií])\b/i.test(
+        clean
+      ) ||
+      /\b(?:guarda|salva|anota)\b.*?\b(?:isso|isto|aquilo|na\s+nota|no\s+bloco|nas\s+notas)\b/i.test(
         clean
       )
     );
@@ -222,7 +239,7 @@ export class WorkingMemoryService {
         const instruction =
           activeContent.type === 'search_result'
             ? 'componha a nota em Markdown a partir deste conteúdo e passe em content'
-            : 'emita save_note sem content (o sistema preenche o conteúdo completo automaticamente)';
+            : 'emita save_note com useLastContent:true (o sistema preenche o conteúdo completo automaticamente)';
 
         const footer = `\nINSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, ${instruction}.`;
         const maxContentBudget = Math.max(100, 3000 - header.length - footer.length);
@@ -232,9 +249,9 @@ export class WorkingMemoryService {
           (isTruncated ? '\n... [conteúdo truncado para economia de tokens]' : '');
         blocks.push(header + injectedContent + footer);
       } else {
-        // Bloco conciso de memória de trabalho recente
+        // Bloco conciso de memória de trabalho recente (Etapa 3.3.1: sempre orienta useLastContent)
         blocks.push(
-          `[MEMÓRIA DE TRABALHO DA SESSÃO]: Tópico recente: "${activeContent.title || activeContent.query || 'Conteúdo anterior'}" (${activeContent.kind || 'nota'}).`
+          `[MEMÓRIA DE TRABALHO DA SESSÃO]: Tópico recente: "${activeContent.title || activeContent.query || 'Conteúdo anterior'}" (${activeContent.kind || 'nota'}). Para salvar este conteúdo emita save_note com useLastContent:true.`
         );
       }
     }
