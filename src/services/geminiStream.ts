@@ -3524,7 +3524,12 @@ export class JarvisStreamService {
 
       if (!isCurrent()) return;
 
-      // Armazena no workingMemory se o modelo produziu receita ou documento longo (H5)
+      // Etapa 3.2.4: Guardar só a saída do modelo sem tags (cleanModelSpoken), nunca fullText/toolPrefixMessage;
+      // não sobrescrever um search_result pela fala curta de confirmação
+      const cleanModelSpoken = this.extractActionTags(spokenAnswer).cleanText.trim();
+      const existingLast = workingMemory.getLastContent();
+      const isExistingSearchResult = existingLast?.type === 'search_result';
+
       const noteAction = actions.find(a => a.toolName === 'save_note');
       if (noteAction && noteAction.args?.content) {
         workingMemory.setLastContent(noteAction.args.content, {
@@ -3532,10 +3537,10 @@ export class JarvisStreamService {
           kind: noteAction.args.kind || 'note',
           type: 'generated_content',
         });
-      } else if (fullText && fullText.length >= 100) {
-        const isRecipeOrDoc = /receita|ingrediente|preparo|modo de fazer|passo a passo|código|instrução|tutorial/i.test(fullText);
-        if (isRecipeOrDoc || fullText.length >= 250) {
-          workingMemory.setLastContent(fullText, {
+      } else if (!isExistingSearchResult && cleanModelSpoken.length >= 100) {
+        const isRecipeOrDoc = /receita|ingrediente|preparo|modo de fazer|passo a passo|código|instrução|tutorial/i.test(cleanModelSpoken);
+        if (isRecipeOrDoc || cleanModelSpoken.length >= 250) {
+          workingMemory.setLastContent(cleanModelSpoken, {
             title: prompt.slice(0, 40),
             kind: isRecipeOrDoc ? 'recipe' : 'note',
             type: 'generated_content',
@@ -4028,7 +4033,12 @@ export class JarvisStreamService {
 
       if (!isCurrent()) return;
 
-      // Armazena no workingMemory se o modelo produziu receita ou documento longo (H5)
+      // Etapa 3.2.4: Guardar só a saída do modelo sem tags (cleanModelSpokenAudio), nunca fullText/toolPrefixMessage;
+      // não sobrescrever um search_result pela fala curta de confirmação
+      const cleanModelSpokenAudio = this.extractActionTags(spokenAnswer).cleanText.trim();
+      const existingLastAudio = workingMemory.getLastContent();
+      const isExistingSearchResultAudio = existingLastAudio?.type === 'search_result';
+
       const noteAction = actions.find(a => a.toolName === 'save_note');
       if (noteAction && noteAction.args?.content) {
         workingMemory.setLastContent(noteAction.args.content, {
@@ -4036,10 +4046,10 @@ export class JarvisStreamService {
           kind: noteAction.args.kind || 'note',
           type: 'generated_content',
         });
-      } else if (spokenAnswer && spokenAnswer.length >= 100) {
-        const isRecipeOrDoc = /receita|ingrediente|preparo|modo de fazer|passo a passo|código|instrução|tutorial/i.test(spokenAnswer);
-        if (isRecipeOrDoc || spokenAnswer.length >= 250) {
-          workingMemory.setLastContent(spokenAnswer, {
+      } else if (!isExistingSearchResultAudio && cleanModelSpokenAudio.length >= 100) {
+        const isRecipeOrDoc = /receita|ingrediente|preparo|modo de fazer|passo a passo|código|instrução|tutorial/i.test(cleanModelSpokenAudio);
+        if (isRecipeOrDoc || cleanModelSpokenAudio.length >= 250) {
+          workingMemory.setLastContent(cleanModelSpokenAudio, {
             title: merged.slice(0, 40),
             kind: isRecipeOrDoc ? 'recipe' : 'note',
             type: 'generated_content',

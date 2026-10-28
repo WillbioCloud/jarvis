@@ -87,16 +87,30 @@ export class WorkingMemoryService {
   }
 
   /**
-   * Avalia intenção de salvar/referenciar na query sem "isso" ou "lembr" soltos (Etapa 3.1.4)
+   * Avalia intenção de salvar/referenciar na query (Etapa 3.2.6)
+   * Remove 'salve' isolado (cumprimento), 'como era', 'qual era', 'vou fazer'.
    */
   public hasSaveIntent(query: string): boolean {
     if (!query) return false;
+    const clean = query.trim().toLowerCase();
+
+    // Ignora 'salve' isolado ou como saudação ("salve", "salve jarvis", "salve cara")
+    if (/^salve\b(?:\s+(?:jarvis|amigo|mano|cara|senhor|a[ií]))?$/i.test(clean)) {
+      return false;
+    }
+
+    // Ignora 'como era', 'qual era', 'vou fazer'
+    if (/(?:como\s+era|qual\s+era|vou\s+fazer)/i.test(clean)) {
+      return false;
+    }
+
+    // Requer verbos de salvamento combinados com demonstrativos ou alvos de conteúdo anterior
     return (
-      /\b(?:salve|salvar|salva|guarde|guardar|guarda|anote|anotar|anota|gostei|vou fazer|quero fazer|como era|qual era|a receita|aquela receita|aquele texto|memorize|memorizar|preserve|preservar)\b/i.test(
-        query
+      /(?:salv(?:e|ar?|a)|guard(?:e|ar?|a)|anot(?:e|ar?|a)|memoriz(?:e|ar?)|preserv(?:e|ar?))\s+(?:isso|isto|aquilo|a\s+receita|o\s+texto|o\s+resultado|a\s+nota|ess[ae]|est[ae])/i.test(
+        clean
       ) ||
-      /(?:salv(?:e|ar?|e-?o?|a-?o?)|guard(?:e|ar?)|anot(?:e|ar?))\s+(?:isso|isto|aquilo|a receita|o texto|o resultado|a nota)/i.test(
-        query
+      /\b(?:aquela receita|aquele texto|aquele resultado|gostei da receita|quero guardar essa receita|salvar resultado)\b/i.test(
+        clean
       )
     );
   }
@@ -205,8 +219,12 @@ export class WorkingMemoryService {
           `Título: ${activeContent.title || activeContent.query || 'Conteúdo Recente'}\n` +
           `Categoria (kind): ${activeContent.kind || 'note'}\n` +
           `Conteúdo Completo:\n`;
-        const footer =
-          `\nINSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, emita save_note SEM content (ou com useLastContent:true); o sistema preenche o conteúdo completo automaticamente.`;
+        const instruction =
+          activeContent.type === 'search_result'
+            ? 'componha a nota em Markdown a partir deste conteúdo e passe em content'
+            : 'emita save_note sem content (o sistema preenche o conteúdo completo automaticamente)';
+
+        const footer = `\nINSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, ${instruction}.`;
         const maxContentBudget = Math.max(100, 3000 - header.length - footer.length);
         const isTruncated = activeContent.content.length > maxContentBudget;
         const injectedContent =
