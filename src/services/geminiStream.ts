@@ -2510,7 +2510,7 @@ export class JarvisStreamService {
     ai: GoogleGenAI | null,
     contents: any[],
     fallbackTextPrompt?: string,
-    maxTokens = 600
+    maxTokens = 2048
   ): AsyncGenerator<{ text: string }> {
     // Se a requisição contiver imagem multimodal, filtra modelos para os que suportam visão
     const hasImage = contents.some((c) =>
@@ -2550,11 +2550,13 @@ export class JarvisStreamService {
         }
 
       try {
+        // Sub-tarefa 3.1.6: Garantir maxOutputTokens >= 2048 no Gemini SDK com orçamento de thinking
+        const effectiveGeminiTokens = Math.max(maxTokens || 2048, 2048);
         const stream = await ai.models.generateContentStream({
           model,
           contents,
           config: {
-            maxOutputTokens: maxTokens,
+            maxOutputTokens: effectiveGeminiTokens,
           },
         });
 
@@ -3286,7 +3288,7 @@ export class JarvisStreamService {
       const fallbackText = `${systemPrompt}\n\n[HISTÓRICO]\n${history.map(h => `${h.role === 'user' ? 'Senhor' : 'Jarvis'}: ${h.content}`).join('\n')}\n\nPergunta do usuário: "${prompt}"`;
 
       const isLongContent = /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(prompt);
-      const requestMaxTokens = isLongContent ? 2048 : 600;
+      const requestMaxTokens = isLongContent ? 4096 : 2048;
 
       const responseStream = this.getStreamResponse(
         ai,
@@ -3784,7 +3786,7 @@ export class JarvisStreamService {
       const fallbackText = `${systemPrompt}\n\n[HISTÓRICO]\n${history.map(h => `${h.role === 'user' ? 'Senhor' : 'Jarvis'}: ${h.content}`).join('\n')}\n\nPergunta do usuário: "${merged}"`;
 
       const isLongContent = /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(merged);
-      const requestMaxTokens = isLongContent ? 2048 : 600;
+      const requestMaxTokens = isLongContent ? 4096 : 2048;
 
       const responseStream = this.getStreamResponse(
         ai,
