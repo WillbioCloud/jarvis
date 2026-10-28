@@ -2607,6 +2607,11 @@ export class JarvisStreamService {
     // Modelos oficiais do Google GenAI com suporte multimodal e alta disponibilidade
     const allCandidateModels = [
       'gemini-3.8-flash',
+      'gemini-3-flash-preview',
+      'gemini-3.5-flash',
+      'gemini-3.7-flash',
+      'gemini-3.1-flash-lite-preview',
+      'gemini-3.1-flash-lite',
     ];
 
     const candidateModels = allCandidateModels;

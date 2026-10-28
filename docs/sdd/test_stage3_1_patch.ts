@@ -57,7 +57,7 @@ async function runTestSuite() {
   // "não salvei", "não especificad", "desconhecida", "bloqueada", "não encontrei", "Senhor, não consegui", "Erro", "Falha", "Exceção"
   const requiredFailurePhrases = [
     'não salvei a nota pois faltou conteúdo',
-    'conteúdo não especificado',
+    'conteúdo da nota não especificado',
     'ferramenta desconhecida',
     'ação bloqueada por política de segurança',
     'não encontrei o arquivo solicitado',
@@ -77,12 +77,21 @@ async function runTestSuite() {
     'Acesso bloqueado: escrita permitida apenas na Área de Trabalho...',
     'Conteúdo da nota não especificado.',
     'Aplicativo não encontrado ou não permitido: "calc_invalido".',
-    'Nenhum lembrete correspondente encontrado.',
   ];
 
   for (const phrase of realToolFailures) {
     assert(isToolFailure(phrase), `isToolFailure detecta string real de erro: "${phrase.slice(0, 30)}..."`);
   }
+
+  // Resultados vazios legítimos (show_reminders sem itens, search_memory vazia) NÃO são falha
+  assert(
+    !isToolFailure('Nenhum lembrete correspondente encontrado.'),
+    'Nenhum lembrete em string legada NÃO é falso positivo de falha'
+  );
+  assert(
+    !isToolFailure(ToolOutcome.success('Nenhum lembrete correspondente encontrado.')),
+    'Nenhum lembrete em ToolOutcome com ok: true NÃO é falha'
+  );
 
   const legitSuccessStrings = [
     'Nota salva com sucesso.',

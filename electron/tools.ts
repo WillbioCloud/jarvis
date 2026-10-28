@@ -395,6 +395,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
       const displayName = appDef.displayName;
 
       let resolved = false;
+      let spawned = false;
       let p: any = null;
       try {
         p = spawnImpl(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
@@ -406,7 +407,8 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
         return;
       }
 
-      // Etapa 3.1.8: launch_app só reporta sucesso se o processo realmente iniciou
+      // Etapa 3.2.7: launch_app não considera sucesso só pelo pid se shell:true
+      // Valida evento 'spawn' e código de saída do cmd
       if (!p || typeof p.pid !== 'number' || p.pid <= 0) {
         resolve({
           success: false,
@@ -419,12 +421,26 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
         try { p.unref(); } catch {}
       }
 
-      p.on?.('error', (_err: any) => {
+      p.on?.('spawn', () => {
+        spawned = true;
+      });
+
+      p.on?.('error', (err: any) => {
         if (!resolved) {
           resolved = true;
           resolve({
             success: false,
-            error: `Não foi possível iniciar '${displayName}'. Verifique se o aplicativo está instalado.`,
+            error: `Não foi possível iniciar '${displayName}': ${err?.message || 'aplicativo não encontrado'}.`,
+          });
+        }
+      });
+
+      p.on?.('exit', (code: number | null) => {
+        if (!resolved && code !== null && code !== 0) {
+          resolved = true;
+          resolve({
+            success: false,
+            error: `O processo '${displayName}' encerrou com código de erro ${code}.`,
           });
         }
       });
@@ -432,13 +448,20 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
       setTimeout(() => {
         if (!resolved) {
           resolved = true;
+          if (p.exitCode !== undefined && p.exitCode !== null && p.exitCode !== 0) {
+            resolve({
+              success: false,
+              error: `O processo '${displayName}' falhou com código de saída ${p.exitCode}.`,
+            });
+            return;
+          }
           resolve({
             success: true,
             message: `Aplicativo '${displayName}' iniciado com sucesso.`,
             data: { appName: displayName, pid: p.pid },
           });
         }
-      }, 50);
+      }, 80);
     } catch (error: any) {
       resolve({
         success: false,
