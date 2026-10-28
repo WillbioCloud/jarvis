@@ -341,6 +341,15 @@ const EXACT_APP_MAP: Record<string, AppDefinition> = {
   'terminal': { cmd: 'start powershell', displayName: 'PowerShell', requiresUserOrigin: true },
 };
 
+let spawnImpl: any = spawn;
+
+/**
+ * Permite mockar child_process.spawn em testes automatizados para evitar abertura de processos reais.
+ */
+export function setSpawnImplForTesting(fn?: any) {
+  spawnImpl = fn || spawn;
+}
+
 /**
  * Inicia aplicativos do sistema a partir de um mapa exato de aliases seguros.
  * Comandos de shell (cmd/powershell) só podem ser abertos por solicitação direta do usuário (origin === 'user').
@@ -388,7 +397,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
       let resolved = false;
       let p: any = null;
       try {
-        p = spawn(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
+        p = spawnImpl(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
       } catch (spawnErr: any) {
         resolve({
           success: false,

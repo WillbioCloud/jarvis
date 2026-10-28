@@ -39,6 +39,14 @@ export class ToolOutcome implements ToolOutcomeData {
     this.data = init.data;
   }
 
+  public static success(message: string, data?: any): ToolOutcome {
+    return new ToolOutcome({ ok: true, message, data });
+  }
+
+  public static failure(message: string, errorCode?: string, data?: any): ToolOutcome {
+    return new ToolOutcome({ ok: false, message, errorCode, data });
+  }
+
   public toString(): string {
     return this.message;
   }
@@ -78,6 +86,34 @@ export class ToolOutcome implements ToolOutcomeData {
   public get length(): number {
     return this.message.length;
   }
+}
+
+export function isToolFailure(result?: ToolOutcome | string | null): boolean {
+  if (!result) return false;
+  if (typeof result === 'object' && 'ok' in result) {
+    if (!result.ok) return true;
+  }
+  const text = typeof result === 'string' ? result : (result?.message || '');
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('não salvei') ||
+    lower.includes('não especificad') ||
+    lower.includes('desconhecida') ||
+    lower.includes('bloqueada') ||
+    lower.includes('bloqueado') ||
+    lower.includes('não encontrei') ||
+    lower.includes('não encontrado') ||
+    lower.includes('não permitid') ||
+    lower.includes('nenhum lembrete') ||
+    lower.includes('senhor, não consegui') ||
+    lower.includes('não consegui') ||
+    lower.includes('recusado') ||
+    lower.includes('erro') ||
+    lower.includes('falha') ||
+    lower.includes('exceção') ||
+    lower.includes('excecao')
+  );
 }
 
 /**
@@ -548,7 +584,13 @@ export function extractActionTags(text: string): ExtractedActionTagsResult {
           toolNameRaw = inside.slice(0, firstComma).trim();
           rawArgs = inside.slice(firstComma + 1).trim();
         } else {
-          toolNameRaw = inside.trim();
+          const match = inside.match(/^([a-zA-Z0-9_\-]+)(?:[:\s]+([\s\S]*))?$/);
+          if (match) {
+            toolNameRaw = match[1].trim();
+            rawArgs = (match[2] || '').trim();
+          } else {
+            toolNameRaw = inside.trim();
+          }
         }
         const toolName = toolNameRaw.toLowerCase();
         if (ALLOWED_ACTION_TOOLS.has(toolName)) {
@@ -784,27 +826,7 @@ export class JarvisStreamService {
   }
 
   public isToolFailure(result?: ToolOutcome | string | null): boolean {
-    if (!result) return false;
-    if (typeof result === 'object' && 'ok' in result) {
-      if (!result.ok) return true;
-    }
-    const text = typeof result === 'string' ? result : (result?.message || '');
-    if (!text) return false;
-    const lower = text.toLowerCase();
-    return (
-      lower.includes('não salvei') ||
-      lower.includes('não especificad') ||
-      lower.includes('desconhecida') ||
-      lower.includes('bloqueada') ||
-      lower.includes('não encontrei') ||
-      lower.includes('senhor, não consegui') ||
-      lower.includes('não consegui') ||
-      lower.includes('recusado') ||
-      lower.includes('erro') ||
-      lower.includes('falha') ||
-      lower.includes('exceção') ||
-      lower.includes('excecao')
-    );
+    return isToolFailure(result);
   }
 
   private buildSystemPrompt(userText: string): string {

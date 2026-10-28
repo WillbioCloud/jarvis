@@ -58,6 +58,7 @@ export class WorkingMemoryService {
     const cleanContent = content
       .replace(/\[(?:Ação do Sistema|Resultado da Ação \/ Sistema)\]:?[\s\S]*?\n\n/gi, '')
       .replace(/^\[(?:Ação do Sistema|Resultado da Ação \/ Sistema)\]:?\s*/i, '')
+      .replace(/^Senhor,\s+(?:encontrei|obtive|verifiquei|registrei)[\s\S]*?\n\n/i, '')
       .trim();
 
     if (cleanContent.length < 20) return null;
@@ -83,6 +84,21 @@ export class WorkingMemoryService {
     }
 
     return item;
+  }
+
+  /**
+   * Avalia intenção de salvar/referenciar na query sem "isso" ou "lembr" soltos (Etapa 3.1.4)
+   */
+  public hasSaveIntent(query: string): boolean {
+    if (!query) return false;
+    return (
+      /\b(?:salve|salvar|salva|guarde|guardar|guarda|anote|anotar|anota|gostei|vou fazer|quero fazer|como era|qual era|a receita|aquela receita|aquele texto|memorize|memorizar|preserve|preservar)\b/i.test(
+        query
+      ) ||
+      /(?:salv(?:e|ar?|e-?o?|a-?o?)|guard(?:e|ar?)|anot(?:e|ar?))\s+(?:isso|isto|aquilo|a receita|o texto|o resultado|a nota)/i.test(
+        query
+      )
+    );
   }
 
   /**
@@ -177,29 +193,26 @@ export class WorkingMemoryService {
   public buildContextBlock(query = ''): string {
     const activeContent = this.getLastContent();
     const recentSearches = this.getRecentSearches(2);
-
-    // Etapa 3.1.4: Regex estrito sem "isso" ou "lembr" soltos
-    const isSaveOrReferenceIntent =
-      /\b(?:salve|salvar|salva|guarde|guardar|guarda|anote|anotar|anota|gostei|vou fazer|quero fazer|como era|qual era|a receita|aquela receita|aquele texto|memorize|memorizar|preserve|preservar)\b/i.test(
-        query
-      ) ||
-      /(?:salv(?:e|ar?|e-?o?|a-?o?)|guard(?:e|ar?)|anot(?:e|ar?))\s+(?:isso|isto|aquilo|a receita|o texto|o resultado|a nota)/i.test(
-        query
-      );
+    const isSaveOrReferenceIntent = this.hasSaveIntent(query);
 
     const blocks: string[] = [];
 
     if (activeContent) {
       if (isSaveOrReferenceIntent) {
-        // Etapa 3.1.4: Limite de 3000 chars no prompt dentro do orçamento
-        const injectedContent = activeContent.content.slice(0, 3000);
-        blocks.push(
-          `[CONTEÚDO RECENTE DA SESSÃO DISPONÍVEL PARA SALVAR/CONSULTAR]:\n` +
-            `Título: ${activeContent.title || activeContent.query || 'Conteúdo Recente'}\n` +
-            `Categoria (kind): ${activeContent.kind || 'note'}\n` +
-            `Conteúdo Completo:\n${injectedContent}\n` +
-            `INSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, emita save_note SEM content (ou com useLastContent:true); o sistema preenche o conteúdo completo automaticamente.`
-        );
+        // Etapa 3.1.4: Limite estrito de 3000 chars no prompt dentro do orçamento
+        const header =
+          `[ÚLTIMO CONTEÚDO OBTIDO / SESSÃO DISPONÍVEL PARA SALVAR]:\n` +
+          `Título: ${activeContent.title || activeContent.query || 'Conteúdo Recente'}\n` +
+          `Categoria (kind): ${activeContent.kind || 'note'}\n` +
+          `Conteúdo Completo:\n`;
+        const footer =
+          `\nINSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, emita save_note SEM content (ou com useLastContent:true); o sistema preenche o conteúdo completo automaticamente.`;
+        const maxContentBudget = Math.max(100, 3000 - header.length - footer.length);
+        const isTruncated = activeContent.content.length > maxContentBudget;
+        const injectedContent =
+          activeContent.content.slice(0, isTruncated ? maxContentBudget - 50 : maxContentBudget) +
+          (isTruncated ? '\n... [conteúdo truncado para economia de tokens]' : '');
+        blocks.push(header + injectedContent + footer);
       } else {
         // Bloco conciso de memória de trabalho recente
         blocks.push(
