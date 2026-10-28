@@ -152,31 +152,31 @@ export class MemoryCompressorService {
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.atoms) && parsed.atoms.length > 0) {
             const SEED_KEYS = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
+            const seedMap = new Map(MemoryCompressorService.INITIAL_SEEDS.map((s) => [s.k, s]));
 
-            // Migração segura do localStorage existente (Etapa 3.1.5):
-            // - Não fixar por w >= 9!
-            // - Fixar só explícito real (seeds, regra_comportamento, notas e save_memory explícito)
-            // - Heurísticas viram source: 'heuristic', pinned: false, w <= 7 com TTL
+            // Migração segura do localStorage existente (Etapa 3.2.5):
+            // - NÃO expira átomo sem source, salvo chaves com prefixo tarefa_/foco_/stack_/proj_/pref_/estilo_
+            // - Reaplicar v/title/tags dos seeds corrigidos mantendo o peso
             const migratedAtoms: MemoryAtom[] = parsed.atoms.map((a: any) => {
               const isSeed = SEED_KEYS.has(a.k);
-              const isRealExplicit =
-                isSeed ||
-                a.k === 'regra_comportamento' ||
-                a.k.startsWith('pref_user_') ||
-                a.k.startsWith('nota_') ||
-                (a.source === 'explicit' && a.pinned === true);
+              const seedDef = seedMap.get(a.k);
 
-              const finalSource: 'explicit' | 'heuristic' = isRealExplicit ? 'explicit' : 'heuristic';
-              const finalPinned = isRealExplicit;
-              const finalWeight = isRealExplicit ? a.w : Math.min(a.w || 7, 7);
-              const finalExpiresAt = isRealExplicit
-                ? undefined
-                : (a.expiresAt || Date.now() + 30 * 24 * 3600 * 1000);
+              const isVolatilePrefix = /^(?:tarefa|foco|stack|proj|pref|estilo)_/i.test(a.k);
+              const isHeuristicSource = a.source === 'heuristic';
+              const shouldExpire = isHeuristicSource || (!a.source && isVolatilePrefix);
+
+              const finalSource: 'explicit' | 'heuristic' = shouldExpire ? 'heuristic' : 'explicit';
+              const finalPinned = !shouldExpire;
+              const finalWeight = shouldExpire ? Math.min(a.w || 7, 7) : (a.w || 9);
+              const finalExpiresAt = shouldExpire
+                ? (a.expiresAt || Date.now() + (a.k.startsWith('foco_') ? 3 : a.k.startsWith('tarefa_') ? 7 : 30) * 24 * 3600 * 1000)
+                : undefined;
 
               return {
                 ...a,
-                title: a.title || this.generateTitle(a.v || a.k),
-                tags: a.tags && a.tags.length > 0 ? a.tags : this.extractTags(`${a.k} ${a.v}`),
+                title: isSeed && seedDef ? seedDef.title : (a.title || this.generateTitle(a.v || a.k)),
+                v: isSeed && seedDef ? seedDef.v : a.v,
+                tags: isSeed && seedDef ? seedDef.tags : (a.tags && a.tags.length > 0 ? a.tags : this.extractTags(`${a.k} ${a.v}`)),
                 w: finalWeight,
                 pinned: finalPinned,
                 source: finalSource,

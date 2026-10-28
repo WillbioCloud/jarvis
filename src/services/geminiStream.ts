@@ -2314,10 +2314,12 @@ export class JarvisStreamService {
       return { toolName: 'list_reminders', args: {} };
     }
 
-    // Intenção de gravar memória
+    // Intenção de gravar memória (Etapa 3.2.5: chave única via generateSemanticKey, não 'nota_explicita')
     const saveMatch = text.match(/(?:lembre(?:-se)?\s+(?:de\s+)?que|anote\s+que|guarde\s+que|memorize\s+que)\s+(.+)/i);
     if (saveMatch) {
-      return { toolName: 'save_memory', args: { key: 'nota_explicita', value: saveMatch[1].trim(), weight: 10 } };
+      const val = saveMatch[1].trim();
+      const uniqueKey = memoryCompressor.generateSemanticKey('nota', val);
+      return { toolName: 'save_memory', args: { key: uniqueKey, value: val, weight: 10 } };
     }
 
     // Intenção de descartar scratchpad / memória temporária
