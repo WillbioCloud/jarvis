@@ -22,7 +22,43 @@ function getProjectRoot(): string {
   return path.resolve(__dirname, '..');
 }
 
-const SENSITIVE_PATTERN = /(\.env(\.|$)|id_rsa|\.pem$|\.key$|\.git[\\\/]|\.ssh[\\\/]|\.aws[\\\/]|appdata[\\\/]|credentials|\.npmrc|\.git-credentials|\.pfx$|\.p12$|login data|cookies|local state)/i;
+/**
+ * Verifica se o caminho ou arquivo corresponde a diretórios ou arquivos sensíveis (S3 / H8).
+ * Casa apenas nomes exatos de arquivos protegidos (.env, id_rsa, credentials, cookies, etc.),
+ * evitando falsos positivos com substrings em nomes legítimos (ex: "receita de cookies.docx").
+ */
+export function isSensitivePath(targetPath: string): boolean {
+  if (!targetPath || typeof targetPath !== 'string') return false;
+  const normalized = path.normalize(targetPath).toLowerCase();
+
+  // 1. Diretórios protegidos do sistema operacional e do usuário
+  if (/(?:[\\\/]|^)(\.git|\.ssh|\.aws|appdata)(?:[\\\/]|$)/i.test(normalized)) {
+    return true;
+  }
+
+  // 2. Nomes de arquivos sensíveis exatos
+  const baseName = path.basename(normalized);
+
+  // Arquivos .env, .env.local, .env.production, etc.
+  if (/^\.env(?:\..+)?$/i.test(baseName)) return true;
+
+  // Chaves SSH e certificados conhecidos
+  if (/^(id_rsa|id_ed25519|id_ecdsa|id_dsa)(?:\.pub)?$/i.test(baseName)) return true;
+  if (/\.(pem|key|pfx|p12)$/i.test(baseName)) return true;
+
+  // Arquivos de credenciais exatos (com ou sem extensão comum)
+  if (/^credentials(?:\.(json|ini|xml|txt|yaml|yml))?$/i.test(baseName)) return true;
+  if (/^\.(npmrc|git-credentials)$/i.test(baseName)) return true;
+
+  // Dados de navegador (arquivos exatos 'cookies', 'login data', 'local state')
+  if (/^(cookies|login data|local state)(?:\.sqlite|\.db)?$/i.test(baseName)) return true;
+
+  return false;
+}
+
+export const SENSITIVE_PATTERN = {
+  test: (p: string) => isSensitivePath(p),
+};
 
 /**
  * Verifica se um caminho de arquivo está estritamente contido em uma das raízes autorizadas
@@ -31,7 +67,7 @@ const SENSITIVE_PATTERN = /(\.env(\.|$)|id_rsa|\.pem$|\.key$|\.git[\\\/]|\.ssh[\
 function isPathAllowed(targetPath: string): boolean {
   try {
     const rawNormalized = path.normalize(path.resolve(targetPath));
-    if (SENSITIVE_PATTERN.test(rawNormalized)) return false;
+    if (isSensitivePath(rawNormalized)) return false;
 
     // Resolve o caminho canônico do alvo (desreferencia symlinks)
     let canonicalTarget: string;
@@ -47,7 +83,7 @@ function isPathAllowed(targetPath: string): boolean {
       canonicalTarget = path.resolve(canonicalParent, relFromParent);
     }
 
-    if (SENSITIVE_PATTERN.test(canonicalTarget)) return false;
+    if (isSensitivePath(canonicalTarget)) return false;
 
     // Raízes autorizadas: Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos e Raiz do projeto (userData e home inteira NÃO permitidos)
     const allowedRoots = [
@@ -152,7 +188,7 @@ export async function read_file(filePath: string): Promise<ToolResult<string>> {
     }
 
     // Proteção de arquivos sensíveis e credenciais (S3 / H8)
-    if (SENSITIVE_PATTERN.test(filePath)) {
+    if (isSensitivePath(filePath)) {
       return {
         success: false,
         error: 'Acesso bloqueado por segurança: arquivos de credenciais, chaves, AppData ou configuração são protegidos.',
@@ -250,13 +286,27 @@ export async function write_file(filePath: string, content: string): Promise<Too
     }
     targetPath = path.normalize(path.resolve(targetPath));
 
-    // Bloqueia escrita de executáveis, scripts, atalhos e registros maliciosos (S3 / H8)
-    const blockedExts = /\.(exe|bat|cmd|vbs|ps1|msi|scr|dll|com|lnk|js|jse|wsf|hta|reg|url)$/i;
-    if (blockedExts.test(targetPath)) {
+    // Etapa 3.3.4: Allowlist estrita de extensões permitidas (.txt, .md, .csv, .json)
+    const ALLOWED_WRITE_EXTS = new Set(['.txt', '.md', '.csv', '.json']);
+    const ext = path.extname(targetPath).toLowerCase();
+    if (!ALLOWED_WRITE_EXTS.has(ext)) {
       return {
         success: false,
-        error: 'Gravação bloqueada por segurança: não é permitido criar ou modificar scripts executáveis, atalhos, registros ou binários.',
+        error: `Gravação bloqueada por segurança: extensão '${ext || '(sem extensão)'}' não permitida. Apenas arquivos .txt, .md, .csv e .json podem ser gravados.`,
       };
+    }
+
+    // Bloqueia gravação de .json dentro da pasta do projeto (ex: package.json, tsconfig.json)
+    if (ext === '.json') {
+      const projectRoot = getProjectRoot();
+      const canonicalProject = fs.existsSync(projectRoot) ? fs.realpathSync(projectRoot) : path.resolve(projectRoot);
+      const relToProject = path.relative(canonicalProject, targetPath);
+      if (relToProject === '' || (!relToProject.startsWith('..') && !path.isAbsolute(relToProject))) {
+        return {
+          success: false,
+          error: 'Gravação bloqueada por segurança: não é permitido criar ou modificar arquivos .json dentro da pasta do projeto.',
+        };
+      }
     }
 
     // Bloqueia gravação na pasta Startup
@@ -268,7 +318,7 @@ export async function write_file(filePath: string, content: string): Promise<Too
     }
 
     // Bloqueia gravação em credenciais, arquivos de env e padrões sensíveis
-    if (SENSITIVE_PATTERN.test(targetPath) || SENSITIVE_PATTERN.test(filePath)) {
+    if (isSensitivePath(targetPath) || isSensitivePath(filePath)) {
       return {
         success: false,
         error: 'Gravação bloqueada por segurança: arquivos de credenciais, chaves, AppData ou configuração são protegidos.',
