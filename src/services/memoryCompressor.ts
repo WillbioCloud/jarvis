@@ -1,0 +1,521 @@
+export type MemoryCategory = 'preferencias' | 'projetos' | 'decisoes' | 'ferramentas' | 'sistema';
+
+export interface MemoryAtom {
+  k: string;          // ID/Slug semântico único (ex: "pref_cafe", "proj_jarvis_os")
+  title?: string;     // Rótulo curto e legível para exibir no nó do Grafo (2 a 4 palavras, ex: "Jarvis Desktop OS")
+  v: string;          // Fato completo, claro e legível em português natural (ex: "Desenvolvendo assistente Jarvis em Electron, React e Three.js")
+  w: number;          // Peso / Relevância (1 a 10)
+  t: number;          // Timestamp (Date.now())
+  c?: MemoryCategory; // Categoria
+  tags?: string[];    // Palavras-chave para criar conexões cruzadas automáticas entre nós no Grafo
+  pinned?: boolean;   // Se verdadeiro, protegido contra qualquer evicção automática (H6)
+  source?: 'explicit' | 'heuristic' | 'agent'; // Origem do átomo de memória (H6)
+  expiresAt?: number; // Timestamp opcional de expiração para fatos temporários (H6)
+}
+
+export interface CompressedMemoryStore {
+  atoms: MemoryAtom[];
+  episodicDigest: string[]; // Últimas interações ultra-comprimidas
+}
+
+const STORAGE_KEY = 'jarvis_compressed_memory_v2';
+
+// Stop-words do português que inflam tokens sem adicionar semântica para a IA
+const STOP_WORDS = new Set([
+  'o', 'a', 'os', 'as', 'um', 'uma', 'de', 'do', 'da', 'dos', 'das', 'em', 'no', 'na',
+  'por', 'para', 'com', 'que', 'se', 'eu', 'voce', 'você', 'ele', 'ela', 'nos', 'nós',
+  'entao', 'então', 'tipo', 'assim', 'como', 'mas', 'ou', 'ser', 'esta', 'está', 'estou',
+  'fazer', 'feito', 'muito', 'mais', 'tambem', 'também', 'isso', 'aquilo', 'este', 'esse'
+]);
+
+export class MemoryCompressorService {
+  private listeners: Array<() => void> = [];
+
+  public store: CompressedMemoryStore = {
+    atoms: [
+      {
+        k: 'tom_de_voz',
+        title: 'Tom de Voz',
+        v: 'Britânico elegante, respostas concisas em 1-2 frases',
+        w: 10,
+        t: Date.now(),
+        c: 'preferencias',
+        tags: ['voz', 'britanico', 'estilo', 'elegante', 'respostas'],
+        pinned: true,
+        source: 'explicit',
+      },
+      {
+        k: 'interface_estilo',
+        title: 'Dark Mode Cyber',
+        v: 'Dark mode futurista com HUD cibernético e Orbe 3D',
+        w: 9,
+        t: Date.now(),
+        c: 'preferencias',
+        tags: ['interface', 'design', 'dark', 'hud', 'orbe'],
+        pinned: true,
+        source: 'explicit',
+      },
+      {
+        k: 'projeto_ativo',
+        title: 'Jarvis Desktop OS',
+        v: 'Jarvis Desktop Assistant com Grafo Sináptico',
+        w: 10,
+        t: Date.now(),
+        c: 'projetos',
+        tags: ['jarvis', 'desktop', 'grafo', 'assistente', 'electron'],
+        pinned: true,
+        source: 'explicit',
+      },
+      {
+        k: 'stack_core',
+        title: 'Stack Tecnológica',
+        v: 'React 19, Vite, TypeScript, Electron e Three.js',
+        w: 9,
+        t: Date.now(),
+        c: 'projetos',
+        tags: ['react', 'electron', 'threejs', 'typescript', 'vite', 'jarvis'],
+        pinned: true,
+        source: 'explicit',
+      },
+      {
+        k: 'arquitetura_ia',
+        title: 'Modelos de IA',
+        v: 'Google Gemini e cascata neural avançada com streaming token-a-token',
+        w: 10,
+        t: Date.now(),
+        c: 'decisoes',
+        tags: ['gemini', 'modelo', 'inteligencia', 'streaming'],
+        pinned: true,
+        source: 'explicit',
+      },
+      {
+        k: 'audio_engine',
+        title: 'Motor de Voz',
+        v: 'Síntese ElevenLabs PCM linear 24kHz com Barge-in',
+        w: 8,
+        t: Date.now(),
+        c: 'decisoes',
+        tags: ['audio', 'voz', 'elevenlabs', 'pcm', 'bargein'],
+        pinned: true,
+        source: 'explicit',
+      },
+      {
+        k: 'ferramentas_os',
+        title: 'Controle do Sistema',
+        v: 'Navegador Chrome, Leitura de tela nativa, Shell e Arquivos',
+        w: 9,
+        t: Date.now(),
+        c: 'ferramentas',
+        tags: ['ferramentas', 'chrome', 'sistema', 'arquivos', 'desktop'],
+        pinned: true,
+        source: 'explicit',
+      },
+      {
+        k: 'atalhos_globais',
+        title: 'Atalhos Globais',
+        v: 'Ctrl+Shift+Espaço (HUD) e Ctrl+Shift+V / Alt+Espaço (Orbe)',
+        w: 8,
+        t: Date.now(),
+        c: 'sistema',
+        tags: ['atalhos', 'hud', 'orbe', 'sistema', 'teclado'],
+        pinned: true,
+        source: 'explicit',
+      },
+    ],
+    episodicDigest: ['Inicialização do sistema neural Jarvis', 'Módulos de visão e áudio operacionais'],
+  };
+
+  constructor() {
+    this.loadLocal();
+  }
+
+  public subscribe(cb: () => void) {
+    this.listeners.push(cb);
+    return () => {
+      this.listeners = this.listeners.filter((l) => l !== cb);
+    };
+  }
+
+  private notify() {
+    this.listeners.forEach((cb) => {
+      try { cb(); } catch {}
+    });
+  }
+
+  private loadLocal() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.atoms) && parsed.atoms.length > 0) {
+            this.store = {
+              atoms: parsed.atoms.map((a: any) => ({
+                ...a,
+                title: a.title || this.generateTitle(a.v || a.k),
+                tags: a.tags && a.tags.length > 0 ? a.tags : this.extractTags(`${a.k} ${a.v}`),
+                pinned: typeof a.pinned === 'boolean' ? a.pinned : (a.w >= 9 || a.k === 'regra_comportamento' || a.source === 'explicit'),
+                source: a.source || ((a.w >= 9 || a.pinned) ? 'explicit' : 'heuristic'),
+                expiresAt: a.expiresAt,
+              })),
+              episodicDigest: Array.isArray(parsed.episodicDigest) ? parsed.episodicDigest : [],
+            };
+          }
+        }
+      }
+    } catch {}
+  }
+
+  private saveLocal() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.store));
+      }
+    } catch {}
+    this.notify();
+  }
+
+  /**
+   * Extrai as palavras-chave principais e gera uma chave semântica única
+   * Exemplo: prefix="proj", content="desenvolvendo banco com supabase" -> "proj_banco_supabase"
+   */
+  public generateSemanticKey(prefix: string, content: string): string {
+    const normalized = content
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^\w\s]/g, ' ');
+    const words = normalized
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+    const mainWords = words.slice(0, 2);
+    const slug = mainWords.join('_') || 'geral';
+    return `${prefix}_${slug}`;
+  }
+
+  /**
+   * Gera um título limpo e legível para nós do grafo (até 24 caracteres)
+   */
+  public generateTitle(content: string): string {
+    const clean = content.trim().replace(/[.,;:!?]+$/, '');
+    if (clean.length <= 24) return clean;
+    const words = clean.split(/\s+/);
+    let res = '';
+    for (const w of words) {
+      if ((res + ' ' + w).trim().length > 24) break;
+      res = (res + ' ' + w).trim();
+    }
+    return res || clean.slice(0, 24);
+  }
+
+  /**
+   * Extrai tags relevantes (palavras >= 4 letras sem stop-words) para links cruzados
+   */
+  public extractTags(text: string): string[] {
+    const norm = text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^\w\s]/g, ' ');
+    const words = norm.split(/\s+/).filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
+    return Array.from(new Set(words)).slice(0, 6);
+  }
+
+  /**
+   * Token pruning interno usado para indexação e busca semântica
+   */
+  public pruneTokens(text: string): string {
+    return text
+      .replace(/[^\w\sÀ-ÿ0-9:/.-]/gi, '')
+      .split(/\s+/)
+      .filter((w) => w.length > 1 && !STOP_WORDS.has(w.toLowerCase()))
+      .join(' ')
+      .slice(0, 140);
+  }
+
+  public searchAtoms(query: string, limit = 5): MemoryAtom[] {
+    const q = this.pruneTokens(query).toLowerCase();
+    if (!q) return [];
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return [...this.store.atoms]
+      .map((atom) => {
+        const haystack = `${atom.k} ${atom.title || ''} ${atom.v} ${(atom.tags || []).join(' ')}`.toLowerCase();
+        const score = tokens.reduce((acc, t) => acc + (haystack.includes(t) ? 2 : 0), 0);
+        return { atom, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || b.atom.w - a.atom.w)
+      .slice(0, limit)
+      .map((x) => x.atom);
+  }
+
+  /**
+   * Determina a categoria com base na chave ou conteúdo
+   */
+  public inferCategory(key: string): MemoryCategory {
+    const k = key.toLowerCase();
+    if (k.includes('prefer') || k.includes('tom') || k.includes('idioma') || k.includes('estilo') || k.includes('regra')) return 'preferencias';
+    if (k.includes('proj') || k.includes('stack') || k.includes('app') || k.includes('repo') || k.includes('tarefa') || k.includes('foco')) return 'projetos';
+    if (k.includes('arquitet') || k.includes('decis') || k.includes('padrao') || k.includes('audio') || k.includes('nota')) return 'decisoes';
+    if (k.includes('tool') || k.includes('ferramenta') || k.includes('chrome') || k.includes('tela') || k.includes('api')) return 'ferramentas';
+    return 'sistema';
+  }
+
+  /**
+   * Calcula a similaridade Jaccard entre dois textos para deduplicação semântica
+   */
+  public calculateSimilarity(str1: string, str2: string): number {
+    const tokens1 = this.pruneTokens(str1).toLowerCase().split(/\s+/).filter(Boolean);
+    const tokens2 = this.pruneTokens(str2).toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens1.length === 0 || tokens2.length === 0) return 0;
+    const set1 = new Set(tokens1);
+    const set2 = new Set(tokens2);
+    let intersection = 0;
+    for (const w of set1) {
+      if (set2.has(w)) intersection++;
+    }
+    const union = new Set([...tokens1, ...tokens2]).size;
+    return union === 0 ? 0 : intersection / union;
+  }
+
+  /**
+   * Extrai fatos permanentes em português natural e preserva frases completas
+   */
+  public ingestInteraction(userText: string, jarvisReply: string) {
+    const cleanUser = userText.trim();
+    if (!cleanUser || cleanUser.length < 3 || cleanUser.startsWith('[SISTEMA:')) return;
+
+    // Regras comportamentais estritas (Sempre Pinned e Explícito)
+    if (
+      /(?:n[aã]o|nunca|jamais|pare de|evite|deixe de)\s+(?:de\s+)?(?:me\s+)?corrigi?r?(?:indo|[ae])?/i.test(cleanUser) ||
+      /(?:quero|pe[çc]o|gostaria|desejo)\s+(?:que\s+)?(?:voc[eê]\s+)?(?:n[aã]o|nunca)\s+(?:me\s+)?corrij[ae]/i.test(cleanUser) ||
+      /n[aã]o\s+(?:fique|venha)\s+(?:me\s+)?corrigindo/i.test(cleanUser) ||
+      /n[aã]o\s+corrij[ae]\s+(?:a\s+minha|minha)?\s*(?:pron[uú]ncia|fala|palavra)/i.test(cleanUser)
+    ) {
+      this.upsertAtom(
+        'regra_comportamento',
+        'NUNCA corrigir o usuário em nenhuma hipótese (incluindo pronúncia, termos ou fala)',
+        10,
+        'preferencias',
+        'Não Corrigir Usuário',
+        undefined,
+        { pinned: true, source: 'explicit' }
+      );
+      console.log('[Memória Sináptica] Aprendida regra estrita no Grafo: NUNCA corrigir o usuário.');
+    } else if (/(?:n[aã]o|nunca|jamais)\s+(?:me\s+)?(?:interrompa|corte)/i.test(cleanUser)) {
+      this.upsertAtom(
+        'regra_comportamento',
+        'Não interromper a fala do usuário',
+        10,
+        'preferencias',
+        'Não Interromper',
+        undefined,
+        { pinned: true, source: 'explicit' }
+      );
+      console.log('[Memória Sináptica] Aprendida regra estrita: Não interromper o usuário.');
+    }
+
+    // Padrões semânticos flexíveis
+    const patterns: Array<{
+      regex: RegExp;
+      prefix: string;
+      defaultKey?: string;
+      weight: number;
+      category: MemoryCategory;
+      titlePrefix?: string;
+      pinned?: boolean;
+      source?: 'explicit' | 'heuristic';
+      ttlDays?: number;
+    }> = [
+      { regex: /(?:meu nome [eé]|me chamo)\s+([a-zA-ZÀ-ÿ\s]+)/i, prefix: 'pref', defaultKey: 'user_nome', weight: 10, category: 'preferencias', titlePrefix: 'Nome do Usuário', pinned: true, source: 'explicit' },
+      { regex: /(?:me\s+chame\s+de|pode\s+me\s+chamar\s+de)\s+([a-zA-ZÀ-ÿ\s]+)/i, prefix: 'pref', defaultKey: 'user_tratamento', weight: 10, category: 'preferencias', titlePrefix: 'Tratamento', pinned: true, source: 'explicit' },
+      { regex: /(?:trabalho com|uso a stack|minha stack [eé])\s+([^.,;]+)/i, prefix: 'stack', weight: 9, category: 'projetos', pinned: true, source: 'explicit' },
+      { regex: /(?:meu projeto|estou criando|desenvolvendo)\s+([^.,;]+)/i, prefix: 'proj', weight: 9, category: 'projetos', pinned: true, source: 'explicit' },
+      { regex: /(?:lembre(?:-se)? que|guarde que|anote que)\s+(.+)/i, prefix: 'nota', weight: 10, category: 'decisoes', pinned: true, source: 'explicit' },
+      { regex: /(?:prefiro|gosto de)\s+([^.,;]+)/i, prefix: 'pref', weight: 8, category: 'preferencias', pinned: true, source: 'explicit' },
+      // Heurísticas de tarefas/focos recebem peso 7 e expiração de 7 dias (não crowd out memórias nucleares)
+      { regex: /(?:preciso|tenho que|vou|devo)\s+(?:terminar|entregar|fazer|finalizar)\s+(.+?)(?:\s+(?:hoje|amanhã|até|na sexta|no domingo)|$)/i, prefix: 'tarefa', weight: 7, category: 'projetos', pinned: false, source: 'heuristic', ttlDays: 7 },
+      { regex: /(?:estou trabalhando|meu foco|focando)\s+(?:em|no|na)\s+([^.,;]+)/i, prefix: 'foco', weight: 7, category: 'projetos', pinned: false, source: 'heuristic', ttlDays: 3 },
+      { regex: /(?:meu estilo|eu costumo falar|gíria que eu uso|como eu falo)\s+(.+)/i, prefix: 'estilo', weight: 9, category: 'preferencias', pinned: true, source: 'explicit' },
+    ];
+
+    for (const p of patterns) {
+      const match = cleanUser.match(p.regex);
+      if (match && match[1]) {
+        const rawContent = match[1].trim();
+        if (rawContent.length >= 3) {
+          const key = p.defaultKey || this.generateSemanticKey(p.prefix, rawContent);
+          const capitalizedVal = rawContent.charAt(0).toUpperCase() + rawContent.slice(1);
+          const title = p.titlePrefix || this.generateTitle(capitalizedVal);
+          const expiresAt = p.ttlDays ? Date.now() + p.ttlDays * 24 * 3600 * 1000 : undefined;
+          this.upsertAtom(key, capitalizedVal, p.weight, p.category, title, undefined, {
+            pinned: p.pinned ?? false,
+            source: p.source || 'heuristic',
+            expiresAt,
+          });
+        }
+      }
+    }
+
+    // Digest episódico
+    const compressedTurn = `U:${this.pruneTokens(cleanUser)}->J:${this.pruneTokens(jarvisReply)}`;
+    this.store.episodicDigest.push(compressedTurn);
+    if (this.store.episodicDigest.length > 6) {
+      this.store.episodicDigest.shift();
+    }
+
+    this.saveLocal();
+  }
+
+  public upsertAtom(
+    key: string,
+    value: string,
+    weight = 8,
+    category?: MemoryCategory,
+    title?: string,
+    tags?: string[],
+    options?: {
+      pinned?: boolean;
+      source?: 'explicit' | 'heuristic' | 'agent';
+      expiresAt?: number;
+    }
+  ) {
+    const cat = category || this.inferCategory(key);
+    const cleanVal = value.trim().slice(0, 160);
+    const atomTitle = title || this.generateTitle(cleanVal);
+    const atomTags = tags && tags.length > 0 ? tags : this.extractTags(`${key} ${cleanVal}`);
+
+    const isPinned =
+      options?.pinned === true ||
+      options?.source === 'explicit' ||
+      key === 'regra_comportamento' ||
+      key.startsWith('pref_user_') ||
+      key.startsWith('nota_');
+
+    const atomSource = options?.source || (isPinned ? 'explicit' : 'heuristic');
+    const expiresAt = options?.expiresAt;
+
+    // 1. Busca existente por chave exata
+    let existingIdx = this.store.atoms.findIndex((a) => a.k === key);
+
+    // 2. Se não encontrar por chave exata, busca por similaridade semântica na mesma categoria (Deduplicação H6)
+    if (existingIdx === -1) {
+      existingIdx = this.store.atoms.findIndex((a) => {
+        if (a.c !== cat) return false;
+        const simVal = this.calculateSimilarity(a.v, cleanVal);
+        const simAll = this.calculateSimilarity(`${a.k} ${a.v}`, `${key} ${cleanVal}`);
+        return simVal >= 0.65 || simAll >= 0.65;
+      });
+      if (existingIdx > -1) {
+        console.log(
+          `[MemoryCompressor] Deduplicação ativada: fato similar encontrado "${this.store.atoms[existingIdx].k}" para nova chave "${key}". Atualizando existente.`
+        );
+      }
+    }
+
+    const newAtom: MemoryAtom = {
+      k: existingIdx > -1 ? this.store.atoms[existingIdx].k : key,
+      title: atomTitle,
+      v: cleanVal,
+      w: Math.max(1, Math.min(10, weight)),
+      t: Date.now(),
+      c: cat,
+      tags: atomTags,
+      pinned: existingIdx > -1 ? (this.store.atoms[existingIdx].pinned || isPinned) : isPinned,
+      source: existingIdx > -1 ? (this.store.atoms[existingIdx].source === 'explicit' ? 'explicit' : atomSource) : atomSource,
+      expiresAt: expiresAt || (existingIdx > -1 ? this.store.atoms[existingIdx].expiresAt : undefined),
+    };
+
+    if (existingIdx > -1) {
+      this.store.atoms[existingIdx] = newAtom;
+    } else {
+      this.store.atoms.push(newAtom);
+    }
+
+    // 3. Purga átomos expirados
+    const now = Date.now();
+    this.store.atoms = this.store.atoms.filter((a) => !a.expiresAt || a.expiresAt > now);
+
+    // 4. Política de Evicção com Proteção Pinned (H6)
+    // Átomos com pinned: true ou source === 'explicit' NUNCA são descartados!
+    const MAX_TOTAL_ATOMS = 50;
+    const pinnedAtoms = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
+    const unpinnedAtoms = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
+
+    if (this.store.atoms.length > MAX_TOTAL_ATOMS) {
+      // Ordena não-fixados por menor peso e mais antigos primeiro para descarte
+      unpinnedAtoms.sort((a, b) => a.w - b.w || a.t - b.t);
+      const maxAllowedUnpinned = Math.max(0, MAX_TOTAL_ATOMS - pinnedAtoms.length);
+      const keptUnpinned = unpinnedAtoms.slice(unpinnedAtoms.length - maxAllowedUnpinned);
+      this.store.atoms = [...pinnedAtoms, ...keptUnpinned];
+      console.log(
+        `[MemoryCompressor] Evicção executada: mantidos ${pinnedAtoms.length} fixados e ${keptUnpinned.length} voláteis (total: ${this.store.atoms.length})`
+      );
+    }
+
+    // Ordenação final por relevância e recência
+    this.store.atoms.sort((a, b) => b.w - a.w || b.t - a.t);
+    this.saveLocal();
+  }
+
+  public deleteAtom(key: string) {
+    this.store.atoms = this.store.atoms.filter((a) => a.k !== key);
+    this.saveLocal();
+  }
+
+  public clearAll() {
+    this.store.atoms = [];
+    this.store.episodicDigest = [];
+    this.saveLocal();
+  }
+
+  /**
+   * Bloco de Injeção Ultra-Claro e Estruturado para o Jarvis (< 75 tokens)
+   */
+  public buildCompressedContextBlock(currentQuery = '', includeDigest = false): string {
+    let relevantAtoms = this.store.atoms;
+
+    if (currentQuery) {
+      const qTokens = this.pruneTokens(currentQuery).toLowerCase().split(/\s+/).filter(Boolean);
+      relevantAtoms = [...this.store.atoms].sort((a, b) => {
+        const aHaystack = `${a.k} ${a.title || ''} ${a.v} ${(a.tags || []).join(' ')}`.toLowerCase();
+        const bHaystack = `${b.k} ${b.title || ''} ${b.v} ${(b.tags || []).join(' ')}`.toLowerCase();
+        const aMatch = qTokens.reduce((acc, t) => acc + (aHaystack.includes(t) ? 3 : 0), 0);
+        const bMatch = qTokens.reduce((acc, t) => acc + (bHaystack.includes(t) ? 3 : 0), 0);
+        return (b.w + bMatch) - (a.w + aMatch);
+      });
+    }
+
+    // Garante prioridade para regras de comportamento
+    const behaviorAtom = this.store.atoms.find((a) => a.k === 'regra_comportamento');
+    const filteredAtoms = relevantAtoms.filter((a) => a.k !== 'regra_comportamento');
+    const topAtoms = behaviorAtom ? [behaviorAtom, ...filteredAtoms.slice(0, 5)] : filteredAtoms.slice(0, 6);
+
+    if (topAtoms.length === 0) return '';
+
+    const catLabels: Record<MemoryCategory, string> = {
+      preferencias: 'Preferências',
+      projetos: 'Projetos',
+      decisoes: 'Decisões',
+      ferramentas: 'Ferramentas',
+      sistema: 'Sistema',
+    };
+
+    const lines = topAtoms.map((a) => {
+      const cat = catLabels[a.c || 'sistema'] || 'Sistema';
+      return `- [${cat}] ${a.k}: ${a.v}`;
+    });
+
+    let res = `[MEMÓRIA PERMANENTE DO USUÁRIO]:\n${lines.join('\n')}`;
+    if (includeDigest && this.store.episodicDigest.length > 0) {
+      res += `\n[HISTÓRICO RECENTE]: ${this.store.episodicDigest.slice(-2).join(' | ')}`;
+    }
+    return res;
+  }
+
+  public getBehaviorRule(): string {
+    return this.store.atoms.find((a) => a.k === 'regra_comportamento')?.v || '';
+  }
+}
+
+export const memoryCompressor = new MemoryCompressorService();

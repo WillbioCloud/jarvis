@@ -1,0 +1,996 @@
+import { shell, ipcMain, app, desktopCapturer } from 'electron';
+import fs from 'fs';
+import path from 'path';
+import { exec, spawn } from 'child_process';
+
+export interface ToolResult<T = unknown> {
+  success: boolean;
+  message?: string;
+  data?: T;
+  error?: string;
+}
+
+/**
+ * Abre uma URL no navegador padrão ou inicia o Google Chrome.
+ */
+function getProjectRoot(): string {
+  if (typeof app?.getAppPath === 'function') {
+    try {
+      return path.resolve(app.getAppPath());
+    } catch {}
+  }
+  return path.resolve(__dirname, '..');
+}
+
+const SENSITIVE_PATTERN = /(\.env(\.|$)|id_rsa|\.pem$|\.key$|\.git[\\\/]|\.ssh[\\\/]|\.aws[\\\/]|appdata[\\\/]|credentials|\.npmrc|\.git-credentials|\.pfx$|\.p12$|login data|cookies|local state)/i;
+
+/**
+ * Verifica se um caminho de arquivo está estritamente contido em uma das raízes autorizadas
+ * (Desktop, Documentos, Downloads ou pasta raiz do projeto) e não viola restrições de segurança.
+ */
+function isPathAllowed(targetPath: string): boolean {
+  try {
+    const rawNormalized = path.normalize(path.resolve(targetPath));
+    if (SENSITIVE_PATTERN.test(rawNormalized)) return false;
+
+    // Resolve o caminho canônico do alvo (desreferencia symlinks)
+    let canonicalTarget: string;
+    if (fs.existsSync(rawNormalized)) {
+      canonicalTarget = fs.realpathSync(rawNormalized);
+    } else {
+      let current = path.dirname(rawNormalized);
+      while (!fs.existsSync(current) && path.dirname(current) !== current) {
+        current = path.dirname(current);
+      }
+      const canonicalParent = fs.existsSync(current) ? fs.realpathSync(current) : path.resolve(current);
+      const relFromParent = path.relative(current, rawNormalized);
+      canonicalTarget = path.resolve(canonicalParent, relFromParent);
+    }
+
+    if (SENSITIVE_PATTERN.test(canonicalTarget)) return false;
+
+    // Raízes autorizadas: Desktop, Documentos, Downloads e Raiz do projeto (userData e home inteira NÃO permitidos)
+    const allowedRoots = [
+      app.getPath('desktop'),
+      app.getPath('documents'),
+      app.getPath('downloads'),
+      getProjectRoot(),
+    ];
+
+    for (const root of allowedRoots) {
+      if (!fs.existsSync(root)) continue;
+      const canonicalRoot = fs.realpathSync(root);
+      const rel = path.relative(canonicalRoot, canonicalTarget);
+      // Deve estar estritamente dentro da raiz (sem retroceder com '..')
+      if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Abre uma URL no navegador padrão ou inicia o Google Chrome.
+ */
+export async function open_browser(url: string): Promise<ToolResult<{ url?: string; appName?: string }>> {
+  try {
+    let targetUrl = url ? url.trim() : '';
+    if (!targetUrl || targetUrl.toLowerCase() === 'chrome' || targetUrl.toLowerCase() === 'google chrome') {
+      const appRes = await launch_app('chrome', 'user');
+      return {
+        success: appRes.success,
+        message: appRes.message,
+        data: { appName: 'Google Chrome', url: 'chrome' },
+        error: appRes.error,
+      };
+    }
+
+    // Rejeita esquemas perigosos explicitamente (S3 / H8)
+    if (/^(file|javascript|data|vbscript|shell|about):/i.test(targetUrl)) {
+      return {
+        success: false,
+        error: 'Apenas protocolos HTTP e HTTPS são permitidos para navegação externa.',
+      };
+    }
+
+    // Suporta host:porta (ex: localhost:8080, 127.0.0.1:3000)
+    const isHostPort = /^[a-zA-Z0-9.-]+:\d+(\/.*)?$/.test(targetUrl);
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      if (isHostPort) {
+        targetUrl = `http://${targetUrl}`;
+      } else if (/^[a-zA-Z0-9+.-]+:/.test(targetUrl)) {
+        return {
+          success: false,
+          error: 'Apenas protocolos HTTP e HTTPS são permitidos para navegação externa.',
+        };
+      } else {
+        targetUrl = `https://${targetUrl}`;
+      }
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      return { success: false, error: `URL inválida: ${url}` };
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return {
+        success: false,
+        error: 'Apenas protocolos HTTP e HTTPS são permitidos por segurança.',
+      };
+    }
+
+    await shell.openExternal(parsed.href);
+    return {
+      success: true,
+      message: `Navegador aberto em: ${parsed.href}`,
+      data: { url: parsed.href },
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: `Erro ao abrir URL '${url}': ${error?.message || error}`,
+    };
+  }
+}
+
+/**
+ * Lê o conteúdo de um arquivo no sistema operacional de forma segura.
+ */
+export async function read_file(filePath: string): Promise<ToolResult<string>> {
+  try {
+    if (!filePath || typeof filePath !== 'string') {
+      return { success: false, error: 'Caminho de arquivo inválido.' };
+    }
+
+    // Proteção de arquivos sensíveis e credenciais (S3 / H8)
+    if (SENSITIVE_PATTERN.test(filePath)) {
+      return {
+        success: false,
+        error: 'Acesso bloqueado por segurança: arquivos de credenciais, chaves, AppData ou configuração são protegidos.',
+      };
+    }
+
+    // Se filePath é apenas um nome (não um caminho absoluto), tentar resolver nas pastas comuns
+    const isAbsolute = path.isAbsolute(filePath) || /^[a-zA-Z]:[\\\/]/.test(filePath) || filePath.startsWith('/');
+    let resolvedPath = isAbsolute ? path.resolve(filePath.trim()) : filePath.trim();
+
+    if (!isAbsolute || !fs.existsSync(resolvedPath)) {
+      const commonDirs = [
+        app.getPath('desktop'),
+        path.join(app.getPath('home'), 'OneDrive', 'Desktop'),
+        path.join(app.getPath('home'), 'OneDrive', 'Área de Trabalho'),
+        app.getPath('documents'),
+        app.getPath('downloads'),
+        getProjectRoot(),
+      ];
+      const searchName = path.basename(filePath.trim());
+      for (const dir of commonDirs) {
+        if (!fs.existsSync(dir)) continue;
+        const found = findFileInDir(dir, searchName);
+        if (found) {
+          console.log(`[read_file] "${filePath}" resolvido para: ${found}`);
+          resolvedPath = found;
+          break;
+        }
+      }
+    }
+
+    if (!isPathAllowed(resolvedPath)) {
+      return {
+        success: false,
+        error: 'Acesso bloqueado: leitura permitida apenas no Desktop, Documentos, Downloads ou pasta do projeto.',
+      };
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      let hint = '';
+      try {
+        const desktopDir = app.getPath('desktop');
+        if (fs.existsSync(desktopDir)) {
+          const files = fs.readdirSync(desktopDir).filter(f => !f.startsWith('.')).slice(0, 10);
+          if (files.length > 0) hint = ` Arquivos no Desktop: ${files.join(', ')}.`;
+        }
+      } catch {}
+      return { success: false, error: `Arquivo '${filePath}' não encontrado no Desktop/Documentos/Downloads nem no projeto.${hint}` };
+    }
+
+    const stat = await fs.promises.stat(resolvedPath);
+    if (stat.isDirectory()) {
+      return {
+        success: false,
+        error: `O caminho indicado é uma pasta, use a listagem de diretório: ${resolvedPath}`,
+      };
+    }
+
+    if (stat.size > 5 * 1024 * 1024) {
+      return {
+        success: false,
+        error: `Arquivo excede 5MB para leitura direta (${(stat.size / 1024 / 1024).toFixed(2)} MB).`,
+      };
+    }
+
+    const content = await fs.promises.readFile(resolvedPath, 'utf-8');
+    return {
+      success: true,
+      data: content,
+      message: `Arquivo '${path.basename(resolvedPath)}' lido com sucesso (${content.length} caracteres).`,
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: `Erro ao ler arquivo '${filePath}': ${error?.message || error}`,
+    };
+  }
+}
+
+/**
+ * Cria ou edita um arquivo no sistema operacional de forma segura (scripts, códigos, notas, etc).
+ */
+export async function write_file(filePath: string, content: string): Promise<ToolResult<{ filePath: string; bytesWritten: number }>> {
+  try {
+    if (!filePath || typeof filePath !== 'string') {
+      return { success: false, error: 'Caminho de arquivo inválido.' };
+    }
+
+    let targetPath = filePath.trim();
+    if (!path.isAbsolute(targetPath)) {
+      targetPath = path.resolve(getProjectRoot(), targetPath);
+    }
+    targetPath = path.normalize(path.resolve(targetPath));
+
+    // Bloqueia escrita de executáveis, scripts, atalhos e registros maliciosos (S3 / H8)
+    const blockedExts = /\.(exe|bat|cmd|vbs|ps1|msi|scr|dll|com|lnk|js|jse|wsf|hta|reg|url)$/i;
+    if (blockedExts.test(targetPath)) {
+      return {
+        success: false,
+        error: 'Gravação bloqueada por segurança: não é permitido criar ou modificar scripts executáveis, atalhos, registros ou binários.',
+      };
+    }
+
+    // Bloqueia gravação na pasta Startup
+    if (/(?:[\\\/]startup[\\\/]|[\\\/]startup$)/i.test(targetPath)) {
+      return {
+        success: false,
+        error: 'Gravação bloqueada por segurança: não é permitido gravar na pasta Startup.',
+      };
+    }
+
+    // Bloqueia gravação em credenciais, arquivos de env e padrões sensíveis
+    if (SENSITIVE_PATTERN.test(targetPath) || SENSITIVE_PATTERN.test(filePath)) {
+      return {
+        success: false,
+        error: 'Gravação bloqueada por segurança: arquivos de credenciais, chaves, AppData ou configuração são protegidos.',
+      };
+    }
+
+    // Restringe escrita às pastas autorizadas (Desktop, Documentos, Downloads ou projeto)
+    if (!isPathAllowed(targetPath)) {
+      return {
+        success: false,
+        error: 'Gravação bloqueada: escrita permitida apenas no Desktop, Documentos, Downloads ou pasta do projeto.',
+      };
+    }
+
+    const dir = path.dirname(targetPath);
+    if (!fs.existsSync(dir)) {
+      await fs.promises.mkdir(dir, { recursive: true });
+    }
+
+    const data = typeof content === 'string' ? content : String(content || '');
+    await fs.promises.writeFile(targetPath, data, 'utf-8');
+
+    return {
+      success: true,
+      message: `Arquivo salvo com sucesso em: ${targetPath} (${Buffer.byteLength(data, 'utf-8')} bytes)`,
+      data: {
+        filePath: targetPath,
+        bytesWritten: Buffer.byteLength(data, 'utf-8'),
+      },
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: `Erro ao escrever arquivo '${filePath}': ${error?.message || error}`,
+    };
+  }
+}
+
+interface AppDefinition {
+  cmd: string;
+  displayName: string;
+  requiresUserOrigin?: boolean;
+}
+
+const EXACT_APP_MAP: Record<string, AppDefinition> = {
+  // Navegadores
+  'chrome': { cmd: 'start chrome', displayName: 'Google Chrome' },
+  'google chrome': { cmd: 'start chrome', displayName: 'Google Chrome' },
+  'navegador': { cmd: 'start chrome', displayName: 'Google Chrome' },
+  'edge': { cmd: 'start msedge', displayName: 'Microsoft Edge' },
+  'msedge': { cmd: 'start msedge', displayName: 'Microsoft Edge' },
+  'microsoft edge': { cmd: 'start msedge', displayName: 'Microsoft Edge' },
+
+  // Ferramentas do sistema
+  'calc': { cmd: 'calc', displayName: 'Calculadora' },
+  'calculadora': { cmd: 'calc', displayName: 'Calculadora' },
+  'notepad': { cmd: 'notepad', displayName: 'Bloco de Notas' },
+  'bloco de notas': { cmd: 'notepad', displayName: 'Bloco de Notas' },
+  'code': { cmd: 'code', displayName: 'Visual Studio Code' },
+  'vscode': { cmd: 'code', displayName: 'Visual Studio Code' },
+  'visual studio code': { cmd: 'code', displayName: 'Visual Studio Code' },
+  'paint': { cmd: 'mspaint', displayName: 'Paint' },
+  'mspaint': { cmd: 'mspaint', displayName: 'Paint' },
+  'explorer': { cmd: 'explorer', displayName: 'Explorador de Arquivos' },
+  'explorador': { cmd: 'explorer', displayName: 'Explorador de Arquivos' },
+  'explorador de arquivos': { cmd: 'explorer', displayName: 'Explorador de Arquivos' },
+  'taskmgr': { cmd: 'taskmgr', displayName: 'Gerenciador de Tarefas' },
+  'gerenciador de tarefas': { cmd: 'taskmgr', displayName: 'Gerenciador de Tarefas' },
+  'spotify': { cmd: 'start spotify:', displayName: 'Spotify' },
+
+  // Shells - EXIGEM origin === 'user'
+  'cmd': { cmd: 'start cmd', displayName: 'Prompt de Comando', requiresUserOrigin: true },
+  'prompt': { cmd: 'start cmd', displayName: 'Prompt de Comando', requiresUserOrigin: true },
+  'prompt de comando': { cmd: 'start cmd', displayName: 'Prompt de Comando', requiresUserOrigin: true },
+  'powershell': { cmd: 'start powershell', displayName: 'PowerShell', requiresUserOrigin: true },
+  'terminal': { cmd: 'start powershell', displayName: 'PowerShell', requiresUserOrigin: true },
+};
+
+/**
+ * Inicia aplicativos do sistema a partir de um mapa exato de aliases seguros.
+ * Comandos de shell (cmd/powershell) só podem ser abertos por solicitação direta do usuário (origin === 'user').
+ */
+export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string }>> {
+  return new Promise((resolve) => {
+    try {
+      const sanitized = (appName || '').trim().toLowerCase();
+      if (!sanitized) {
+        resolve({ success: false, error: 'Nome de aplicativo não informado.' });
+        return;
+      }
+
+      // Validação anti-injeção rigorosa (S2 / H8)
+      if (/[&|;><`$\r\n"']/.test(sanitized) || !/^[a-zA-Z0-9_\-\. ]+$/.test(sanitized)) {
+        resolve({
+          success: false,
+          error: 'Comando inválido ou caracteres perigosos detectados no nome do aplicativo.',
+        });
+        return;
+      }
+
+      // Mapa exato de aliases (sem includes parciais perigosos)
+      const appDef = EXACT_APP_MAP[sanitized];
+      if (!appDef) {
+        resolve({
+          success: false,
+          error: `Aplicativo '${appName}' não permitido ou não reconhecido por motivos de segurança, senhor.`,
+        });
+        return;
+      }
+
+      // Shells exigem solicitação direta do usuário
+      if (appDef.requiresUserOrigin && origin !== 'user') {
+        resolve({
+          success: false,
+          error: `O aplicativo '${appDef.displayName}' só pode ser aberto por solicitação direta do senhor, não por ação autônoma.`,
+        });
+        return;
+      }
+
+      const execCmd = appDef.cmd;
+      const displayName = appDef.displayName;
+
+      let resolved = false;
+      const p = spawn(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
+      p.unref();
+
+      p.on('error', (_err) => {
+        if (!resolved) {
+          resolved = true;
+          resolve({
+            success: false,
+            error: `Não foi possível iniciar '${displayName}'. Verifique se o aplicativo está instalado.`,
+          });
+        }
+      });
+
+      setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          resolve({
+            success: true,
+            message: `Aplicativo '${displayName}' iniciado com sucesso.`,
+            data: { appName: displayName },
+          });
+        }
+      }, 50);
+    } catch (error: any) {
+      resolve({
+        success: false,
+        error: `Falha ao executar '${appName}': ${error?.message || error}`,
+      });
+    }
+  });
+}
+
+/**
+ * Abre uma pasta no Explorador de Arquivos do Windows (Explorer).
+ * Suporta atalhos: 'downloads', 'desktop', 'documents', 'pictures', 'projeto', etc.
+ */
+export async function open_folder(folderPath: string): Promise<ToolResult<{ path: string }>> {
+  try {
+    const raw = (folderPath || '').trim();
+    if (!raw) {
+      return { success: false, error: 'Caminho de pasta não informado.' };
+    }
+
+    let resolvedPath = raw;
+    const lower = raw.toLowerCase();
+
+    if (lower === 'downloads' || lower === 'download') {
+      resolvedPath = app.getPath('downloads');
+    } else if (lower === 'desktop' || lower === 'área de trabalho' || lower === 'area de trabalho') {
+      resolvedPath = app.getPath('desktop');
+    } else if (lower === 'documents' || lower === 'documentos') {
+      resolvedPath = app.getPath('documents');
+    } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
+      resolvedPath = app.getPath('pictures');
+    } else if (lower === 'music' || lower === 'músicas' || lower === 'musica') {
+      resolvedPath = app.getPath('music');
+    } else if (lower === 'videos' || lower === 'vídeos') {
+      resolvedPath = app.getPath('videos');
+    } else if (lower === 'projeto' || lower === 'jarvis') {
+      resolvedPath = process.cwd();
+    } else {
+      resolvedPath = path.resolve(raw);
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      return {
+        success: false,
+        error: `A pasta '${resolvedPath}' não existe no computador.`,
+      };
+    }
+
+    const openError = await shell.openPath(resolvedPath);
+    if (openError) {
+      return {
+        success: false,
+        error: `Erro ao abrir pasta: ${openError}`,
+      };
+    }
+
+    return {
+      success: true,
+      message: `Pasta aberta no Explorador de Arquivos: ${resolvedPath}`,
+      data: { path: resolvedPath },
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: `Falha ao abrir pasta '${folderPath}': ${error?.message || error}`,
+    };
+  }
+}
+
+/**
+ * Lista os arquivos e subpastas de um diretório específico.
+ */
+export async function list_directory(dirPath: string): Promise<ToolResult<{ path: string; files: string[]; folders: string[] }>> {
+  try {
+    const raw = (dirPath || '').trim();
+    let resolvedPath = raw || process.cwd();
+    const lower = raw.toLowerCase();
+
+    if (lower === 'downloads' || lower === 'download') {
+      resolvedPath = app.getPath('downloads');
+    } else if (lower === 'desktop' || lower === 'área de trabalho' || lower === 'area de trabalho') {
+      resolvedPath = app.getPath('desktop');
+    } else if (lower === 'documents' || lower === 'documentos') {
+      resolvedPath = app.getPath('documents');
+    } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
+      resolvedPath = app.getPath('pictures');
+    } else if (lower === 'projeto' || lower === 'jarvis') {
+      resolvedPath = process.cwd();
+    } else if (raw) {
+      resolvedPath = path.resolve(raw);
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      return {
+        success: false,
+        error: `O diretório '${resolvedPath}' não foi encontrado.`,
+      };
+    }
+
+    const stat = await fs.promises.stat(resolvedPath);
+    if (!stat.isDirectory()) {
+      return {
+        success: false,
+        error: `O caminho indicado não é uma pasta: '${resolvedPath}'`,
+      };
+    }
+
+    const entries = await fs.promises.readdir(resolvedPath, { withFileTypes: true });
+    const folders: string[] = [];
+    const files: string[] = [];
+
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (entry.isDirectory()) {
+        folders.push(entry.name);
+      } else if (entry.isFile()) {
+        files.push(entry.name);
+      }
+    }
+
+    const total = folders.length + files.length;
+    let summary = `Pasta '${path.basename(resolvedPath)}' (${resolvedPath}): ${total} itens encontrados (${folders.length} pastas, ${files.length} arquivos).\n`;
+
+    if (folders.length > 0) {
+      summary += `Pastas: ${folders.slice(0, 10).join(', ')}${folders.length > 10 ? ` e mais ${folders.length - 10}...` : ''}\n`;
+    }
+    if (files.length > 0) {
+      summary += `Arquivos: ${files.slice(0, 15).join(', ')}${files.length > 15 ? ` e mais ${files.length - 15}...` : ''}`;
+    }
+
+    return {
+      success: true,
+      message: summary,
+      data: { path: resolvedPath, files, folders },
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: `Erro ao listar diretório '${dirPath}': ${error?.message || error}`,
+    };
+  }
+}
+
+export async function web_search_searxng(
+  query: string,
+  numResults = 5,
+  includeImages = false
+): Promise<ToolResult<{ results: string; images?: string[] }>> {
+  const base = process.env.SEARXNG_URL || 'http://localhost:8080';
+  try {
+    const url = new URL(`${base}/search`);
+    url.searchParams.set('q', query.trim());
+    url.searchParams.set('format', 'json');
+    url.searchParams.set('language', 'pt-BR');
+    url.searchParams.set('categories', includeImages ? 'images' : 'general');
+    url.searchParams.set('safesearch', '0');
+
+    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`SearXNG HTTP ${res.status}`);
+
+    const data: any = await res.json();
+    const items = (data.results || []).slice(0, numResults);
+
+    if (items.length === 0) {
+      return { success: false, error: 'SearXNG retornou 0 resultados.' };
+    }
+
+    const images: string[] = [];
+    if (includeImages) {
+      for (const r of (data.results || []).slice(0, numResults)) {
+        if (r.img_src) images.push(r.img_src);
+      }
+    }
+
+    const parts = items.map((r: any) => {
+      const title = r.title || '';
+      const link = r.url || '';
+      const snippet = r.content || '';
+      return `[${title}](${link})\n${snippet}`;
+    });
+
+    return {
+      success: true,
+      message: parts.join('\n\n'),
+      data: { results: parts.join('\n\n'), images: images.length > 0 ? images : undefined },
+    };
+  } catch (e: any) {
+    return { success: false, error: e?.message || String(e) };
+  }
+}
+
+export async function web_search_tavily(query: string, maxResults = 5): Promise<ToolResult<{ results: string }>> {
+  console.log('[Tavily] chamado. key?', !!process.env.TAVILY_API_KEY, 'len=', (process.env.TAVILY_API_KEY || '').length);
+  const apiKey = process.env.TAVILY_API_KEY;
+  if (!apiKey) return { success: false, error: 'TAVILY_API_KEY não configurada.' };
+  try {
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: apiKey,
+        query: query.trim(),
+        max_results: maxResults,
+        include_answer: true,
+        include_images: true,
+        search_depth: 'basic',
+      }),
+    });
+    if (!res.ok) throw new Error(`Tavily HTTP ${res.status}`);
+    const data: any = await res.json();
+    const parts: string[] = [];
+    if (data.answer) parts.push(`Resposta sintetizada: ${data.answer}`);
+    for (const r of data.results || []) {
+      parts.push(`[${r.title}](${r.url})\n${r.content}`);
+    }
+    const images: string[] = Array.isArray(data.images) ? data.images : [];
+    if (images.length > 0) {
+      parts.push(`\n[IMAGENS_ENCONTRADAS]: ${images.slice(0, 3).join(', ')}`);
+    }
+    return { success: true, message: parts.join('\n\n') || 'Nenhum resultado encontrado.', data: { results: parts.join('\n\n') } };
+  } catch (e: any) {
+    return { success: false, error: e?.message || String(e) };
+  }
+}
+
+export async function web_search_serper(query: string, numResults = 5): Promise<ToolResult<{ results: string }>> {
+  const apiKey = process.env.SERPER_API_KEY;
+  if (!apiKey) return { success: false, error: 'SERPER_API_KEY não configurada.' };
+  try {
+    const res = await fetch('https://google.serper.dev/search', {
+      method: 'POST',
+      headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q: query.trim(), num: numResults, gl: 'br', hl: 'pt-br' }),
+    });
+    if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
+    const data: any = await res.json();
+    const parts: string[] = [];
+    if (data.answerBox?.answer) parts.push(`Resposta: ${data.answerBox.answer}`);
+    else if (data.answerBox?.snippet) parts.push(`Resposta: ${data.answerBox.snippet}`);
+    if (data.knowledgeGraph?.description) parts.push(`[${data.knowledgeGraph.title || ''}]: ${data.knowledgeGraph.description}`);
+    for (const r of (data.organic || []).slice(0, numResults)) {
+      parts.push(`[${r.title}](${r.link})\n${r.snippet || ''}`);
+    }
+    return { success: true, message: parts.join('\n\n') || 'Nenhum resultado.', data: { results: parts.join('\n\n') } };
+  } catch (e: any) {
+    return { success: false, error: e?.message || String(e) };
+  }
+}
+
+/**
+ * Consulta em tempo real na internet (DuckDuckGo + Wikipedia).
+ */
+export async function search_web(query: string): Promise<ToolResult<{ query: string; results: string }>> {
+  try {
+    const q = (query || '').trim();
+    if (!q) {
+      return { success: false, error: 'Termo de busca vazio.' };
+    }
+
+    // 1. DuckDuckGo HTML
+    try {
+      const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+      });
+      const html = await res.text();
+      const regex = /<a class="result__snippet[^>]*>(.*?)<\/a>/gs;
+      const snippets: string[] = [];
+      let match;
+      while ((match = regex.exec(html)) !== null && snippets.length < 5) {
+        const clean = match[1]
+          .replace(/<[^>]+>/g, '')
+          .replace(/&quot;/g, '"')
+          .replace(/&#x27;/g, "'")
+          .replace(/&amp;/g, '&')
+          .trim();
+        if (clean) snippets.push(clean);
+      }
+      if (snippets.length > 0) {
+        const joined = snippets.join('\n\n');
+        return {
+          success: true,
+          message: `Resultados da busca web para "${q}":\n${joined}`,
+          data: { query: q, results: joined },
+        };
+      }
+    } catch (e: any) {
+      console.warn('[Search Web] DDG fallback:', e?.message);
+    }
+
+    // 2. Wikipedia API Fallback
+    try {
+      const wikiRes = await fetch(
+        `https://pt.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&format=json&utf8=1`
+      );
+      const wikiData = await wikiRes.json();
+      if (wikiData.query && wikiData.query.search && wikiData.query.search.length > 0) {
+        const joined = wikiData.query.search
+          .slice(0, 3)
+          .map((item: any) => `[${item.title}]: ${item.snippet.replace(/<[^>]+>/g, '')}`)
+          .join('\n\n');
+        return {
+          success: true,
+          message: `Resultados da Wikipedia para "${q}":\n${joined}`,
+          data: { query: q, results: joined },
+        };
+      }
+    } catch (e: any) {
+      console.warn('[Search Web] Wiki fallback:', e?.message);
+    }
+
+    return {
+      success: false,
+      error: `Não foi possível buscar "${q}" na web. Tavily, Serper, DuckDuckGo e Wikipedia não retornaram resultados.`,
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: `Erro ao pesquisar na internet: ${error?.message || error}`,
+    };
+  }
+}
+
+export async function search_images(
+  query: string,
+  numResults = 8
+): Promise<ToolResult<{ images: string[]; query: string }>> {
+  const q = (query || '').trim();
+  if (!q) return { success: false, error: 'Termo de busca de imagens vazio.' };
+
+  // 1º: SearXNG com categoria images (rápido, ilimitado, local)
+  try {
+    const searxRes = await web_search_searxng(q, numResults, true);
+    if (searxRes.success && searxRes.data?.images && searxRes.data.images.length > 0) {
+      console.log(`[Images] ✅ SearXNG: ${searxRes.data.images.length} imagens sobre "${q}"`);
+      return {
+        success: true,
+        message: `Encontrei ${searxRes.data.images.length} imagem(ns) sobre "${q}".`,
+        data: { images: searxRes.data.images, query: q },
+      };
+    }
+  } catch (e: any) {
+    console.warn('[Images] SearXNG falhou:', e?.message);
+  }
+
+  // 2º: Tavily com include_images (retorna até 3 URLs)
+  try {
+    const tavilyRes = await web_search_tavily(q);
+    const match = tavilyRes.message?.match(/\[IMAGENS_ENCONTRADAS\]:\s*(.+?)(?:\n|$)/);
+    if (match) {
+      const urls = match[1].split(/,\s*/).map((s) => s.trim()).filter((s) => /^https?:\/\//.test(s));
+      if (urls.length > 0) {
+        console.log(`[Images] ✅ Tavily: ${urls.length} imagens sobre "${q}"`);
+        return {
+          success: true,
+          message: `Encontrei ${urls.length} imagem(ns) sobre "${q}".`,
+          data: { images: urls, query: q },
+        };
+      }
+    }
+  } catch (e: any) {
+    console.warn('[Images] Tavily falhou:', e?.message);
+  }
+
+  return { success: false, error: `Nenhuma imagem encontrada para "${q}".` };
+}
+
+export function get_system_time(): ToolResult<{
+  time: string;
+  date: string;
+  timezone: string;
+  spokenTime: string;
+}> {
+  const now = new Date();
+  const time = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const date = now.toLocaleDateString('pt-BR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  const hh = now.getHours();
+  const mm = now.getMinutes();
+  const prefix = (hh === 0 || hh === 1 || hh === 12) ? 'É' : 'São';
+  let hStr = '';
+  if (hh === 0) hStr = 'meia-noite';
+  else if (hh === 12) hStr = 'meio-dia';
+  else if (hh === 1) hStr = '1 hora';
+  else hStr = `${hh} horas`;
+
+  const mStr = mm === 0 ? 'em ponto' : (mm === 1 ? '1 minuto' : `${mm} minutos`);
+  const spokenTime = mm === 0 ? `${prefix} ${hStr} em ponto` : `${prefix} ${hStr} e ${mStr}`;
+
+  return {
+    success: true,
+    message: `${spokenTime}, senhor (${time}, fuso ${timezone}).`,
+    data: { time, date, timezone, spokenTime: `${spokenTime}, senhor.` },
+  };
+}
+
+/**
+ * Captura nativa da tela do usuário via Electron desktopCapturer em formato JPEG base64 compactado.
+ */
+export async function capture_screen(): Promise<ToolResult<{ base64Image: string; width: number; height: number }>> {
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: 1280, height: 720 },
+    });
+
+    if (!sources || sources.length === 0) {
+      return {
+        success: false,
+        error: 'Nenhuma fonte de tela encontrada para captura.',
+      };
+    }
+
+    // Seleciona a tela primária
+    const primarySource = sources[0];
+    const image = primarySource.thumbnail;
+    const jpegBuffer = image.toJPEG(75);
+    const base64Image = jpegBuffer.toString('base64');
+    const size = image.getSize();
+
+    return {
+      success: true,
+      message: `Tela capturada com sucesso (${size.width}x${size.height}).`,
+      data: {
+        base64Image,
+        width: size.width,
+        height: size.height,
+      },
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: `Erro ao capturar a tela: ${error?.message || error}`,
+    };
+  }
+}
+
+/**
+ * Busca recursiva por um arquivo por nome (case-insensitive) em um diretório.
+ * Retorna o caminho completo do primeiro match ou null.
+ */
+function findFileInDir(
+  dir: string,
+  targetName: string,
+  maxDepth = 3,
+  currentDepth = 0
+): string | null {
+  if (currentDepth > maxDepth || !fs.existsSync(dir)) return null;
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const target = targetName.toLowerCase();
+
+    // 1. Match exato primeiro
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.toLowerCase() === target) {
+        return path.join(dir, entry.name);
+      }
+    }
+    // 2. Match sem extensão (usuário digitou "notas" e arquivo é "notas.txt")
+    for (const entry of entries) {
+      if (entry.isFile()) {
+        const baseName = entry.name.toLowerCase().replace(/\.[^.]+$/, '');
+        if (baseName === target) {
+          return path.join(dir, entry.name);
+        }
+      }
+    }
+    // 3. Match por prefixo (primeira correspondência)
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.toLowerCase().startsWith(target)) {
+        return path.join(dir, entry.name);
+      }
+    }
+    // 4. Descer em subdiretórios (ignorando pastas de sistema)
+    for (const entry of entries) {
+      if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
+        const found = findFileInDir(path.join(dir, entry.name), targetName, maxDepth, currentDepth + 1);
+        if (found) return found;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+export async function get_active_window(): Promise<ToolResult<{ title: string }>> {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') {
+      resolve({ success: false, error: 'Análise de janela ativa implementada apenas para Windows.' });
+      return;
+    }
+    // Script nativo do PowerShell para pegar a janela em primeiro plano
+    const psScript = `
+      Add-Type @"
+        using System;
+        using System.Runtime.InteropServices;
+        public class Win32 {
+          [DllImport("user32.dll")]
+          public static extern IntPtr GetForegroundWindow();
+          [DllImport("user32.dll")]
+          public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
+        }
+"@
+      $ptr = [Win32]::GetForegroundWindow()
+      $text = New-Object System.Text.StringBuilder 256
+      [Win32]::GetWindowText($ptr, $text, 256) | Out-Null
+      $title = $text.ToString().Trim()
+      if (-not $title) {
+        $p = Get-Process | Where-Object { $_.MainWindowHandle -eq $ptr } | Select-Object -First 1
+        if ($p) { $title = $p.MainWindowTitle }
+      }
+      $title
+    `;
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    exec(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, (err, stdout) => {
+      const title = stdout ? stdout.trim() : '';
+      if (err || !title) resolve({ success: false, error: 'Não foi possível ler a janela ativa.' });
+      else resolve({ success: true, data: { title }, message: `Janela ativa: ${title}` });
+    });
+  });
+}
+
+/**
+ * Registra os listeners IPC para todas as ferramentas nativas.
+ */
+export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
+  ipc.handle('tools:open_browser', async (_event, url: string) => open_browser(url));
+  ipc.handle('tools:read_file', async (_event, filePath: string) => read_file(filePath));
+  ipc.handle('tools:launch_app', async (_event, appName: string, origin?: 'model' | 'user') => launch_app(appName, origin || 'model'));
+  ipc.handle('tools:open_folder', async (_event, folderPath: string) => open_folder(folderPath));
+  ipc.handle('tools:list_directory', async (_event, dirPath: string) => list_directory(dirPath));
+  ipc.handle('tools:search_web', async (_event, query: string) => search_web(query));
+  ipc.handle('tools:search_images', async (_e, q: string, num?: number) => search_images(q, num));
+  ipc.handle('tools:web_search_searxng', async (_e, q: string, num?: number, incImg?: boolean) => web_search_searxng(q, num, incImg));
+  ipc.handle('tools:web_search_tavily', async (_e, q: string) => web_search_tavily(q));
+  ipc.handle('tools:web_search_serper', async (_e, q: string) => web_search_serper(q));
+  ipc.handle('tools:get_system_time', async () => get_system_time());
+  ipc.handle('tools:capture_screen', async () => capture_screen());
+  ipc.handle('tools:get_active_window', async () => get_active_window());
+  ipc.handle('tools:write_file', async (_event, filePath: string, content: string) => write_file(filePath, content));
+
+  ipc.handle('tools:execute', async (_event, toolName: string, args: any) => {
+    switch (toolName) {
+      case 'open_browser':
+        return await open_browser(args?.url || args?.target);
+      case 'read_file':
+        return await read_file(args?.filePath || args?.path);
+      case 'write_file':
+        return await write_file(args?.filePath || args?.path, args?.content || args?.text || '');
+      case 'launch_app':
+        return await launch_app(args?.appName || args?.name, args?.origin || 'model');
+      case 'open_folder':
+        return await open_folder(args?.folderPath || args?.path);
+      case 'list_directory':
+      case 'list_folder':
+        return await list_directory(args?.dirPath || args?.path);
+      case 'search_web':
+        return await search_web(args?.query || args?.q);
+      case 'search_images':
+        return await search_images(args?.query || args?.q, args?.numResults || args?.count || 8);
+      case 'web_search_searxng':
+        return await web_search_searxng(args?.query || args?.q, args?.numResults, args?.includeImages);
+      case 'web_search_tavily':
+        return await web_search_tavily(args?.query || args?.q);
+      case 'web_search_serper':
+        return await web_search_serper(args?.query || args?.q);
+      case 'get_system_time':
+        return get_system_time();
+      case 'capture_screen':
+        return await capture_screen();
+      case 'get_active_window':
+        return await get_active_window();
+      case 'save_note':
+      case 'list_notes':
+      case 'show_notes':
+        return { success: true, message: `${toolName} é executado client-side` };
+      default:
+        return {
+          success: false,
+          error: `Ferramenta desconhecida no registro do sistema: '${toolName}'`,
+        };
+    }
+  });
+}

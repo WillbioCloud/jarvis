@@ -1,0 +1,104 @@
+export interface ElectronAPIConfig {
+  geminiApiKey: string;
+  elevenLabsApiKey: string;
+  elevenLabsVoiceId: string;
+  fishAudioApiKey?: string;
+  fishAudioVoiceId?: string;
+  huggingFaceApiKey?: string;
+  huggingFaceModel?: string;
+  openaiApiKey?: string;
+  openaiModel?: string;
+  cloudflareApiToken?: string;
+  cloudflareAccountId?: string;
+  cloudflareModel?: string;
+  apinexApiKey?: string;
+  apinexBaseUrl?: string;
+  deepinfraApiKey?: string;
+  tavilyApiKey?: string;
+  serperApiKey?: string;
+  groqApiKey?: string;
+}
+
+export interface ToolResult<T = unknown> {
+  success: boolean;
+  message?: string;
+  data?: T;
+  error?: string;
+}
+
+export interface ElectronAPI {
+  openBrowser: (url: string) => Promise<ToolResult>;
+  readFile: (filePath: string) => Promise<ToolResult<string>>;
+  writeFile: (filePath: string, content: string) => Promise<ToolResult>;
+  launchApp: (appName: string, origin?: 'model' | 'user') => Promise<ToolResult>;
+  openFolder: (folderPath: string) => Promise<ToolResult>;
+  listDirectory: (dirPath: string) => Promise<ToolResult>;
+  searchWeb: (query: string) => Promise<ToolResult>;
+  searchImages: (query: string, num?: number) => Promise<ToolResult<{ images: string[]; query: string }>>;
+  webSearchSearxng?: (query: string, numResults?: number, includeImages?: boolean) => Promise<ToolResult<{ results: string; images?: string[] }>>;
+  webSearchTavily?: (query: string) => Promise<ToolResult>;
+  webSearchSerper?: (query: string) => Promise<ToolResult>;
+  getSystemTime: () => Promise<ToolResult>;
+  captureScreen: () => Promise<ToolResult<{ base64Image: string; width: number; height: number }>>;
+  getActiveWindow?: () => Promise<ToolResult<{ title: string }>>;
+  executeTool: (toolName: string, args: Record<string, unknown>) => Promise<ToolResult>;
+  hideWindow: () => Promise<void>;
+  showWindow: () => Promise<void>;
+  setWindowMode: (mode: 'hud' | 'orb') => Promise<void>;
+  setIgnoreMouseEvents: (ignore: boolean, forward?: boolean) => Promise<void>;
+  getConfig: () => Promise<ElectronAPIConfig>;
+  onWindowStateChange: (callback: (visible: boolean) => void) => () => void;
+  onStartListening: (callback: () => void) => () => void;
+  onSetMode: (callback: (mode: 'hud' | 'orb') => void) => () => void;
+  streamCloudflare: (
+    payload: { messages: any[]; model?: string; maxTokens?: number },
+    onChunk: (chunk: { text?: string; done?: boolean; error?: string }) => void
+  ) => () => void;
+  streamApinex: (
+    payload: { messages: any[]; model?: string; maxTokens?: number },
+    onChunk: (chunk: { text?: string; done?: boolean; error?: string }) => void
+  ) => () => void;
+  transcribeAudio: (buffer: ArrayBuffer, mode?: 'active' | 'ambient') => Promise<{ success: boolean; text?: string; error?: string }>;
+  moveWindowBy: (dx: number, dy: number) => void;
+  setDragging?: (dragging: boolean) => void;
+  getMemoryStatus: () => Promise<{ epoch: number; daysElapsed: number; daysRemaining: number; isNearExpiration: boolean }>;
+  extendMemory30Days: () => Promise<{ success: boolean; epoch: number; daysRemaining: number }>;
+  purgeMemoryHistory: () => Promise<{ success: boolean; epoch: number; daysRemaining: number }>;
+  onMemoryExpirationWarning: (callback: (data: { daysElapsed: number; daysRemaining: number }) => void) => () => void;
+  spotifyStatus?: () => Promise<any>;
+  spotifyAuthStart?: () => Promise<any>;
+  spotifySearch?: (q: string) => Promise<any>;
+  spotifyPlayTrack?: (q: string) => Promise<any>;
+  spotifyListPlaylists?: () => Promise<any>;
+  spotifyPlayPlaylist?: (nameOrId: string, pos?: number) => Promise<any>;
+  spotifyControl?: (a: 'pause'|'resume'|'next'|'previous') => Promise<any>;
+  setReminder?: (a: any, b?: any, c?: any, d?: 'reminder' | 'appointment', e?: number) => Promise<any>;
+  listReminders?: () => Promise<any[]>;
+  dismissReminder?: (id: string) => Promise<any>;
+  deleteReminder?: (id: string) => Promise<any>;
+  onProactiveReminder?: (callback: (data: { title?: string; message: string }) => void) => () => void;
+  onRemindersUpdated?: (callback: (reminders: any[]) => void) => () => void;
+  openRemindersPanel?: () => Promise<any>;
+  closeRemindersPanel?: () => Promise<any>;
+  onRemindersPanelOpen?: (cb: (open: boolean) => void) => () => void;
+  notesList?: () => Promise<any[]>;
+  notesGet?: (id: string) => Promise<any>;
+  notesCreate?: (input: { title: string; content: string; kind?: string }) => Promise<any>;
+  notesUpdate?: (id: string, patch: any) => Promise<any>;
+  notesDelete?: (id: string) => Promise<any>;
+  onNotesUpdated?: (cb: (notes: any[]) => void) => () => void;
+  openNotesPanel?: () => Promise<any>;
+  closeNotesPanel?: () => Promise<any>;
+  onNotesPanelOpen?: (cb: (open: boolean) => void) => () => void;
+  openImagePanel?: () => Promise<any>;
+  closeImagePanel?: () => Promise<any>;
+  onImagePanelOpen?: (cb: (open: boolean) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    electronAPI?: ElectronAPI;
+    webkitSpeechRecognition?: any;
+    SpeechRecognition?: any;
+  }
+}

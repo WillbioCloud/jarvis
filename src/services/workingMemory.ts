@@ -1,0 +1,210 @@
+/**
+ * WorkingMemory (Memória de Trabalho de Curto Prazo do JARVIS)
+ * 
+ * Implementa o requisito H5 da arquitetura SDD v2:
+ * - Mantém o último conteúdo longo pesquisado ou gerado (<= 8000 caracteres, TTL ~30 minutos)
+ * - Scratchpad de pesquisas recentes da sessão
+ * - Oferta pendente de ação (pendingOffer) para confirmações contextuais ("gostei, vou fazer sábado")
+ * - Injeção condicional no prompt quando o usuário expressa intenção de salvar ou referenciar
+ */
+
+export interface WorkingMemoryItem {
+  id: string;
+  type: 'search_result' | 'generated_content' | 'tool_result';
+  title?: string;
+  query?: string;
+  content: string;
+  kind?: 'recipe' | 'note' | 'document' | 'reference';
+  timestamp: number;
+}
+
+export interface PendingOffer {
+  type: 'save_note' | 'set_reminder' | 'save_memory';
+  payload: any;
+  promptText: string;
+  timestamp: number;
+}
+
+export class WorkingMemoryService {
+  private lastContent: WorkingMemoryItem | null = null;
+  private searchScratchpad: Array<{ query: string; snippet: string; timestamp: number }> = [];
+  private pendingOffer: PendingOffer | null = null;
+
+  private readonly ttlMs: number = 30 * 60 * 1000; // 30 minutos
+  private readonly maxContentChars: number = 8000;
+  private readonly maxSearchItems: number = 5;
+
+  constructor(customTtlMs?: number) {
+    if (customTtlMs && customTtlMs > 0) {
+      this.ttlMs = customTtlMs;
+    }
+  }
+
+  /**
+   * Armazena o último conteúdo significativo gerado ou pesquisado
+   */
+  public setLastContent(
+    content: string,
+    meta?: {
+      title?: string;
+      kind?: 'recipe' | 'note' | 'document' | 'reference';
+      query?: string;
+      type?: 'search_result' | 'generated_content' | 'tool_result';
+    }
+  ): WorkingMemoryItem | null {
+    if (!content || typeof content !== 'string') return null;
+    const cleanContent = content.trim();
+    if (cleanContent.length < 20) return null;
+
+    const truncated = cleanContent.slice(0, this.maxContentChars);
+    const item: WorkingMemoryItem = {
+      id: `wm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      type: meta?.type || 'generated_content',
+      title: meta?.title?.trim() || undefined,
+      kind: meta?.kind || 'note',
+      query: meta?.query?.trim() || undefined,
+      content: truncated,
+      timestamp: Date.now(),
+    };
+
+    this.lastContent = item;
+    console.log(
+      `[WorkingMemory] Conteúdo recente armazenado: "${item.title || item.query || 'Sem título'}" (${truncated.length} chars, kind=${item.kind})`
+    );
+
+    if (meta?.query) {
+      this.appendSearch(meta.query, truncated.slice(0, 500));
+    }
+
+    return item;
+  }
+
+  /**
+   * Retorna o último conteúdo armazenado se ainda não tiver expirado pelo TTL
+   */
+  public getLastContent(): WorkingMemoryItem | null {
+    if (!this.lastContent) return null;
+    const ageMs = Date.now() - this.lastContent.timestamp;
+    if (ageMs > this.ttlMs) {
+      console.log(`[WorkingMemory] lastContent expirado (${Math.round(ageMs / 1000)}s > ${Math.round(this.ttlMs / 1000)}s TTL).`);
+      this.lastContent = null;
+      return null;
+    }
+    return this.lastContent;
+  }
+
+  /**
+   * Adiciona um resultado de busca ao scratchpad da sessão
+   */
+  public appendSearch(query: string, snippet: string) {
+    if (!query || !snippet) return;
+    const cleanQuery = query.trim();
+    const cleanSnippet = snippet.trim();
+    if (!cleanQuery || !cleanSnippet) return;
+
+    // Remove busca duplicada anterior se houver
+    this.searchScratchpad = this.searchScratchpad.filter(
+      (s) => s.query.toLowerCase() !== cleanQuery.toLowerCase()
+    );
+
+    this.searchScratchpad.push({
+      query: cleanQuery,
+      snippet: cleanSnippet.slice(0, 1000),
+      timestamp: Date.now(),
+    });
+
+    if (this.searchScratchpad.length > this.maxSearchItems) {
+      this.searchScratchpad.shift();
+    }
+  }
+
+  /**
+   * Retorna pesquisas recentes válidas
+   */
+  public getRecentSearches(limit = 3): Array<{ query: string; snippet: string }> {
+    const now = Date.now();
+    return this.searchScratchpad
+      .filter((s) => now - s.timestamp <= this.ttlMs)
+      .slice(-limit)
+      .map(({ query, snippet }) => ({ query, snippet }));
+  }
+
+  /**
+   * Registra oferta proativa pendente de confirmação
+   */
+  public setPendingOffer(offer: PendingOffer) {
+    this.pendingOffer = offer;
+    console.log(`[WorkingMemory] Oferta pendente registrada: ${offer.type}`);
+  }
+
+  /**
+   * Retorna oferta pendente válida (expira em 5 minutos)
+   */
+  public getPendingOffer(): PendingOffer | null {
+    if (!this.pendingOffer) return null;
+    if (Date.now() - this.pendingOffer.timestamp > 5 * 60 * 1000) {
+      this.pendingOffer = null;
+      return null;
+    }
+    return this.pendingOffer;
+  }
+
+  public clearPendingOffer() {
+    this.pendingOffer = null;
+  }
+
+  /**
+   * Limpa todo o estado da memória de trabalho (acionado por clear_scratchpad)
+   */
+  public clear() {
+    this.lastContent = null;
+    this.searchScratchpad = [];
+    this.pendingOffer = null;
+    console.log('[WorkingMemory] Memória de trabalho limpa.');
+  }
+
+  /**
+   * Constrói bloco de contexto para injeção no prompt
+   * Se query indica intenção de salvar/referenciar, injeta o conteúdo completo.
+   * Se for turno normal, injeta no máximo um lembrete conciso de contexto recente.
+   */
+  public buildContextBlock(query = ''): string {
+    const activeContent = this.getLastContent();
+    const recentSearches = this.getRecentSearches(2);
+
+    const isSaveOrReferenceIntent =
+      /(?:salv|guard|anot|gostei|vou fazer|quero fazer|como era|qual era|a receita|aquele|aquela|isso|anota|lembr|memor|preserv)/i.test(
+        query
+      );
+
+    const blocks: string[] = [];
+
+    if (activeContent) {
+      if (isSaveOrReferenceIntent) {
+        blocks.push(
+          `[CONTEÚDO RECENTE DA SESSÃO DISPONÍVEL PARA SALVAR/CONSULTAR]:\n` +
+            `Título: ${activeContent.title || activeContent.query || 'Conteúdo Recente'}\n` +
+            `Categoria (kind): ${activeContent.kind || 'note'}\n` +
+            `Conteúdo Completo:\n${activeContent.content}\n` +
+            `INSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, utilize EXATAMENTE este texto completo no campo 'content' da ferramenta save_note. Não resuma nem invente detalhes.`
+        );
+      } else {
+        // Bloco conciso de memória de trabalho recente
+        blocks.push(
+          `[MEMÓRIA DE TRABALHO DA SESSÃO]: Tópico recente: "${activeContent.title || activeContent.query || 'Conteúdo anterior'}" (${activeContent.kind || 'nota'}).`
+        );
+      }
+    }
+
+    if (recentSearches.length > 0 && !isSaveOrReferenceIntent) {
+      const searchLines = recentSearches
+        .map((s) => `• "${s.query}": ${s.snippet.slice(0, 160)}...`)
+        .join('\n');
+      blocks.push(`[BUSCAS RECENTES DA SESSÃO]:\n${searchLines}`);
+    }
+
+    return blocks.join('\n\n');
+  }
+}
+
+export const workingMemory = new WorkingMemoryService();

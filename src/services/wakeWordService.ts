@@ -1,0 +1,518 @@
+/**
+ * Serviço de detecção de palavra de ativação contínua em segundo plano ('Jarvis')
+ * Suporta Web Speech API com fallback resiliente para Sentinela de Áudio Nativo (Web Audio + Whisper)
+ * quando executado dentro do Electron nativo.
+ */
+import { downsampleAndEncodeWav } from './voiceRecorder';
+
+export interface WakeWordCallbacks {
+  onWakeDetected: (commandRemainder?: string) => void;
+  onError?: (err: any) => void;
+  onAmbientDoubtDetected?: (doubtTranscript: string) => void;   // ETAPA 5
+}
+
+export class WakeWordService {
+  public isAssistantSpeaking = false;
+  private recognition: any = null;
+  private isRunning = false;
+  private isPaused = false;
+  private restartTimeout: any = null;
+  private callbacks: WakeWordCallbacks | null = null;
+  private lastProactiveOfferAt = 0;
+
+  // Sentinela de Áudio Nativo para Electron
+  private useNativeSentinel = false;
+  private mediaStream: MediaStream | null = null;
+  private audioContext: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private scriptNode: ScriptProcessorNode | null = null;
+  private pcmRingBuffers: Float32Array[] = [];
+  private sentinelAnimId: number | null = null;
+  private _sentinelTick = 0;
+  private _silentFrames = 0;
+  private isCheckingWakeWord = false;
+  private speechStartTimestamp = 0;
+  private lastVerifyTimestamp = 0;
+  private silenceTimer: any = null;
+  private hasSpokenInSentinel = false;
+
+  public init(callbacks: WakeWordCallbacks) {
+    this.callbacks = callbacks;
+    this.isPaused = false;
+    this.startListening();
+  }
+
+  private cleanupRecognition() {
+    if (this.recognition) {
+      try {
+        this.recognition.onstart = null;
+        this.recognition.onresult = null;
+        this.recognition.onerror = null;
+        this.recognition.onend = null;
+        this.recognition.abort();
+      } catch {}
+      this.recognition = null;
+    }
+    this.isRunning = false;
+  }
+
+  public startListening() {
+    if (this.isPaused) return;
+
+    // Se já estiver usando o Sentinela Nativo de áudio (Electron)
+    if (this.useNativeSentinel) {
+      this.startNativeSentinel();
+      return;
+    }
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      console.log('[WakeWord] Web Speech API indisponível, ativando Sentinela Nativo de microfone.');
+      this.useNativeSentinel = true;
+      this.startNativeSentinel();
+      return;
+    }
+
+    this.cleanupRecognition();
+
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'pt-BR';
+      rec.maxAlternatives = 2;
+
+      rec.onstart = () => {
+        this.isRunning = true;
+        console.log('[WakeWord] Sentinela ativa em 2º plano aguardando: "Jarvis"...');
+      };
+
+      rec.onresult = (event: any) => {
+        if (this.isPaused) return;
+
+        let fullTranscript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i] && event.results[i][0]) {
+            fullTranscript += event.results[i][0].transcript + ' ';
+          }
+        }
+        fullTranscript = fullTranscript.trim();
+        if (!fullTranscript) return;
+
+        this.evaluateWakeWord(fullTranscript);
+      };
+
+      rec.onerror = (event: any) => {
+        // No Electron sem chaves Google Speech, o Chromium retorna erro de rede imediato
+        if (event.error === 'network' || event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          console.log('[WakeWord] Web Speech API indisponível no Electron nativo (network). Ativando Sentinela Nativo de Áudio.');
+          this.useNativeSentinel = true;
+          this.cleanupRecognition();
+          this.startNativeSentinel();
+          return;
+        }
+
+        if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          console.warn('[WakeWord] Status do reconhecimento:', event.error);
+        }
+      };
+
+      rec.onend = () => {
+        this.isRunning = false;
+        this.recognition = null;
+
+        if (!this.isPaused && !this.useNativeSentinel) {
+          if (this.restartTimeout) clearTimeout(this.restartTimeout);
+          this.restartTimeout = setTimeout(() => {
+            if (!this.isRunning && !this.isPaused && !this.useNativeSentinel) {
+              this.startListening();
+            }
+          }, 500);
+        }
+      };
+
+      this.recognition = rec;
+      rec.start();
+    } catch {
+      this.useNativeSentinel = true;
+      this.cleanupRecognition();
+      this.startNativeSentinel();
+    }
+  }
+
+  /**
+   * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas
+   */
+  private evaluateWakeWord(transcript: string): boolean {
+    // Remove pontuação (Whisper adiciona "." ao final) para que "Jarvis." case com o regex
+    const punctuationStripped = transcript
+      .replace(/[.,!?;:¿¡"'`´~^()\[\]{}<>—–\-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const normalized = punctuationStripped
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+    const wakeRegex = /(?:^|\s)(?:e\s+ai\s+|ei\s+|ok\s+|ola\s+|o\s+|ou\s+|fala\s+)?(jarvis|jarves|jarve|jarviz|jarbas|jervis|iarvis|yarvis)(?:\s+|$)(.*)/i;
+    const match = normalized.match(wakeRegex);
+
+    if (match) {
+      console.log('[WakeWord] Palavra-chave detectada com sucesso:', transcript);
+      const remainder = (match[2] || '').trim();
+      this.playWakeChime();
+
+      if (this.callbacks?.onWakeDetected) {
+        this.callbacks.onWakeDetected(remainder);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private evaluateAmbientDoubt(transcript: string): boolean {
+    const text = (transcript || '').trim();
+    if (text.length < 18) return false;
+    if (this.isAssistantSpeaking) return false;
+    if (Date.now() - this.lastProactiveOfferAt < 90000) return false;
+
+    const doubtPattern = /(?:como\s+ser[aá]\s+que|por\s+que\s+ser[aá]\s+que|qual\s+ser[aá]|ser[aá]\s+que\s+d[aá]\s+para|como\s+funciona\s+o|como\s+faz\s+para|quanto\s+custa\s+ser[aá]|n[aã]o\s+sei\s+como\s+fazer\s+para|queria\s+saber\s+como|me\s+pergunto\s+se|fico\s+pensando\s+como)/i;
+    if (!doubtPattern.test(text)) return false;
+
+    this.lastProactiveOfferAt = Date.now();
+    console.log('[WakeWord] Dúvida ambiente detectada:', text);
+    this.callbacks?.onAmbientDoubtDetected?.(text);
+    return true;
+  }
+
+  /**
+   * Sentinela de Áudio Nativo via microfone e Web Audio API.
+   * Funciona 100% offline/local sem dependência dos servidores de reconhecimento do Google.
+   */
+  private async startNativeSentinel() {
+    if (this.isPaused || this.isRunning) return;
+
+    try {
+      if (!this.mediaStream) {
+        this.mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      }
+
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!this.audioContext || this.audioContext.state === 'closed') {
+        this.audioContext = new AudioCtx();
+      }
+      if (this.audioContext.state === 'suspended') {
+        await this.audioContext.resume();
+      }
+
+      // Verifica se o stream do microfone continua vivo após suspensão do sistema
+      if (this.mediaStream) {
+        const tracks = this.mediaStream.getTracks();
+        const allLive = tracks.length > 0 && tracks.every(t => t.readyState === 'live');
+        if (!allLive) {
+          tracks.forEach(t => t.stop());
+          this.mediaStream = null;
+        }
+      }
+
+      if (!this.mediaStream) {
+        this.mediaStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      }
+
+      const source = this.audioContext.createMediaStreamSource(this.mediaStream);
+      this.analyser = this.audioContext.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.analyser.smoothingTimeConstant = 0.2;
+      source.connect(this.analyser);
+
+      this.pcmRingBuffers = [];
+      const bufferSize = 4096;
+      this.scriptNode = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
+      this.scriptNode.onaudioprocess = (e) => {
+        if (this.isPaused || this.isCheckingWakeWord) return;
+        const input = e.inputBuffer.getChannelData(0);
+        this.pcmRingBuffers.push(new Float32Array(input));
+        // Mantém os últimos ~4.5 segundos de áudio na memória rotativa
+        const maxBuffers = Math.ceil((4.5 * (this.audioContext?.sampleRate || 44100)) / bufferSize);
+        if (this.pcmRingBuffers.length > maxBuffers) {
+          this.pcmRingBuffers.shift();
+        }
+      };
+
+      source.connect(this.scriptNode);
+      const silentGain = this.audioContext.createGain();
+      silentGain.gain.value = 0;
+      this.scriptNode.connect(silentGain);
+      silentGain.connect(this.audioContext.destination);
+
+      console.log('[WakeWord] Microfone reconectado, iniciando loop de análise...');
+      this.isRunning = true;
+      console.log('[WakeWord] Sentinela ativo (tick loop iniciado).');
+      this.hasSpokenInSentinel = false;
+      this.speechStartTimestamp = 0;
+
+      const timeData = new Uint8Array(this.analyser.fftSize);
+
+      const monitorSentinel = () => {
+        if (!this.isRunning || this.isPaused || !this.analyser) return;
+
+        this.analyser.getByteTimeDomainData(timeData);
+        let sumSquares = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const norm = (timeData[i] - 128) / 128;
+          sumSquares += norm * norm;
+        }
+        const rms = Math.sqrt(sumSquares / timeData.length);
+        const volume = Math.min(100, Math.round(rms * 450));
+
+        // A cada ~5s, tenta retomar o AudioContext (resistente ao throttling do Chromium)
+        if (++this._sentinelTick % 50 === 0) {
+          if (this.audioContext?.state === 'suspended') {
+            this.audioContext.resume().catch(() => {});
+          }
+        }
+
+        // Log de vida a cada ~30s (300 ticks × 100ms)
+        if (this._sentinelTick % 300 === 0) {
+          console.log(`[WakeWord Alive] tick=${this._sentinelTick} state=${this.audioContext?.state} vol=${volume} spoken=${this.hasSpokenInSentinel} checking=${this.isCheckingWakeWord} buffers=${this.pcmRingBuffers.length}`);
+        }
+
+        // Watchdog de silêncio: 25s sem nível > 3 → recriar do zero
+        if (volume > 3) this._silentFrames = 0;
+        else this._silentFrames++;
+        if (this._silentFrames > 250) {
+          console.warn('[WakeWord] 25s sem áudio captado — recriando stream/AudioContext.');
+          this._silentFrames = 0;
+          try {
+            this.mediaStream?.getTracks().forEach(t => t.stop());
+          } catch {}
+          this.mediaStream = null;
+          if (this.scriptNode) { try { this.scriptNode.disconnect(); } catch {}; this.scriptNode = null; }
+          if (this.audioContext && this.audioContext.state !== 'closed') {
+            try { this.audioContext.close(); } catch {}
+          }
+          this.audioContext = null;
+          this.isRunning = false;
+          this.startNativeSentinel();
+          return;
+        }
+
+        const triggerThreshold = this.isAssistantSpeaking ? 38 : 18;
+        if (volume >= triggerThreshold) {
+          if (!this.hasSpokenInSentinel) {
+            this.hasSpokenInSentinel = true;
+            this.speechStartTimestamp = Date.now();
+          }
+          if (this.silenceTimer) {
+            clearTimeout(this.silenceTimer);
+            this.silenceTimer = null;
+          }
+        } else if (this.hasSpokenInSentinel) {
+          const speechDuration = Date.now() - this.speechStartTimestamp;
+          if (speechDuration >= 450 && !this.silenceTimer) {
+            // Pausa de 550ms após fala real (>=450ms) para ignorar cliques de mouse/teclado
+            this.silenceTimer = setTimeout(async () => {
+              if (this.isRunning && !this.isPaused && !this.isCheckingWakeWord) {
+                await this.verifySentinelWakeWord(speechDuration);
+              }
+              this.hasSpokenInSentinel = false;
+              this.silenceTimer = null;
+            }, 550);
+          } else if (speechDuration < 450 || speechDuration > 5500) {
+            // Ruído muito curto (<450ms) ou fala muito longa (>5.5s), descarta localmente sem gastar API
+            this.hasSpokenInSentinel = false;
+          }
+        }
+
+        this.sentinelAnimId = window.setTimeout(monitorSentinel, 100) as any;
+      };
+
+      this.sentinelAnimId = window.setTimeout(monitorSentinel, 100) as any;
+    } catch (err) {
+      console.warn('[WakeWord] Falha ao iniciar Sentinela Nativo de microfone:', err);
+    }
+  }
+
+  /**
+   * Fatie apenas o trecho falado (+600ms de margem) e verifica via Cloudflare ('ambient') -> Groq fallback
+   */
+  private async verifySentinelWakeWord(speechDurationMs = 1500) {
+    if (this.pcmRingBuffers.length === 0 || !this.audioContext || this.isCheckingWakeWord) return;
+    if (Date.now() - this.lastVerifyTimestamp < 2500) return; // Evita flood de requisições seguidas
+
+    this.isCheckingWakeWord = true;
+    this.lastVerifyTimestamp = Date.now();
+
+    const safety = setTimeout(() => {
+      if (this.isCheckingWakeWord) {
+        console.warn('[WakeWord] Verificação travada >8s, liberando flag.');
+        this.isCheckingWakeWord = false;
+      }
+    }, 8000);
+
+    try {
+      const inputRate = this.audioContext.sampleRate || 44100;
+      const neededWindowSec = Math.min(4.5, Math.max(1.2, (speechDurationMs + 600) / 1000));
+      const neededBuffers = Math.min(
+        this.pcmRingBuffers.length,
+        Math.ceil((neededWindowSec * inputRate) / 4096)
+      );
+      const sliceToTranscribe = this.pcmRingBuffers.slice(-neededBuffers);
+
+      const wavBuffer = downsampleAndEncodeWav(sliceToTranscribe, inputRate);
+      if (wavBuffer && wavBuffer.byteLength > 10000) {
+        if (window.electronAPI?.transcribeAudio) {
+          const res = await window.electronAPI.transcribeAudio(wavBuffer, 'ambient');
+          if (res.success && res.text) {
+            const isWake = this.evaluateWakeWord(res.text);
+            if (isWake) {
+              this.pcmRingBuffers = [];
+            } else {
+              const isDoubt = this.evaluateAmbientDoubt(res.text);
+              if (isDoubt) this.pcmRingBuffers = [];
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[WakeWord] Erro na verificação do Sentinela:', e);
+    } finally {
+      clearTimeout(safety);
+      this.isCheckingWakeWord = false;
+    }
+  }
+
+  private stopNativeSentinel() {
+    if (this.sentinelAnimId) {
+      clearTimeout(this.sentinelAnimId);
+      this.sentinelAnimId = null;
+    }
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+    if (this.scriptNode) {
+      try { this.scriptNode.disconnect(); } catch {}
+      this.scriptNode = null;
+    }
+    this.pcmRingBuffers = [];
+    this.isRunning = false;
+  }
+
+  public pause() {
+    this.isPaused = true;
+    if (this.restartTimeout) clearTimeout(this.restartTimeout);
+    this.cleanupRecognition();
+    this.stopNativeSentinel();
+  }
+
+  public resume() {
+    this.isPaused = false;
+    if (this.restartTimeout) clearTimeout(this.restartTimeout);
+    if (this.audioContext?.state === 'suspended') {
+      this.audioContext.resume().catch(() => {});
+    }
+    if (!this.isRunning) {
+      this.startListening();
+    } else if (this.useNativeSentinel && !this.sentinelAnimId) {
+      // Loop morreu mas isRunning ficou true → forçar restart
+      console.log('[WakeWord] resume(): loop morreu, forçando restart.');
+      this.isRunning = false;
+      this.startNativeSentinel();
+    }
+  }
+
+  public stop() {
+    this.isPaused = true;
+    if (this.restartTimeout) clearTimeout(this.restartTimeout);
+    this.cleanupRecognition();
+    this.stopNativeSentinel();
+    if (this.mediaStream) {
+      try {
+        this.mediaStream.getTracks().forEach((t) => t.stop());
+      } catch {}
+      this.mediaStream = null;
+    }
+    if (this.audioContext && this.audioContext.state !== 'closed') {
+      try { this.audioContext.close(); } catch {}
+      this.audioContext = null;
+    }
+  }
+
+  public healthCheck(): boolean {
+    const trackLive = this.mediaStream?.getTracks().some(t => t.readyState === 'live') ?? false;
+    const ctxState = this.audioContext?.state ?? 'closed';
+    const ok =
+      this.useNativeSentinel &&
+      this.isRunning &&
+      !this.isPaused &&
+      this.sentinelAnimId !== null &&
+      !!this.audioContext &&
+      ctxState !== 'closed' &&
+      trackLive;
+
+    if (!ok) {
+      console.warn('[WakeWord Health] Sentinela morto → reiniciando.', {
+        useNativeSentinel: this.useNativeSentinel,
+        isRunning: this.isRunning,
+        isPaused: this.isPaused,
+        hasAnimId: !!this.sentinelAnimId,
+        ctxState,
+        trackLive,
+      });
+      // Fecha tudo e recria
+      try { this.mediaStream?.getTracks().forEach(t => t.stop()); } catch {}
+      this.mediaStream = null;
+      if (this.scriptNode) { try { this.scriptNode.disconnect(); } catch {}; this.scriptNode = null; }
+      if (this.audioContext && this.audioContext.state !== 'closed') {
+        try { this.audioContext.close(); } catch {}
+      }
+      this.audioContext = null;
+      this.isRunning = false;
+      this.isPaused = false;
+      this.sentinelAnimId = null;
+      this.startListening();
+      return false;
+    }
+    return true;
+  }
+
+  private playWakeChime() {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc.type = 'sine';
+      const now = ctx.currentTime;
+      osc.frequency.setValueAtTime(587.33, now); // D5
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.12); // A5
+
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now);
+      osc.stop(now + 0.3);
+      setTimeout(() => ctx.close().catch(() => {}), 400);
+    } catch {}
+  }
+}
+
+export const wakeWordService = new WakeWordService();

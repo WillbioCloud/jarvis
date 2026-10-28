@@ -1,0 +1,365 @@
+import React, { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+
+interface JarvisOrbProps {
+  intensity: number; // 0 a 100
+  state: 'idle' | 'listening' | 'thinking' | 'speaking';
+  onClick?: () => void;
+}
+
+export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick }) => {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const intensityRef = useRef(intensity);
+  const stateRef = useRef(state);
+  const pulseClickRef = useRef(0);
+
+  intensityRef.current = intensity;
+  stateRef.current = state;
+
+  const handleOrbClick = () => {
+    pulseClickRef.current = 1.0; // Onda de choque tátil ao clicar
+    if (onClick) onClick();
+  };
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    // Limpa qualquer canvas anterior (evita bug de duplicação / sombra no StrictMode)
+    container.innerHTML = '';
+
+    const size = 440;
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+    camera.position.z = 5.8;
+
+    const renderer = new THREE.WebGLRenderer({
+      alpha: true,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setSize(size, size);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(renderer.domElement);
+
+    const mainGroup = new THREE.Group();
+    scene.add(mainGroup);
+
+    // 1. Núcleo Geodésico Holográfico (Wireframe energético interno)
+    const coreGeo = new THREE.IcosahedronGeometry(0.55, 3);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0x1d4ed8, // Inicializa no azul normal (repouso)
+      wireframe: true,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+    });
+    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+    mainGroup.add(coreMesh);
+
+    // 2. Esfera de Plasma de Partículas (Fibonacci Sphere)
+    const particleCount = 8000;
+    const partGeo = new THREE.BufferGeometry();
+    const positions = new Float32Array(particleCount * 3);
+    const baseDirs = new Float32Array(particleCount * 3);
+    const randomPhases = new Float32Array(particleCount);
+
+    const goldenRatio = (1 + Math.sqrt(5)) / 2;
+
+    for (let i = 0; i < particleCount; i++) {
+      const theta = (2 * Math.PI * i) / goldenRatio;
+      const phi = Math.acos(1 - (2 * (i + 0.5)) / particleCount);
+
+      const dx = Math.sin(phi) * Math.cos(theta);
+      const dy = Math.sin(phi) * Math.sin(theta);
+      const dz = Math.cos(phi);
+
+      const r = 0.85 + (Math.random() - 0.5) * 0.15;
+
+      positions[i * 3] = dx * r;
+      positions[i * 3 + 1] = dy * r;
+      positions[i * 3 + 2] = dz * r;
+
+      baseDirs[i * 3] = dx;
+      baseDirs[i * 3 + 1] = dy;
+      baseDirs[i * 3 + 2] = dz;
+
+      randomPhases[i] = Math.random() * Math.PI * 2;
+    }
+
+    partGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+    const partMat = new THREE.PointsMaterial({
+      size: 0.018,
+      color: 0x1d4ed8, // Inicializa no azul normal
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const particleSystem = new THREE.Points(partGeo, partMat);
+    mainGroup.add(particleSystem);
+
+    // 3. Três Anéis Giroscópicos Magnéticos (Estilo MCU Jarvis)
+    const createGyroRing = (radius: number, tube: number, opacity: number) => {
+      const g = new THREE.TorusGeometry(radius, tube, 16, 100);
+      const m = new THREE.MeshBasicMaterial({
+        color: 0x1d4ed8,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+      });
+      return new THREE.Mesh(g, m);
+    };
+
+    const ring1 = createGyroRing(1.12, 0.012, 0.6);
+    const ring2 = createGyroRing(1.22, 0.008, 0.4);
+    const ring3 = createGyroRing(1.32, 0.006, 0.25);
+
+    ring1.rotation.x = Math.PI / 3;
+    ring2.rotation.y = Math.PI / 4;
+    ring3.rotation.z = Math.PI / 6;
+
+    mainGroup.add(ring1, ring2, ring3);
+
+    let animId: number;
+    const startTime = performance.now();
+    let smoothedVol = 0;
+
+    const targetColor = new THREE.Color(0x1d4ed8);
+
+    const animate = () => {
+      animId = requestAnimationFrame(animate);
+      const t = (performance.now() - startTime) * 0.001;
+
+      // Suavização ultra-reativa da intensidade de áudio (resposta imediata à fala)
+      const rawVol = Math.min(100, Math.max(0, intensityRef.current)) / 100;
+      smoothedVol += (rawVol - smoothedVol) * 0.45;
+
+      // Decaimento do clique tátil
+      if (pulseClickRef.current > 0.01) {
+        pulseClickRef.current *= 0.88;
+      } else {
+        pulseClickRef.current = 0;
+      }
+
+      // Cores dinâmicas por estado
+      if (stateRef.current === 'listening') {
+        targetColor.setHex(0x00f5ff); // Azul Claro Elétrico Intenso (Modo de Ouvir / Escuta Ativa)
+      } else if (stateRef.current === 'thinking') {
+        targetColor.setHex(0xf59e0b); // Dourado Holográfico (Processando IA)
+      } else if (stateRef.current === 'speaking') {
+        targetColor.setHex(0x10b981); // Esmeralda Quântico (Falando)
+      } else {
+        targetColor.setHex(0x1d4ed8); // Azul Normal / Royal (Repouso)
+      }
+
+      partMat.color.lerp(targetColor, 0.15);
+      coreMat.color.lerp(targetColor, 0.15);
+      (ring1.material as THREE.MeshBasicMaterial).color.lerp(targetColor, 0.15);
+      (ring2.material as THREE.MeshBasicMaterial).color.lerp(targetColor, 0.15);
+      (ring3.material as THREE.MeshBasicMaterial).color.lerp(targetColor, 0.15);
+
+      // Velocidade de rotação reativa ao estado e à voz
+      const speedMult =
+        stateRef.current === 'thinking' ? 3.5 :
+        stateRef.current === 'speaking' ? 2.0 + smoothedVol * 2.0 :
+        stateRef.current === 'listening' ? 1.8 + smoothedVol * 3.0 : 0.7;
+
+      coreMesh.rotation.y -= 0.01 * speedMult;
+      coreMesh.rotation.z += 0.008 * speedMult;
+
+      particleSystem.rotation.y += 0.005 * speedMult;
+      particleSystem.rotation.x = Math.sin(t * 0.5) * 0.2;
+
+      ring1.rotation.z += 0.015 * speedMult;
+      ring1.rotation.x += 0.008 * speedMult;
+
+      ring2.rotation.y -= 0.018 * speedMult;
+      ring2.rotation.z += 0.01 * speedMult;
+
+      ring3.rotation.x -= 0.012 * speedMult;
+      ring3.rotation.y += 0.014 * speedMult;
+
+      // Expansão dinâmica de todo o grupo 3D com a voz (feedback pulsante imediato)
+      const isIdleG = stateRef.current === 'idle';
+      const groupScale = 1.0 + (isIdleG ? 0 : smoothedVol * 0.15 + pulseClickRef.current * 0.10);
+      mainGroup.scale.set(groupScale, groupScale, groupScale);
+
+      // Deformação das partículas reativa à voz (efeito de plasma sonoro acentuado)
+      const posAttr = partGeo.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const isIdle = stateRef.current === 'idle';
+      const waveAmp = isIdle
+        ? 0.015
+        : 0.03 + smoothedVol * 0.30 + pulseClickRef.current * 0.15;
+      partMat.size = 0.018 + smoothedVol * 0.016;
+
+      for (let i = 0; i < particleCount; i++) {
+        const idx = i * 3;
+        const dx = baseDirs[idx];
+        const dy = baseDirs[idx + 1];
+        const dz = baseDirs[idx + 2];
+
+        // Ondulação harmônica 3D na superfície da esfera com alta reatividade
+        const noise =
+          Math.sin(dx * 6 + t * 4.2) *
+          Math.cos(dy * 6 + t * 3.4) *
+          Math.sin(dz * 6 + t * 3.8);
+
+        const maxRadius = isIdle ? 0.90 : 1.15;
+        const radius = Math.min(maxRadius, 0.78 + noise * waveAmp + smoothedVol * 0.18 + pulseClickRef.current * 0.10);
+
+        arr[idx] = dx * radius;
+        arr[idx + 1] = dy * radius;
+        arr[idx + 2] = dz * radius;
+      }
+      posAttr.needsUpdate = true;
+
+      // Escala elástica do núcleo interno e anéis
+      const coreScale = 1 + smoothedVol * 0.85 + pulseClickRef.current * 0.45;
+      coreMesh.scale.set(coreScale, coreScale, coreScale);
+      coreMat.opacity = 0.40 + smoothedVol * 0.45;
+
+      const ringScale = 1 + smoothedVol * 0.30 + pulseClickRef.current * 0.25;
+      ring1.scale.set(ringScale, ringScale, ringScale);
+      ring2.scale.set(ringScale, ringScale, ringScale);
+      ring3.scale.set(ringScale, ringScale, ringScale);
+
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    return () => {
+      cancelAnimationFrame(animId);
+      renderer.dispose();
+      partGeo.dispose();
+      partMat.dispose();
+      coreGeo.dispose();
+      coreMat.dispose();
+      container.innerHTML = '';
+    };
+  }, []);
+
+  const dragStateRef = useRef<{ dragging: boolean; startX: number; startY: number; originX: number; originY: number; moved: boolean }>({
+    dragging: false,
+    startX: 0,
+    startY: 0,
+    originX: 0,
+    originY: 0,
+    moved: false,
+  });
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    window.electronAPI?.setDragging?.(true);
+    dragStateRef.current = {
+      dragging: true,
+      startX: e.screenX,
+      startY: e.screenY,
+      originX: e.screenX,
+      originY: e.screenY,
+      moved: false,
+    };
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.dragging) return;
+    const totalDist = Math.hypot(e.screenX - dragStateRef.current.originX, e.screenY - dragStateRef.current.originY);
+    if (totalDist > 6) {
+      dragStateRef.current.moved = true;
+      const dx = e.screenX - dragStateRef.current.startX;
+      const dy = e.screenY - dragStateRef.current.startY;
+      dragStateRef.current.startX = e.screenX;
+      dragStateRef.current.startY = e.screenY;
+      window.electronAPI?.moveWindowBy(dx, dy);
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.dragging) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+    window.electronAPI?.setDragging?.(false);
+    dragStateRef.current.dragging = false;
+  };
+
+  const onPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.dragging) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+    window.electronAPI?.setDragging?.(false);
+    dragStateRef.current.dragging = false;
+  };
+
+  const handleClick = () => {
+    if (dragStateRef.current.moved) {
+      dragStateRef.current.moved = false;
+      return;
+    }
+    handleOrbClick();
+  };
+
+  return (
+    <div 
+      id="jarvis-orb-root" 
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onClick={handleClick}
+      title="Clique para falar/parar • Segure e arraste para mover o Orbe"
+      className="relative flex items-center justify-center w-[440px] h-[440px] rounded-full select-none cursor-grab active:cursor-grabbing pointer-events-auto"
+    >
+      {/* Halo de Áudio / Shockwave Pulsante em tempo real com a voz do usuário */}
+      <div
+        className="absolute rounded-full border border-cyan-300/90 pointer-events-none transition-all duration-75"
+        style={{
+          width: `${130 + (intensity / 100) * 50}px`,
+          height: `${130 + (intensity / 100) * 50}px`,
+          opacity: state === 'listening' ? Math.min(1.0, 0.45 + (intensity / 100) * 0.55) : 0,
+          boxShadow: `0 0 ${16 + (intensity / 100) * 28}px rgba(0, 245, 255, 0.95)`,
+        }}
+      />
+
+      {/* Glow Central perfeitamente contido dentro da esfera do orbe */}
+      <div
+        className="absolute w-40 h-40 rounded-full pointer-events-none blur-xl transition-all duration-150"
+        style={{
+          background:
+            state === 'listening'
+              ? 'radial-gradient(circle, rgba(0,245,255,0.75) 0%, rgba(56,189,248,0.4) 40%, transparent 70%)'
+              : state === 'thinking'
+              ? 'radial-gradient(circle, rgba(245,158,11,0.55) 0%, transparent 70%)'
+              : state === 'speaking'
+              ? 'radial-gradient(circle, rgba(16,185,129,0.55) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(29,78,216,0.45) 0%, transparent 70%)',
+          transform: `scale(${1 + (intensity / 100) * 0.45})`,
+        }}
+      />
+
+      {/* Canvas 3D Único */}
+      <div ref={mountRef} className="w-[440px] h-[440px] flex items-center justify-center pointer-events-none overflow-hidden rounded-full" />
+
+      {/* Micro-badge de Status Dinâmico */}
+      {state === 'listening' && (
+        <div className="absolute top-[calc(50%+96px)] px-2.5 py-0.5 rounded-full bg-cyan-950/90 border border-cyan-400 text-[8px] font-mono text-cyan-200 font-extrabold uppercase tracking-widest shadow-[0_0_12px_rgba(0,245,255,0.85)] pointer-events-none animate-pulse">
+          OUVINDO
+        </div>
+      )}
+      {state === 'thinking' && (
+        <div className="absolute top-[calc(50%+96px)] px-2 py-0.5 rounded-full bg-amber-950/90 border border-amber-400 text-[8px] font-mono text-amber-300 font-extrabold uppercase tracking-widest shadow-[0_0_10px_rgba(245,158,11,0.7)] pointer-events-none animate-pulse">
+          PENSANDO
+        </div>
+      )}
+    </div>
+  );
+};
