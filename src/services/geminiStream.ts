@@ -90,29 +90,42 @@ export class ToolOutcome implements ToolOutcomeData {
 
 export function isToolFailure(result?: ToolOutcome | string | null): boolean {
   if (!result) return false;
+
+  // Etapa 3.2.1: Para ToolOutcome usar SOMENTE .ok
   if (typeof result === 'object' && 'ok' in result) {
-    if (!result.ok) return true;
+    return !result.ok;
   }
-  const text = typeof result === 'string' ? result : (result?.message || '');
-  if (!text) return false;
-  const lower = text.toLowerCase();
+
+  // Heurística de texto só para string legada, só com startsWith (sem includes de "erro"/"falha"/"nenhum lembrete")
+  if (typeof result !== 'string') return false;
+
+  const trimmed = result.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+
   return (
-    lower.includes('não salvei') ||
-    lower.includes('não especificad') ||
-    lower.includes('desconhecida') ||
-    lower.includes('bloqueada') ||
-    lower.includes('bloqueado') ||
-    lower.includes('não encontrei') ||
-    lower.includes('não encontrado') ||
-    lower.includes('não permitid') ||
-    lower.includes('nenhum lembrete') ||
-    lower.includes('senhor, não consegui') ||
-    lower.includes('não consegui') ||
-    lower.includes('recusado') ||
-    lower.includes('erro') ||
-    lower.includes('falha') ||
-    lower.includes('exceção') ||
-    lower.includes('excecao')
+    lower.startsWith('erro') ||
+    lower.startsWith('falha') ||
+    lower.startsWith('exceção') ||
+    lower.startsWith('excecao') ||
+    lower.startsWith('acesso bloqueado') ||
+    lower.startsWith('ferramenta desconhecida') ||
+    lower.startsWith('ação bloqueada') ||
+    lower.startsWith('acao bloqueada') ||
+    lower.startsWith('aplicativo não encontrado') ||
+    lower.startsWith('aplicativo nao encontrado') ||
+    lower.startsWith('conteúdo da nota não especificado') ||
+    lower.startsWith('conteudo da nota nao especificado') ||
+    lower.startsWith('não salvei') ||
+    lower.startsWith('nao salvei') ||
+    lower.startsWith('não encontrei') ||
+    lower.startsWith('nao encontrei') ||
+    lower.startsWith('senhor, não consegui') ||
+    lower.startsWith('senhor, nao consegui') ||
+    lower.startsWith('não consegui') ||
+    lower.startsWith('nao consegui') ||
+    lower.startsWith('comando inválido') ||
+    lower.startsWith('comando invalido')
   );
 }
 
