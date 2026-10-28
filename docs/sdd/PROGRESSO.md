@@ -1,6 +1,6 @@
 # PROGRESSO — SDD v2 JARVIS
 
-Etapa atual: 3.1 (Patch de rigor e estabilização)
+Etapa atual: 3.1 (Patch de rigor e estabilização) — Concluída, aguardando aprovação ("continue")
 
 | Etapa | Escopo (SDD) | Status | Evidência | Portão |
 |---|---|---|---|---|
@@ -8,7 +8,7 @@ Etapa atual: 3.1 (Patch de rigor e estabilização)
 | **1. Segurança urgente** | H8, S1–S3, T12 parcial | 1: concluída, pendente: rotação de credenciais (usuário) | [Etapa-1-decomposicao.md](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/Etapa-1-decomposicao.md), [test_stage1_security.ts](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/test_stage1_security.ts) | 100% segredos literais removidos; launch_app com aliases exatos e shell user-only; path.relative + realpath; bloqueio de AppData/.ssh/.aws/credentials/extensões/Startup; host:porta aceito; extractActionTags real validado |
 | **2. Hotfix de salvamento** | H1, H2, H3, H4, H9 | concluída | [Etapa-2-decomposicao.md](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/Etapa-2-decomposicao.md), [test_stage2_hotfix.ts](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/test_stage2_hotfix.ts) | Prompt sem cortes (orçamento estruturado); max_tokens parametrizado; dual-parser v2/<tool>; captura real de executeOsTool; fallback de falso sucesso removido |
 | **3. Memória de trabalho** | H5, H6 | concluída | [Etapa-3-decomposicao.md](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/Etapa-3-decomposicao.md), [test_stage3_memory.ts](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/test_stage3_memory.ts) | "Pesquise X" → "salve" salva conteúdo completo via workingMemory; 40 átomos não apagam explícitos (pinned protection); deduplicação por similaridade ativa |
-| **3.1. Patch de rigor** | Itens 1–8 (Patch) | em andamento | | executeOsTool estruturado {ok,message,errorCode}; tags não fechadas tratadas como falha; save_note com useLastContent; workingMemory 3000ch; negações e migração em memoryCompressor; teste H6 com 40 fatos distintos; Gemini maxOutputTokens; proteção em list_directory/open_folder/launch_app |
+| **3.1. Patch de rigor** | Itens 1–8 (Patch) | concluída | [Etapa-3.1-decomposicao.md](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/Etapa-3.1-decomposicao.md), [test_stage3_1_patch.ts](file:///c:/Users/willbio/Desktop/jarvis/docs/sdd/test_stage3_1_patch.ts) | 77/77 testes aprovados; ToolOutcome {ok, message, errorCode}; isolamento de tags abertas contra truncamento; save_note com useLastContent e notas curtas preservadas; workingMemory <=3000ch; memoryCompressor com negações e teto 80; H6 com 40 fatos distintos preservando explícitos; Gemini tokens >=2048; isPathAllowed em list_dir/open_folder e mock seguro em launch_app; 0 chaves hardcoded. |
 | **4. Observabilidade** | T7 | pendente | | read_logs/runtime_status funcionam; segredos redigidos; diagnóstico com causa |
 | **5. ToolRegistry** | T3 | pendente | | Todas ferramentas migradas; matriz de risco; confirmação por voz em ações críticas |
 | **6. Persona modular** | T2, T10 | pendente | | Prompt por módulos com orçamento; auto-conhecimento gerado do registry |
