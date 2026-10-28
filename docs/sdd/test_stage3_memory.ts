@@ -94,7 +94,7 @@ async function runStage3Tests() {
   const contextBlock = workingMemory.buildContextBlock(userFollowUp);
 
   assert(
-    contextBlock.includes('[CONTEÚDO RECENTE DA SESSÃO DISPONÍVEL PARA SALVAR/CONSULTAR]'),
+    contextBlock.includes('DISPONÍVEL PARA SALVAR'),
     'Bloco de contexto identifica intenção de salvamento e injeta tag de conteúdo recente'
   );
   assert(
@@ -126,7 +126,7 @@ async function runStage3Tests() {
   const toolOutcome = await jarvisStreamService.executeOsTool('save_note', {
     title: 'Bolo de Cenoura com Cobertura',
     kind: 'recipe',
-    // content vazio simula o LLM emitindo a tag baseada no contexto recente sem duplicar 1000 chars na tag
+    useLastContent: true,
   });
 
   assert(

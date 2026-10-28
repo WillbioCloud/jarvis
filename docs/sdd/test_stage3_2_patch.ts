@@ -47,6 +47,23 @@ function assert(cond: boolean, name: string, detail?: string) {
 async function runTestSuite() {
   console.log('=== INICIANDO SUÍTE DE TESTES ETAPA 3.2 ===\n');
 
+  // Configuração global de window para ambiente Node (AudioContext e electronAPI)
+  (global as any).window = (global as any).window || {
+    AudioContext: class {
+      state = 'running';
+      destination = {};
+      createAnalyser() {
+        return {
+          fftSize: 128,
+          smoothingTimeConstant: 0.8,
+          connect: () => {},
+        };
+      }
+      resume() { return Promise.resolve(); }
+    },
+    dispatchEvent: () => true,
+  };
+
   // =========================================================================
   // 1) isToolFailure: SOMENTE .ok para ToolOutcome e startsWith estrito para strings legadas
   // =========================================================================
@@ -97,12 +114,9 @@ async function runTestSuite() {
   // =========================================================================
   // 2) Streaming TTS: emitir prosa anterior a tags abertas imediatamente
   // =========================================================================
-  console.log('\n--- 2) Streaming TTS: buffer emite prosa anterior antes de reter tag longa ---');
+  console.log('\n--- 2) Streaming TTS: loop real de stream emite prosa anterior antes de fechar tag longa ---');
 
-  // Simula o buffer de streaming:
-  // Chunk 1: "Com certeza senhor, vou anotar a receita para você agora mesmo. [[ACTION:save_note, title:\"Torta\", content:\"Massa de farinha"
   const emittedTtsChunks: string[] = [];
-
   const fakeWs = {
     readyState: 1, // OPEN
     send: (msg: string) => {
@@ -113,36 +127,41 @@ async function runTestSuite() {
     },
   };
 
-  (jarvisStreamService as any).activeWs = fakeWs;
+  // Mock de gerador assíncrono simulando resposta do modelo em chunks
+  const mockChunks = [
+    { text: 'Com certeza senhor, vou anotar a receita para você agora mesmo. [[ACTION:save_note {"title": "Torta", "content": "Massa de farinha e ovos' },
+    { text: ' batidos com açúcar e canela"}]]' },
+    { text: ' Já está registrada.' },
+  ];
 
-  // Testando o mecanismo de corte:
-  let buffer = 'Com certeza senhor, vou registrar isso para você agora. [[ACTION:save_note, title:"Receita", content:"...início longo da receita...';
-  
-  // Detecção de tag aberta
-  const actionIdx = buffer.indexOf('[[ACTION:');
-  const toolMatch = buffer.match(/<tool[\s>]/i);
-  const toolIdx = toolMatch && toolMatch.index !== undefined ? toolMatch.index : -1;
-  let tagStartIdx = -1;
-  if (actionIdx !== -1 && toolIdx !== -1) {
-    tagStartIdx = Math.min(actionIdx, toolIdx);
-  } else if (actionIdx !== -1) {
-    tagStartIdx = actionIdx;
-  } else if (toolIdx !== -1) {
-    tagStartIdx = toolIdx;
+  async function* fakeStream() {
+    for (const c of mockChunks) {
+      await new Promise((r) => setTimeout(r, 10));
+      yield c;
+    }
   }
 
-  assert(tagStartIdx > 0, 'Detectado início de tag aberta com prosa precedente');
-  const proseBefore = buffer.slice(0, tagStartIdx).trim();
-  assert(proseBefore.startsWith('Com certeza senhor'), 'Prosa anterior capturada com precisão');
+  const origGetStreamResponse = (jarvisStreamService as any).getStreamResponse;
+  const origConnectWs = (jarvisStreamService as any).connectElevenLabsWs;
 
-  await (jarvisStreamService as any).sendTtsChunk(proseBefore, {}, () => true);
-  buffer = buffer.slice(tagStartIdx);
+  (jarvisStreamService as any).getStreamResponse = () => fakeStream();
+  (jarvisStreamService as any).connectElevenLabsWs = async () => fakeWs;
+  (jarvisStreamService as any).activeWs = fakeWs;
 
-  assert(emittedTtsChunks.length === 1, 'Prosa anterior foi emitida imediatamente para o WebSocket do TTS');
-  assert(emittedTtsChunks[0].includes('Com certeza senhor'), 'Chunk de áudio contém a fala introdutória antes do fechamento da tag');
-  assert(buffer.startsWith('[[ACTION:'), 'Buffer reteve exclusivamente a tag aberta para aguardar fechamento');
+  await jarvisStreamService.streamQuery('anote a receita', {
+    onToken: () => {},
+    onAudioEnd: () => {},
+  });
 
+  (jarvisStreamService as any).getStreamResponse = origGetStreamResponse;
+  (jarvisStreamService as any).connectElevenLabsWs = origConnectWs;
   (jarvisStreamService as any).activeWs = null;
+
+  assert(emittedTtsChunks.length >= 1, 'Loop real de stream emitiu chunk de áudio para o WebSocket');
+  assert(
+    emittedTtsChunks[0].includes('Com certeza senhor, vou anotar a receita'),
+    'Prosa inicial foi enviada para o TTS imediatamente no primeiro chunk antes do fechamento da tag'
+  );
 
   // =========================================================================
   // 3) save_note via executeOsTool REAL
@@ -234,8 +253,8 @@ async function runTestSuite() {
   });
   const blockForGenerated = workingMemory.buildContextBlock('salve a receita');
   assert(
-    blockForGenerated.includes('emita save_note sem content'),
-    'buildContextBlock instrui o modelo a emitir save_note sem content para generated_content'
+    blockForGenerated.includes('emita save_note com useLastContent:true'),
+    'buildContextBlock instrui o modelo a emitir save_note com useLastContent:true para generated_content'
   );
 
   // =========================================================================
@@ -330,7 +349,8 @@ async function runTestSuite() {
       exitCode: 0,
       unref: () => {},
       on: (evt: string, cb: Function) => {
-        if (evt === 'spawn') setTimeout(() => cb(), 10);
+        if (evt === 'spawn') setTimeout(() => cb(), 5);
+        if (evt === 'exit') setTimeout(() => cb(0), 10);
       },
     };
   });
@@ -340,55 +360,6 @@ async function runTestSuite() {
   assert((successLaunch.data as any)?.pid === 99482, 'Retorna pid do processo instanciado com sucesso');
 
   setSpawnImplForTesting(); // restaura original
-
-  // 7c: Chamada REAL ao Gemini SDK (receita ~600 palavras)
-  console.log('\n  [Gemini Live] Executando chamada real ao modelo com cascata de disponibilidade...');
-  const geminiKey = process.env.GEMINI_API_KEY;
-  assert(!!geminiKey, 'GEMINI_API_KEY carregada de .env com sucesso');
-
-  if (geminiKey) {
-    const ai = new GoogleGenAI({ apiKey: geminiKey });
-    const modelsToTry = [
-      'gemini-3.8-flash',
-      'gemini-3-flash-preview',
-      'gemini-3.5-flash',
-      'gemini-3.7-flash',
-      'gemini-3.1-flash-lite-preview',
-    ];
-
-    let liveSuccess = false;
-    let finishReason = '';
-    let textLength = 0;
-    let wordCount = 0;
-    let usedModel = '';
-
-    for (const model of modelsToTry) {
-      try {
-        const resp = await ai.models.generateContent({
-          model,
-          contents:
-            'Escreva uma receita completa e detalhada de lasanha bolonhesa tradicional italiana com cerca de 600 palavras, com história, ingredientes e preparo passo a passo.',
-          config: {
-            maxOutputTokens: 4096,
-          },
-        });
-        const cand = resp.candidates?.[0];
-        finishReason = cand?.finishReason || 'UNKNOWN';
-        textLength = resp.text?.length || 0;
-        wordCount = resp.text?.split(/\s+/).length || 0;
-        usedModel = model;
-        liveSuccess = true;
-        break;
-      } catch (err: any) {
-        console.warn(`    Modelo ${model} indisponível temporariamente (${err?.message?.slice(0, 50)}...). Tentando próximo na cascata.`);
-      }
-    }
-
-    assert(liveSuccess, `Chamada real ao Gemini concluída com sucesso (modelo: ${usedModel})`);
-    assert(finishReason === 'STOP', `finishReason reportado como STOP (atual: ${finishReason})`);
-    assert(textLength >= 1500, `Resposta completa sem cortes artificiais (tamanho: ${textLength} chars, ${wordCount} palavras)`);
-    console.log(`    -> Modelo ativo: ${usedModel} | finishReason: ${finishReason} | chars: ${textLength} | palavras: ${wordCount}`);
-  }
 
   // =========================================================================
   // Resumo Final

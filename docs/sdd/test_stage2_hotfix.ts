@@ -109,7 +109,8 @@ async function runStage2Tests() {
     content: 'Receita completa com mais de vinte caracteres para passar na validação.',
     kind: 'recipe',
   });
-  assert(successRes.includes('salva no bloco de notas'), 'Deve indicar sucesso real na criação da nota');
+  const successMsg = typeof successRes === 'object' ? (successRes as any).message : String(successRes);
+  assert(successMsg.includes('salva no bloco de notas'), 'Deve indicar sucesso real na criação da nota');
   assert(!(service as any).isToolFailure(successRes), 'Sucesso não deve ser marcado como falha');
 
   // B. Falha simulada em notesCreate
@@ -118,7 +119,8 @@ async function runStage2Tests() {
     content: 'Conteúdo da nota longa que falhará no mock do electronAPI com permissão negada.',
     kind: 'recipe',
   });
-  assert(failRes.startsWith('Falha ao salvar nota:'), 'Deve capturar erro retornado pela API');
+  const failMsg = typeof failRes === 'object' ? (failRes as any).message : String(failRes);
+  assert(failMsg.startsWith('Falha ao salvar nota:'), 'Deve capturar erro retornado pela API');
   assert((service as any).isToolFailure(failRes), 'isToolFailure deve detectar o erro com precisão');
 
   console.log('  -> PASSOU: executeOsTool captura erro real de notesCreate e classifica falhas.\n');

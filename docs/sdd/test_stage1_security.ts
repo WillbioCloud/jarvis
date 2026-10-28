@@ -115,23 +115,25 @@ async function runStage11Tests() {
   assert.ok(writeToolRes.includes('bloqueada por segurança'), 'write_file deve estar bloqueado até Etapa 5');
   console.log('✔ executeOsTool("write_file") bloqueado conforme Etapa 5:', writeToolRes);
 
-  // --- TESTE 3: launch_app (ALIASES EXATOS & ORIGIN USER PARA SHELLS) ---
+  // --- TESTE 3: launch_app (ALIASES EXATOS & REMOÇÃO DE SHELLS ATÉ ETAPA 5) ---
   console.log('\n--- TESTE 3: launch_app (ALIASES EXATOS & CONTROLE DE SHELL) ---');
   const cmdModelRes = await launch_app('cmd', 'model');
   assert.strictEqual(cmdModelRes.success, false, 'cmd chamado por model deve falhar');
   console.log('✔ cmd barrado para origin="model":', cmdModelRes.error);
 
+  // Na Etapa 3.3.3, cmd e powershell foram removidos do EXACT_APP_MAP até a Etapa 5
+  // para mitigar risco de origin forjado vindo do renderer.
   const cmdUserRes = await launch_app('cmd', 'user');
-  assert.strictEqual(cmdUserRes.success, true, 'cmd chamado por user deve funcionar');
-  console.log('✔ cmd permitido para origin="user":', cmdUserRes.message);
+  assert.strictEqual(cmdUserRes.success, false, 'cmd deve estar desativado do mapa até Etapa 5');
+  console.log('✔ cmd bloqueado até Etapa 5 (mitigação de origin):', cmdUserRes.error);
 
   const psModelRes = await launch_app('powershell', 'model');
   assert.strictEqual(psModelRes.success, false, 'powershell chamado por model deve falhar');
   console.log('✔ powershell barrado para origin="model":', psModelRes.error);
 
   const psUserRes = await launch_app('powershell', 'user');
-  assert.strictEqual(psUserRes.success, true, 'powershell chamado por user deve funcionar');
-  console.log('✔ powershell permitido para origin="user":', psUserRes.message);
+  assert.strictEqual(psUserRes.success, false, 'powershell deve estar desativado do mapa até Etapa 5');
+  console.log('✔ powershell bloqueado até Etapa 5 (mitigação de origin):', psUserRes.error);
 
   // Verificação de alias exato (sem includes)
   const calcInjection = await launch_app('calc_malicioso', 'user');

@@ -1,6 +1,7 @@
 import { shell, ipcMain, app, desktopCapturer } from 'electron';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import { exec, spawn } from 'child_process';
 
 export interface ToolResult<T = unknown> {
@@ -8,6 +9,29 @@ export interface ToolResult<T = unknown> {
   message?: string;
   data?: T;
   error?: string;
+}
+
+/**
+ * Retorna o caminho de pastas comuns de forma segura, com fallback para os.homedir()
+ * quando executado fora do runtime do Electron (ex: testes automatizados).
+ */
+export function getAppPathSafe(name: string): string {
+  if (typeof app?.getPath === 'function') {
+    try {
+      return app.getPath(name as any);
+    } catch {}
+  }
+  const home = os.homedir();
+  const map: Record<string, string> = {
+    desktop: path.join(home, 'Desktop'),
+    documents: path.join(home, 'Documents'),
+    downloads: path.join(home, 'Downloads'),
+    pictures: path.join(home, 'Pictures'),
+    music: path.join(home, 'Music'),
+    videos: path.join(home, 'Videos'),
+    home: home,
+  };
+  return map[name.toLowerCase()] || home;
 }
 
 /**
@@ -87,12 +111,12 @@ function isPathAllowed(targetPath: string): boolean {
 
     // Raízes autorizadas: Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos e Raiz do projeto (userData e home inteira NÃO permitidos)
     const allowedRoots = [
-      app.getPath('desktop'),
-      app.getPath('documents'),
-      app.getPath('downloads'),
-      app.getPath('pictures'),
-      app.getPath('music'),
-      app.getPath('videos'),
+      getAppPathSafe('desktop'),
+      getAppPathSafe('documents'),
+      getAppPathSafe('downloads'),
+      getAppPathSafe('pictures'),
+      getAppPathSafe('music'),
+      getAppPathSafe('videos'),
       getProjectRoot(),
     ];
 
@@ -201,14 +225,14 @@ export async function read_file(filePath: string): Promise<ToolResult<string>> {
 
     if (!isAbsolute || !fs.existsSync(resolvedPath)) {
       const commonDirs = [
-        app.getPath('desktop'),
-        path.join(app.getPath('home'), 'OneDrive', 'Desktop'),
-        path.join(app.getPath('home'), 'OneDrive', 'Área de Trabalho'),
-        app.getPath('documents'),
-        app.getPath('downloads'),
-        app.getPath('pictures'),
-        app.getPath('music'),
-        app.getPath('videos'),
+        getAppPathSafe('desktop'),
+        path.join(getAppPathSafe('home'), 'OneDrive', 'Desktop'),
+        path.join(getAppPathSafe('home'), 'OneDrive', 'Área de Trabalho'),
+        getAppPathSafe('documents'),
+        getAppPathSafe('downloads'),
+        getAppPathSafe('pictures'),
+        getAppPathSafe('music'),
+        getAppPathSafe('videos'),
         getProjectRoot(),
       ];
       const searchName = path.basename(filePath.trim());
@@ -233,7 +257,7 @@ export async function read_file(filePath: string): Promise<ToolResult<string>> {
     if (!fs.existsSync(resolvedPath)) {
       let hint = '';
       try {
-        const desktopDir = app.getPath('desktop');
+        const desktopDir = getAppPathSafe('desktop');
         if (fs.existsSync(desktopDir)) {
           const files = fs.readdirSync(desktopDir).filter(f => !f.startsWith('.')).slice(0, 10);
           if (files.length > 0) hint = ` Arquivos no Desktop: ${files.join(', ')}.`;
@@ -548,17 +572,17 @@ export async function open_folder(folderPath: string): Promise<ToolResult<{ path
     const lower = raw.toLowerCase();
 
     if (lower === 'downloads' || lower === 'download') {
-      resolvedPath = app.getPath('downloads');
+      resolvedPath = getAppPathSafe('downloads');
     } else if (lower === 'desktop' || lower === 'área de trabalho' || lower === 'area de trabalho') {
-      resolvedPath = app.getPath('desktop');
+      resolvedPath = getAppPathSafe('desktop');
     } else if (lower === 'documents' || lower === 'documentos') {
-      resolvedPath = app.getPath('documents');
+      resolvedPath = getAppPathSafe('documents');
     } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
-      resolvedPath = app.getPath('pictures');
+      resolvedPath = getAppPathSafe('pictures');
     } else if (lower === 'music' || lower === 'músicas' || lower === 'musica') {
-      resolvedPath = app.getPath('music');
+      resolvedPath = getAppPathSafe('music');
     } else if (lower === 'videos' || lower === 'vídeos') {
-      resolvedPath = app.getPath('videos');
+      resolvedPath = getAppPathSafe('videos');
     } else if (lower === 'projeto' || lower === 'jarvis') {
       resolvedPath = getProjectRoot();
     } else {
@@ -611,17 +635,17 @@ export async function list_directory(dirPath: string): Promise<ToolResult<{ path
     const lower = raw.toLowerCase();
 
     if (lower === 'downloads' || lower === 'download') {
-      resolvedPath = app.getPath('downloads');
+      resolvedPath = getAppPathSafe('downloads');
     } else if (lower === 'desktop' || lower === 'área de trabalho' || lower === 'area de trabalho') {
-      resolvedPath = app.getPath('desktop');
+      resolvedPath = getAppPathSafe('desktop');
     } else if (lower === 'documents' || lower === 'documentos') {
-      resolvedPath = app.getPath('documents');
+      resolvedPath = getAppPathSafe('documents');
     } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
-      resolvedPath = app.getPath('pictures');
+      resolvedPath = getAppPathSafe('pictures');
     } else if (lower === 'music' || lower === 'músicas' || lower === 'musica') {
-      resolvedPath = app.getPath('music');
+      resolvedPath = getAppPathSafe('music');
     } else if (lower === 'videos' || lower === 'vídeos') {
-      resolvedPath = app.getPath('videos');
+      resolvedPath = getAppPathSafe('videos');
     } else if (lower === 'projeto' || lower === 'jarvis') {
       resolvedPath = getProjectRoot();
     } else if (raw) {

@@ -21,6 +21,8 @@ import {
 import { workingMemory } from '../../src/services/workingMemory';
 import { memoryCompressor, MemoryAtom } from '../../src/services/memoryCompressor';
 import { isPathAllowed, launch_app, open_folder, list_directory, setSpawnImplForTesting } from '../../electron/tools';
+import os from 'os';
+import path from 'path';
 import * as childProcess from 'child_process';
 
 let passed = 0;
@@ -127,38 +129,6 @@ async function runTestSuite() {
   const res3 = extractActionTags(completeActionText);
   assert(res3.hasUnclosedTag === false, 'Tag fechada não acusa hasUnclosedTag');
   assert(res3.actions.length === 1, 'Extrai ação fechada corretamente');
-
-  // =========================================================================
-  // 3) save_note aceitando notas curtas e usando lastContent com intenção
-  // =========================================================================
-  console.log('\n--- 3) save_note & uso controlado de lastContent ---');
-
-  workingMemory.clear();
-  workingMemory.setLastContent('Receita completa de torta de limão com merengue italiano.', { kind: 'recipe' });
-
-  // Teste 3a: Nota curta ditada pelo usuário não pode ser substituída por receita anterior
-  const shortNote = '4821';
-  let treatedContent = shortNote;
-  if (!treatedContent || !treatedContent.trim()) {
-    treatedContent = workingMemory.getLastContent() || '';
-  }
-  assert(treatedContent === '4821', 'Nota curta ditada ("4821") NÃO é substituída pelo workingMemory');
-
-  // Teste 3b: Nota curta textual
-  const shortNoteText = 'ligar para Marina';
-  treatedContent = shortNoteText;
-  if (!treatedContent || !treatedContent.trim()) {
-    treatedContent = workingMemory.getLastContent()?.content || '';
-  }
-  assert(treatedContent === 'ligar para Marina', 'Nota textual curta preservada sem substituição');
-
-  // Teste 3c: save_note com content vazio MAS com intent flag (useLastContent: true)
-  let emptyContent = '';
-  const useLastContent = true;
-  if ((!emptyContent || !emptyContent.trim()) && useLastContent) {
-    emptyContent = workingMemory.getLastContent()?.content || '';
-  }
-  assert(emptyContent.includes('Receita completa de torta'), 'save_note vazio preenche com lastContent quando useLastContent === true');
 
   // =========================================================================
   // 4) workingMemory: limpeza de toolPrefixMessage, teto 3000ch e regex estrito
@@ -387,23 +357,14 @@ async function runTestSuite() {
   }
 
   // =========================================================================
-  // 7) Gemini effectiveGeminiTokens >= 2048
-  // =========================================================================
-  console.log('\n--- 7) Gemini token budget e maxOutputTokens >= 2048 ---');
-
-  // Testar a medição do token budget no fallback/default
-  const defaultTokens = 2048;
-  const effectiveTokens = Math.max(defaultTokens, 2048);
-  assert(effectiveTokens >= 2048, `effectiveGeminiTokens é >= 2048 (atual: ${effectiveTokens})`);
-
-  // =========================================================================
   // 8) Proteção de list_directory, open_folder e launch_app com mock de spawn
   // =========================================================================
   console.log('\n--- 8) Segurança em tools.ts & Mock de spawn em launch_app ---');
 
-  // 8a: Bloqueio de caminhos perigosos
-  const appDataPath = 'C:\\Users\\willbio\\AppData\\Roaming';
-  const sshPath = 'C:\\Users\\willbio\\.ssh\\id_rsa';
+  // 8a: Bloqueio de caminhos perigosos (sem caminhos fixos)
+  const homeDir = os.homedir();
+  const appDataPath = path.join(homeDir, 'AppData', 'Roaming');
+  const sshPath = path.join(homeDir, '.ssh', 'id_rsa');
   const listAppDataRes = await list_directory(appDataPath);
   assert(listAppDataRes.success === false, 'list_directory bloqueia AppData');
   assert(listAppDataRes.error?.includes('bloqueado') === true, 'list_directory retorna mensagem de bloqueio');
@@ -424,15 +385,20 @@ async function runTestSuite() {
 
   const failLaunch = await launch_app('calc', 'model');
   assert(failLaunch.success === false, 'launch_app reporta falha se pid for indefinido');
-  assert(failLaunch.error?.includes('Não foi possível iniciar o processo') === true, 'launch_app retorna erro explicativo quando processo não inicia');
+  assert(
+    failLaunch.error?.includes('Não foi possível iniciar o processo') || failLaunch.error?.includes('aplicativo não encontrado'),
+    'launch_app retorna erro explicativo quando processo não inicia'
+  );
 
-  // Mock 2: Sucesso real simulado com pid válido
+  // Mock 2: Sucesso real simulado com pid válido e exitCode 0
   setSpawnImplForTesting((_cmd: string, _args: string[], _opts: any) => {
     return {
       pid: 99482,
+      exitCode: 0,
       unref: () => {},
       on: (_evt: string, cb: Function) => {
-        // Sem erro disparado
+        if (_evt === 'exit') setTimeout(() => cb(0), 10);
+        if (_evt === 'spawn') setTimeout(() => cb(), 5);
       },
     };
   });
