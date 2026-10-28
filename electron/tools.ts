@@ -345,7 +345,7 @@ const EXACT_APP_MAP: Record<string, AppDefinition> = {
  * Inicia aplicativos do sistema a partir de um mapa exato de aliases seguros.
  * Comandos de shell (cmd/powershell) só podem ser abertos por solicitação direta do usuário (origin === 'user').
  */
-export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string }>> {
+export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string; pid?: number }>> {
   return new Promise((resolve) => {
     try {
       const sanitized = (appName || '').trim().toLowerCase();
@@ -386,10 +386,31 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
       const displayName = appDef.displayName;
 
       let resolved = false;
-      const p = spawn(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
-      p.unref();
+      let p: any = null;
+      try {
+        p = spawn(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
+      } catch (spawnErr: any) {
+        resolve({
+          success: false,
+          error: `Falha ao instanciar processo para '${displayName}': ${spawnErr?.message || spawnErr}`,
+        });
+        return;
+      }
 
-      p.on('error', (_err) => {
+      // Etapa 3.1.8: launch_app só reporta sucesso se o processo realmente iniciou
+      if (!p || typeof p.pid !== 'number' || p.pid <= 0) {
+        resolve({
+          success: false,
+          error: `Não foi possível iniciar o processo para '${displayName}'.`,
+        });
+        return;
+      }
+
+      if (typeof p.unref === 'function') {
+        try { p.unref(); } catch {}
+      }
+
+      p.on?.('error', (_err: any) => {
         if (!resolved) {
           resolved = true;
           resolve({
@@ -405,7 +426,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
           resolve({
             success: true,
             message: `Aplicativo '${displayName}' iniciado com sucesso.`,
-            data: { appName: displayName },
+            data: { appName: displayName, pid: p.pid },
           });
         }
       }, 50);
@@ -445,9 +466,17 @@ export async function open_folder(folderPath: string): Promise<ToolResult<{ path
     } else if (lower === 'videos' || lower === 'vídeos') {
       resolvedPath = app.getPath('videos');
     } else if (lower === 'projeto' || lower === 'jarvis') {
-      resolvedPath = process.cwd();
+      resolvedPath = getProjectRoot();
     } else {
       resolvedPath = path.resolve(raw);
+    }
+
+    // Etapa 3.1.8: open_folder passa por isPathAllowed
+    if (!isPathAllowed(resolvedPath)) {
+      return {
+        success: false,
+        error: 'Acesso bloqueado: abertura de pastas permitida apenas no Desktop, Documentos, Downloads ou pasta do projeto.',
+      };
     }
 
     if (!fs.existsSync(resolvedPath)) {
@@ -484,7 +513,7 @@ export async function open_folder(folderPath: string): Promise<ToolResult<{ path
 export async function list_directory(dirPath: string): Promise<ToolResult<{ path: string; files: string[]; folders: string[] }>> {
   try {
     const raw = (dirPath || '').trim();
-    let resolvedPath = raw || process.cwd();
+    let resolvedPath = raw || getProjectRoot();
     const lower = raw.toLowerCase();
 
     if (lower === 'downloads' || lower === 'download') {
@@ -496,9 +525,17 @@ export async function list_directory(dirPath: string): Promise<ToolResult<{ path
     } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
       resolvedPath = app.getPath('pictures');
     } else if (lower === 'projeto' || lower === 'jarvis') {
-      resolvedPath = process.cwd();
+      resolvedPath = getProjectRoot();
     } else if (raw) {
       resolvedPath = path.resolve(raw);
+    }
+
+    // Etapa 3.1.8: list_directory passa por isPathAllowed
+    if (!isPathAllowed(resolvedPath)) {
+      return {
+        success: false,
+        error: 'Acesso bloqueado: listagem permitida apenas no Desktop, Documentos, Downloads ou pasta do projeto.',
+      };
     }
 
     if (!fs.existsSync(resolvedPath)) {
