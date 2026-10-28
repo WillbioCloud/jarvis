@@ -338,13 +338,9 @@ const EXACT_APP_MAP: Record<string, AppDefinition> = {
   'taskmgr': { cmd: 'taskmgr', displayName: 'Gerenciador de Tarefas' },
   'gerenciador de tarefas': { cmd: 'taskmgr', displayName: 'Gerenciador de Tarefas' },
   'spotify': { cmd: 'start spotify:', displayName: 'Spotify' },
-
-  // Shells - EXIGEM origin === 'user'
-  'cmd': { cmd: 'start cmd', displayName: 'Prompt de Comando', requiresUserOrigin: true },
-  'prompt': { cmd: 'start cmd', displayName: 'Prompt de Comando', requiresUserOrigin: true },
-  'prompt de comando': { cmd: 'start cmd', displayName: 'Prompt de Comando', requiresUserOrigin: true },
-  'powershell': { cmd: 'start powershell', displayName: 'PowerShell', requiresUserOrigin: true },
-  'terminal': { cmd: 'start powershell', displayName: 'PowerShell', requiresUserOrigin: true },
+  // Shells e interpretadores de linha de comando foram removidos de EXACT_APP_MAP na Etapa 3.3.3
+  // para mitigar risco de forja de origin vindo do renderer (webSecurity: false).
+  // A reintrodução segura com confirmação por diálogo nativo no processo principal ocorrerá na Etapa 5.
 };
 
 let spawnImpl: any = spawn;
