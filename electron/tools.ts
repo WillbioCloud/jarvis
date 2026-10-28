@@ -448,6 +448,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
 
       let resolved = false;
       let spawned = false;
+      let timer: any = null;
       let p: any = null;
       try {
         p = spawnImpl(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
@@ -459,8 +460,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
         return;
       }
 
-      // Etapa 3.2.7: launch_app não considera sucesso só pelo pid se shell:true
-      // Valida evento 'spawn' e código de saída do cmd
+      // Etapa 3.2.7 e 3.3.5: launch_app valida spawn, exit code e timeout seguro de 1.5s
       if (!p || typeof p.pid !== 'number' || p.pid <= 0) {
         resolve({
           success: false,
@@ -480,6 +480,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
       p.on?.('error', (err: any) => {
         if (!resolved) {
           resolved = true;
+          if (timer) clearTimeout(timer);
           resolve({
             success: false,
             error: `Não foi possível iniciar '${displayName}': ${err?.message || 'aplicativo não encontrado'}.`,
@@ -488,16 +489,25 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
       });
 
       p.on?.('exit', (code: number | null) => {
-        if (!resolved && code !== null && code !== 0) {
+        if (!resolved) {
           resolved = true;
-          resolve({
-            success: false,
-            error: `O processo '${displayName}' encerrou com código de erro ${code}.`,
-          });
+          if (timer) clearTimeout(timer);
+          if (code === 0) {
+            resolve({
+              success: true,
+              message: `Aplicativo '${displayName}' iniciado com sucesso.`,
+              data: { appName: displayName, pid: p.pid },
+            });
+          } else {
+            resolve({
+              success: false,
+              error: `O processo '${displayName}' encerrou com código de erro ${code}.`,
+            });
+          }
         }
       });
 
-      setTimeout(() => {
+      timer = setTimeout(() => {
         if (!resolved) {
           resolved = true;
           if (p.exitCode !== undefined && p.exitCode !== null && p.exitCode !== 0) {
@@ -513,7 +523,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
             data: { appName: displayName, pid: p.pid },
           });
         }
-      }, 80);
+      }, 1500);
     } catch (error: any) {
       resolve({
         success: false,
