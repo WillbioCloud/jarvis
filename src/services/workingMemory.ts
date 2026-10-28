@@ -53,7 +53,13 @@ export class WorkingMemoryService {
     }
   ): WorkingMemoryItem | null {
     if (!content || typeof content !== 'string') return null;
-    const cleanContent = content.trim();
+
+    // Etapa 3.1.4: Nunca incluir toolPrefixMessage dentro do lastContent
+    const cleanContent = content
+      .replace(/\[(?:Ação do Sistema|Resultado da Ação \/ Sistema)\]:?[\s\S]*?\n\n/gi, '')
+      .replace(/^\[(?:Ação do Sistema|Resultado da Ação \/ Sistema)\]:?\s*/i, '')
+      .trim();
+
     if (cleanContent.length < 20) return null;
 
     const truncated = cleanContent.slice(0, this.maxContentChars);
@@ -165,15 +171,19 @@ export class WorkingMemoryService {
 
   /**
    * Constrói bloco de contexto para injeção no prompt
-   * Se query indica intenção de salvar/referenciar, injeta o conteúdo completo.
+   * Se query indica intenção de salvar/referenciar, injeta o conteúdo completo (até 3000 chars).
    * Se for turno normal, injeta no máximo um lembrete conciso de contexto recente.
    */
   public buildContextBlock(query = ''): string {
     const activeContent = this.getLastContent();
     const recentSearches = this.getRecentSearches(2);
 
+    // Etapa 3.1.4: Regex estrito sem "isso" ou "lembr" soltos
     const isSaveOrReferenceIntent =
-      /(?:salv|guard|anot|gostei|vou fazer|quero fazer|como era|qual era|a receita|aquele|aquela|isso|anota|lembr|memor|preserv)/i.test(
+      /\b(?:salve|salvar|salva|guarde|guardar|guarda|anote|anotar|anota|gostei|vou fazer|quero fazer|como era|qual era|a receita|aquela receita|aquele texto|memorize|memorizar|preserve|preservar)\b/i.test(
+        query
+      ) ||
+      /(?:salv(?:e|ar?|e-?o?|a-?o?)|guard(?:e|ar?)|anot(?:e|ar?))\s+(?:isso|isto|aquilo|a receita|o texto|o resultado|a nota)/i.test(
         query
       );
 
@@ -181,12 +191,14 @@ export class WorkingMemoryService {
 
     if (activeContent) {
       if (isSaveOrReferenceIntent) {
+        // Etapa 3.1.4: Limite de 3000 chars no prompt dentro do orçamento
+        const injectedContent = activeContent.content.slice(0, 3000);
         blocks.push(
           `[CONTEÚDO RECENTE DA SESSÃO DISPONÍVEL PARA SALVAR/CONSULTAR]:\n` +
             `Título: ${activeContent.title || activeContent.query || 'Conteúdo Recente'}\n` +
             `Categoria (kind): ${activeContent.kind || 'note'}\n` +
-            `Conteúdo Completo:\n${activeContent.content}\n` +
-            `INSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, utilize EXATAMENTE este texto completo no campo 'content' da ferramenta save_note. Não resuma nem invente detalhes.`
+            `Conteúdo Completo:\n${injectedContent}\n` +
+            `INSTRUÇÃO DE USO: Se o Senhor pedir para salvar, anotar ou guardar este conteúdo, emita save_note SEM content (ou com useLastContent:true); o sistema preenche o conteúdo completo automaticamente.`
         );
       } else {
         // Bloco conciso de memória de trabalho recente
