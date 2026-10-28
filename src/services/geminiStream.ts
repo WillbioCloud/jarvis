@@ -1644,17 +1644,22 @@ export class JarvisStreamService {
         let content = (args.content !== undefined && args.content !== null) ? args.content.toString().trim() : '';
         const kind = (['note','recipe','document','reference'].includes(args.kind) ? args.kind : 'note');
 
-        // Sub-tarefas 3.1.1 e 3.1.3:
-        // Se content estiver vazio ou não fornecido, recupera do workingMemory
-        // Se o usuário passou content (mesmo curto como "4821"), NUNCA substitui e aceita!
-        if (!content) {
-          const shouldUseLast = args.useLastContent === true || args.fromLast === true || !('content' in args) || args.content === '';
-          if (shouldUseLast) {
-            const last = workingMemory.getLastContent();
-            if (last && last.content && last.content.trim().length > 0) {
-              console.log(`[save_note] Conteúdo recuperado de workingMemory (${last.content.length} chars, title="${last.title || title}")`);
-              content = last.content.trim();
-            }
+        // Etapa 3.2.3: usar lastContent só se useLastContent for true (aceitando a string "true") OU
+        // (content ausente E workingMemory.hasSaveIntent(consulta atual)). Caso contrário, falha EMPTY_CONTENT.
+        const isExplicitUseLast =
+          args.useLastContent === true ||
+          args.useLastContent === 'true' ||
+          args.fromLast === true ||
+          args.fromLast === 'true';
+
+        const hasIntentInCurrentQuery =
+          !content && workingMemory.hasSaveIntent(this.currentQuery || '');
+
+        if (!content && (isExplicitUseLast || hasIntentInCurrentQuery)) {
+          const last = workingMemory.getLastContent();
+          if (last && last.content && last.content.trim().length > 0) {
+            console.log(`[save_note] Conteúdo recuperado de workingMemory (${last.content.length} chars, title="${last.title || title}")`);
+            content = last.content.trim();
           }
         }
 
