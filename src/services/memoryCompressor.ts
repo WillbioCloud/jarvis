@@ -385,10 +385,17 @@ export class MemoryCompressorService {
 
       const match = cleanUser.match(p.regex);
       if (match && match[1]) {
-        const rawContent = match[1].trim();
+        let rawContent = match[1].trim();
         // Descarta se a própria captura começar com negação
         if (/^(?:n[aã]o|nunca)\s+/i.test(rawContent)) {
           continue;
+        }
+
+        // Etapa 3.3.6: Captura de nome e tratamento limitada estritamente a 1 a 3 palavras
+        if (p.defaultKey === 'user_nome' || p.defaultKey === 'user_tratamento') {
+          rawContent = rawContent.split(/\s+(?:e|mas|que|porque|onde|quando|pra|para|com)\b/i)[0].trim();
+          const words = rawContent.split(/\s+/).filter(Boolean).slice(0, 3);
+          rawContent = words.join(' ');
         }
 
         if (rawContent.length >= 3) {
@@ -565,6 +572,10 @@ export class MemoryCompressorService {
 
     if (topAtoms.length === 0) return '';
 
+    // Etapa 3.3.6: Separa explicitamente fatos permanentes de heurísticas temporárias
+    const permanentAtoms = topAtoms.filter((a) => a.source === 'explicit' || a.pinned);
+    const heuristicAtoms = topAtoms.filter((a) => a.source === 'heuristic' && !a.pinned);
+
     const catLabels: Record<MemoryCategory, string> = {
       preferencias: 'Preferências',
       projetos: 'Projetos',
@@ -573,16 +584,29 @@ export class MemoryCompressorService {
       sistema: 'Sistema',
     };
 
-    const lines = topAtoms.map((a) => {
-      const cat = catLabels[a.c || 'sistema'] || 'Sistema';
-      return `- [${cat}] ${a.k}: ${a.v}`;
-    });
+    const blocks: string[] = [];
 
-    let res = `[MEMÓRIA PERMANENTE DO USUÁRIO]:\n${lines.join('\n')}`;
-    if (includeDigest && this.store.episodicDigest.length > 0) {
-      res += `\n[HISTÓRICO RECENTE]: ${this.store.episodicDigest.slice(-2).join(' | ')}`;
+    if (permanentAtoms.length > 0) {
+      const permLines = permanentAtoms.map((a) => {
+        const cat = catLabels[a.c || 'sistema'] || 'Sistema';
+        return `- [${cat}] ${a.k}: ${a.v}`;
+      });
+      blocks.push(`[MEMÓRIA PERMANENTE DO USUÁRIO]:\n${permLines.join('\n')}`);
     }
-    return res;
+
+    if (heuristicAtoms.length > 0) {
+      const heuLines = heuristicAtoms.map((a) => {
+        const cat = catLabels[a.c || 'sistema'] || 'Sistema';
+        return `- [${cat}] ${a.k}: ${a.v}`;
+      });
+      blocks.push(`[FATOS OBSERVADOS / CONTEXTO RECENTE]:\n${heuLines.join('\n')}`);
+    }
+
+    if (includeDigest && this.store.episodicDigest.length > 0) {
+      blocks.push(`[HISTÓRICO RECENTE]: ${this.store.episodicDigest.slice(-2).join(' | ')}`);
+    }
+
+    return blocks.join('\n\n');
   }
 
   public getBehaviorRule(): string {
