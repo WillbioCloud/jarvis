@@ -31,97 +31,99 @@ const STOP_WORDS = new Set([
 export class MemoryCompressorService {
   private listeners: Array<() => void> = [];
 
+  private static readonly INITIAL_SEEDS: MemoryAtom[] = [
+    {
+      k: 'tom_de_voz',
+      title: 'Tom de Voz',
+      v: 'Britânico elegante, respostas concisas em 1-2 frases',
+      w: 10,
+      t: Date.now(),
+      c: 'preferencias',
+      tags: ['voz', 'britanico', 'estilo', 'elegante', 'respostas'],
+      pinned: true,
+      source: 'explicit',
+    },
+    {
+      k: 'interface_estilo',
+      title: 'Dark Mode Cyber',
+      v: 'Dark mode futurista com HUD cibernético e Orbe 3D',
+      w: 9,
+      t: Date.now(),
+      c: 'preferencias',
+      tags: ['interface', 'design', 'dark', 'hud', 'orbe'],
+      pinned: true,
+      source: 'explicit',
+    },
+    {
+      k: 'projeto_ativo',
+      title: 'Jarvis Desktop OS',
+      v: 'Jarvis Desktop Assistant com Grafo Sináptico',
+      w: 10,
+      t: Date.now(),
+      c: 'projetos',
+      tags: ['jarvis', 'desktop', 'grafo', 'assistente', 'electron'],
+      pinned: true,
+      source: 'explicit',
+    },
+    {
+      k: 'stack_core',
+      title: 'Stack Tecnológica',
+      v: 'React 19, Vite, TypeScript, Electron e Three.js',
+      w: 9,
+      t: Date.now(),
+      c: 'projetos',
+      tags: ['react', 'electron', 'threejs', 'typescript', 'vite', 'jarvis'],
+      pinned: true,
+      source: 'explicit',
+    },
+    {
+      k: 'arquitetura_ia',
+      title: 'Modelos de IA',
+      v: 'Google Gemini e cascata neural avançada com streaming token-a-token',
+      w: 10,
+      t: Date.now(),
+      c: 'decisoes',
+      tags: ['gemini', 'modelo', 'inteligencia', 'streaming'],
+      pinned: true,
+      source: 'explicit',
+    },
+    {
+      k: 'audio_engine',
+      title: 'Motor de Voz',
+      v: 'Síntese ElevenLabs PCM linear 24kHz com Barge-in',
+      w: 8,
+      t: Date.now(),
+      c: 'decisoes',
+      tags: ['audio', 'voz', 'elevenlabs', 'pcm', 'bargein'],
+      pinned: true,
+      source: 'explicit',
+    },
+    {
+      k: 'ferramentas_os',
+      title: 'Controle do Sistema',
+      v: 'Navegador Chrome, Leitura de tela nativa, Shell e Arquivos',
+      w: 9,
+      t: Date.now(),
+      c: 'ferramentas',
+      tags: ['ferramentas', 'chrome', 'sistema', 'arquivos', 'desktop'],
+      pinned: true,
+      source: 'explicit',
+    },
+    {
+      k: 'atalhos_globais',
+      title: 'Atalhos Globais',
+      v: 'Ctrl+Shift+Espaço (HUD) e Ctrl+Shift+V / Alt+Espaço (Orbe)',
+      w: 8,
+      t: Date.now(),
+      c: 'sistema',
+      tags: ['atalhos', 'hud', 'orbe', 'sistema', 'teclado'],
+      pinned: true,
+      source: 'explicit',
+    },
+  ];
+
   public store: CompressedMemoryStore = {
-    atoms: [
-      {
-        k: 'tom_de_voz',
-        title: 'Tom de Voz',
-        v: 'Britânico elegante, respostas concisas em 1-2 frases',
-        w: 10,
-        t: Date.now(),
-        c: 'preferencias',
-        tags: ['voz', 'britanico', 'estilo', 'elegante', 'respostas'],
-        pinned: true,
-        source: 'explicit',
-      },
-      {
-        k: 'interface_estilo',
-        title: 'Dark Mode Cyber',
-        v: 'Dark mode futurista com HUD cibernético e Orbe 3D',
-        w: 9,
-        t: Date.now(),
-        c: 'preferencias',
-        tags: ['interface', 'design', 'dark', 'hud', 'orbe'],
-        pinned: true,
-        source: 'explicit',
-      },
-      {
-        k: 'projeto_ativo',
-        title: 'Jarvis Desktop OS',
-        v: 'Jarvis Desktop Assistant com Grafo Sináptico',
-        w: 10,
-        t: Date.now(),
-        c: 'projetos',
-        tags: ['jarvis', 'desktop', 'grafo', 'assistente', 'electron'],
-        pinned: true,
-        source: 'explicit',
-      },
-      {
-        k: 'stack_core',
-        title: 'Stack Tecnológica',
-        v: 'React 19, Vite, TypeScript, Electron e Three.js',
-        w: 9,
-        t: Date.now(),
-        c: 'projetos',
-        tags: ['react', 'electron', 'threejs', 'typescript', 'vite', 'jarvis'],
-        pinned: true,
-        source: 'explicit',
-      },
-      {
-        k: 'arquitetura_ia',
-        title: 'Modelos de IA',
-        v: 'Google Gemini e cascata neural avançada com streaming token-a-token',
-        w: 10,
-        t: Date.now(),
-        c: 'decisoes',
-        tags: ['gemini', 'modelo', 'inteligencia', 'streaming'],
-        pinned: true,
-        source: 'explicit',
-      },
-      {
-        k: 'audio_engine',
-        title: 'Motor de Voz',
-        v: 'Síntese ElevenLabs PCM linear 24kHz com Barge-in',
-        w: 8,
-        t: Date.now(),
-        c: 'decisoes',
-        tags: ['audio', 'voz', 'elevenlabs', 'pcm', 'bargein'],
-        pinned: true,
-        source: 'explicit',
-      },
-      {
-        k: 'ferramentas_os',
-        title: 'Controle do Sistema',
-        v: 'Navegador Chrome, Leitura de tela nativa, Shell e Arquivos',
-        w: 9,
-        t: Date.now(),
-        c: 'ferramentas',
-        tags: ['ferramentas', 'chrome', 'sistema', 'arquivos', 'desktop'],
-        pinned: true,
-        source: 'explicit',
-      },
-      {
-        k: 'atalhos_globais',
-        title: 'Atalhos Globais',
-        v: 'Ctrl+Shift+Espaço (HUD) e Ctrl+Shift+V / Alt+Espaço (Orbe)',
-        w: 8,
-        t: Date.now(),
-        c: 'sistema',
-        tags: ['atalhos', 'hud', 'orbe', 'sistema', 'teclado'],
-        pinned: true,
-        source: 'explicit',
-      },
-    ],
+    atoms: [...MemoryCompressorService.INITIAL_SEEDS],
     episodicDigest: ['Inicialização do sistema neural Jarvis', 'Módulos de visão e áudio operacionais'],
   };
 
@@ -149,15 +151,48 @@ export class MemoryCompressorService {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.atoms) && parsed.atoms.length > 0) {
-            this.store = {
-              atoms: parsed.atoms.map((a: any) => ({
+            const SEED_KEYS = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
+
+            // Migração segura do localStorage existente (Etapa 3.1.5):
+            // - Não fixar por w >= 9!
+            // - Fixar só explícito real (seeds, regra_comportamento, notas e save_memory explícito)
+            // - Heurísticas viram source: 'heuristic', pinned: false, w <= 7 com TTL
+            const migratedAtoms: MemoryAtom[] = parsed.atoms.map((a: any) => {
+              const isSeed = SEED_KEYS.has(a.k);
+              const isRealExplicit =
+                isSeed ||
+                a.k === 'regra_comportamento' ||
+                a.k.startsWith('pref_user_') ||
+                a.k.startsWith('nota_') ||
+                (a.source === 'explicit' && a.pinned === true);
+
+              const finalSource: 'explicit' | 'heuristic' = isRealExplicit ? 'explicit' : 'heuristic';
+              const finalPinned = isRealExplicit;
+              const finalWeight = isRealExplicit ? a.w : Math.min(a.w || 7, 7);
+              const finalExpiresAt = isRealExplicit
+                ? undefined
+                : (a.expiresAt || Date.now() + 30 * 24 * 3600 * 1000);
+
+              return {
                 ...a,
                 title: a.title || this.generateTitle(a.v || a.k),
                 tags: a.tags && a.tags.length > 0 ? a.tags : this.extractTags(`${a.k} ${a.v}`),
-                pinned: typeof a.pinned === 'boolean' ? a.pinned : (a.w >= 9 || a.k === 'regra_comportamento' || a.source === 'explicit'),
-                source: a.source || ((a.w >= 9 || a.pinned) ? 'explicit' : 'heuristic'),
-                expiresAt: a.expiresAt,
-              })),
+                w: finalWeight,
+                pinned: finalPinned,
+                source: finalSource,
+                expiresAt: finalExpiresAt,
+              };
+            });
+
+            // Reaplicar seeds corrigidos se algum foi acidentalmente removido
+            for (const initialAtom of MemoryCompressorService.INITIAL_SEEDS) {
+              if (!migratedAtoms.some((a) => a.k === initialAtom.k)) {
+                migratedAtoms.push({ ...initialAtom, t: Date.now() });
+              }
+            }
+
+            this.store = {
+              atoms: migratedAtoms,
               episodicDigest: Array.isArray(parsed.episodicDigest) ? parsed.episodicDigest : [],
             };
           }
@@ -315,7 +350,11 @@ export class MemoryCompressorService {
       console.log('[Memória Sináptica] Aprendida regra estrita: Não interromper o usuário.');
     }
 
-    // Padrões semânticos flexíveis
+    // Etapa 3.1.5: Ignorar negações de preferências ou gostos ("não gosto de", "nunca prefiro", etc.)
+    const hasNegation = /(?:n[aã]o|nunca|jamais|deixo de)\s+(?:gosto|gosta|prefiro|curto|desenvolvo|trabalho|uso)/i.test(cleanUser);
+
+    // Padrões semânticos flexíveis:
+    // Heurísticas viram source: 'heuristic', pinned: false, w <= 7, com TTL (Etapa 3.1.5)
     const patterns: Array<{
       regex: RegExp;
       prefix: string;
@@ -323,34 +362,43 @@ export class MemoryCompressorService {
       weight: number;
       category: MemoryCategory;
       titlePrefix?: string;
-      pinned?: boolean;
-      source?: 'explicit' | 'heuristic';
+      pinned: boolean;
+      source: 'explicit' | 'heuristic';
       ttlDays?: number;
     }> = [
       { regex: /(?:meu nome [eé]|me chamo)\s+([a-zA-ZÀ-ÿ\s]+)/i, prefix: 'pref', defaultKey: 'user_nome', weight: 10, category: 'preferencias', titlePrefix: 'Nome do Usuário', pinned: true, source: 'explicit' },
       { regex: /(?:me\s+chame\s+de|pode\s+me\s+chamar\s+de)\s+([a-zA-ZÀ-ÿ\s]+)/i, prefix: 'pref', defaultKey: 'user_tratamento', weight: 10, category: 'preferencias', titlePrefix: 'Tratamento', pinned: true, source: 'explicit' },
-      { regex: /(?:trabalho com|uso a stack|minha stack [eé])\s+([^.,;]+)/i, prefix: 'stack', weight: 9, category: 'projetos', pinned: true, source: 'explicit' },
-      { regex: /(?:meu projeto|estou criando|desenvolvendo)\s+([^.,;]+)/i, prefix: 'proj', weight: 9, category: 'projetos', pinned: true, source: 'explicit' },
       { regex: /(?:lembre(?:-se)? que|guarde que|anote que)\s+(.+)/i, prefix: 'nota', weight: 10, category: 'decisoes', pinned: true, source: 'explicit' },
-      { regex: /(?:prefiro|gosto de)\s+([^.,;]+)/i, prefix: 'pref', weight: 8, category: 'preferencias', pinned: true, source: 'explicit' },
-      // Heurísticas de tarefas/focos recebem peso 7 e expiração de 7 dias (não crowd out memórias nucleares)
+      // Heurísticas (w <= 7, pinned: false, source: 'heuristic', com TTL 30 dias)
+      { regex: /(?:trabalho com|uso a stack|minha stack [eé])\s+([^.,;]+)/i, prefix: 'stack', weight: 7, category: 'projetos', pinned: false, source: 'heuristic', ttlDays: 30 },
+      { regex: /(?:meu projeto|estou criando|desenvolvendo)\s+([^.,;]+)/i, prefix: 'proj', weight: 7, category: 'projetos', pinned: false, source: 'heuristic', ttlDays: 30 },
+      { regex: /(?:prefiro|gosto de)\s+([^.,;]+)/i, prefix: 'pref', weight: 7, category: 'preferencias', pinned: false, source: 'heuristic', ttlDays: 30 },
+      { regex: /(?:meu estilo|eu costumo falar|gíria que eu uso|como eu falo)\s+(.+)/i, prefix: 'estilo', weight: 7, category: 'preferencias', pinned: false, source: 'heuristic', ttlDays: 30 },
       { regex: /(?:preciso|tenho que|vou|devo)\s+(?:terminar|entregar|fazer|finalizar)\s+(.+?)(?:\s+(?:hoje|amanhã|até|na sexta|no domingo)|$)/i, prefix: 'tarefa', weight: 7, category: 'projetos', pinned: false, source: 'heuristic', ttlDays: 7 },
       { regex: /(?:estou trabalhando|meu foco|focando)\s+(?:em|no|na)\s+([^.,;]+)/i, prefix: 'foco', weight: 7, category: 'projetos', pinned: false, source: 'heuristic', ttlDays: 3 },
-      { regex: /(?:meu estilo|eu costumo falar|gíria que eu uso|como eu falo)\s+(.+)/i, prefix: 'estilo', weight: 9, category: 'preferencias', pinned: true, source: 'explicit' },
     ];
 
     for (const p of patterns) {
+      if (hasNegation && (p.prefix === 'pref' || p.prefix === 'stack' || p.prefix === 'proj' || p.prefix === 'estilo')) {
+        continue;
+      }
+
       const match = cleanUser.match(p.regex);
       if (match && match[1]) {
         const rawContent = match[1].trim();
+        // Descarta se a própria captura começar com negação
+        if (/^(?:n[aã]o|nunca)\s+/i.test(rawContent)) {
+          continue;
+        }
+
         if (rawContent.length >= 3) {
           const key = p.defaultKey || this.generateSemanticKey(p.prefix, rawContent);
           const capitalizedVal = rawContent.charAt(0).toUpperCase() + rawContent.slice(1);
           const title = p.titlePrefix || this.generateTitle(capitalizedVal);
           const expiresAt = p.ttlDays ? Date.now() + p.ttlDays * 24 * 3600 * 1000 : undefined;
           this.upsertAtom(key, capitalizedVal, p.weight, p.category, title, undefined, {
-            pinned: p.pinned ?? false,
-            source: p.source || 'heuristic',
+            pinned: p.pinned,
+            source: p.source,
             expiresAt,
           });
         }
@@ -370,7 +418,7 @@ export class MemoryCompressorService {
   public upsertAtom(
     key: string,
     value: string,
-    weight = 8,
+    weight = 7,
     category?: MemoryCategory,
     title?: string,
     tags?: string[],
@@ -398,18 +446,29 @@ export class MemoryCompressorService {
     // 1. Busca existente por chave exata
     let existingIdx = this.store.atoms.findIndex((a) => a.k === key);
 
-    // 2. Se não encontrar por chave exata, busca por similaridade semântica na mesma categoria (Deduplicação H6)
+    // 2. Se não encontrar por chave exata, busca por similaridade semântica (Deduplicação Etapa 3.1.5)
+    // Regras: dedupe só na MESMA source e similaridade >= 0.8
     if (existingIdx === -1) {
       existingIdx = this.store.atoms.findIndex((a) => {
         if (a.c !== cat) return false;
+        if (a.source !== atomSource) return false;
         const simVal = this.calculateSimilarity(a.v, cleanVal);
         const simAll = this.calculateSimilarity(`${a.k} ${a.v}`, `${key} ${cleanVal}`);
-        return simVal >= 0.65 || simAll >= 0.65;
+        return simVal >= 0.8 || simAll >= 0.8;
       });
       if (existingIdx > -1) {
         console.log(
-          `[MemoryCompressor] Deduplicação ativada: fato similar encontrado "${this.store.atoms[existingIdx].k}" para nova chave "${key}". Atualizando existente.`
+          `[MemoryCompressor] Deduplicação ativada: fato similar encontrado "${this.store.atoms[existingIdx].k}" para nova chave "${key}" (source: ${atomSource}, similaridade >= 0.8). Atualizando existente.`
         );
+      }
+    }
+
+    // Regra crítica 3.1.5: NUNCA sobrescrever fato fixado por heurístico
+    if (existingIdx > -1) {
+      const existing = this.store.atoms[existingIdx];
+      if ((existing.pinned || existing.source === 'explicit') && atomSource === 'heuristic') {
+        console.log(`[MemoryCompressor] Tentativa de sobrescrever átomo fixado/explícito ("${existing.k}") por heurístico ignorada.`);
+        return;
       }
     }
 
@@ -436,20 +495,33 @@ export class MemoryCompressorService {
     const now = Date.now();
     this.store.atoms = this.store.atoms.filter((a) => !a.expiresAt || a.expiresAt > now);
 
-    // 4. Política de Evicção com Proteção Pinned (H6)
-    // Átomos com pinned: true ou source === 'explicit' NUNCA são descartados!
-    const MAX_TOTAL_ATOMS = 50;
+    // 4. Teto para fixados (máx 80 com aviso) (Etapa 3.1.5)
+    const MAX_PINNED_ATOMS = 80;
     const pinnedAtoms = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
-    const unpinnedAtoms = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
+    if (pinnedAtoms.length > MAX_PINNED_ATOMS) {
+      console.warn(
+        `[MemoryCompressor] AVISO: Teto de átomos fixados atingido (${pinnedAtoms.length} > ${MAX_PINNED_ATOMS}). Descartando fixados excedentes menos relevantes.`
+      );
+      pinnedAtoms.sort((a, b) => a.w - b.w || a.t - b.t);
+      const toRemove = pinnedAtoms.slice(0, pinnedAtoms.length - MAX_PINNED_ATOMS);
+      const removeKeys = new Set(toRemove.map((a) => a.k));
+      this.store.atoms = this.store.atoms.filter((a) => !removeKeys.has(a.k));
+    }
+
+    // 5. Política de Evicção com Proteção Pinned (H6)
+    // Átomos com pinned: true ou source === 'explicit' NUNCA são descartados pela evicção normal!
+    const MAX_TOTAL_ATOMS = 50;
+    const finalPinned = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
+    const finalUnpinned = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
 
     if (this.store.atoms.length > MAX_TOTAL_ATOMS) {
       // Ordena não-fixados por menor peso e mais antigos primeiro para descarte
-      unpinnedAtoms.sort((a, b) => a.w - b.w || a.t - b.t);
-      const maxAllowedUnpinned = Math.max(0, MAX_TOTAL_ATOMS - pinnedAtoms.length);
-      const keptUnpinned = unpinnedAtoms.slice(unpinnedAtoms.length - maxAllowedUnpinned);
-      this.store.atoms = [...pinnedAtoms, ...keptUnpinned];
+      finalUnpinned.sort((a, b) => a.w - b.w || a.t - b.t);
+      const maxAllowedUnpinned = Math.max(0, MAX_TOTAL_ATOMS - finalPinned.length);
+      const keptUnpinned = finalUnpinned.slice(finalUnpinned.length - maxAllowedUnpinned);
+      this.store.atoms = [...finalPinned, ...keptUnpinned];
       console.log(
-        `[MemoryCompressor] Evicção executada: mantidos ${pinnedAtoms.length} fixados e ${keptUnpinned.length} voláteis (total: ${this.store.atoms.length})`
+        `[MemoryCompressor] Evicção executada: mantidos ${finalPinned.length} fixados e ${keptUnpinned.length} voláteis (total: ${this.store.atoms.length})`
       );
     }
 
