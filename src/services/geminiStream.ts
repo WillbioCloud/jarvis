@@ -1136,6 +1136,34 @@ export class JarvisStreamService {
   }
 
   /**
+   * Envia um pedaço de texto sanitizado ao WebSocket de streaming da ElevenLabs (Etapa 3.2.2)
+   */
+  public async sendTtsChunk(
+    rawText: string,
+    callbacks: StreamCallbacks,
+    isCurrent: () => boolean,
+    wsPromise?: Promise<WebSocket | null>
+  ): Promise<void> {
+    const cleanSentence = this.sanitizeForTts(rawText.trim());
+    if (!cleanSentence || cleanSentence.length < 2) return;
+    if (!this.activeWs && wsPromise) {
+      this.activeWs = await wsPromise;
+    }
+    if (!this.activeWs && isCurrent() && !this.isAborted) {
+      this.activeWs = await this.connectElevenLabsWs(callbacks, isCurrent);
+    }
+    if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+      this.activeWs.send(
+        JSON.stringify({
+          text: `${cleanSentence} `,
+          try_trigger_generation: false,
+          flush: false,
+        })
+      );
+    }
+  }
+
+  /**
    * Fallback de síntese via REST: caso o WebSocket não emita áudio
    */
   public async speakTextFallback(text: string, callbacks?: StreamCallbacks): Promise<boolean> {
@@ -3356,12 +3384,29 @@ export class JarvisStreamService {
           sentenceBuffer = extracted.cleanText;
         }
 
-        // Se sentenceBuffer contiver tag ainda incompleta, aguarda fechamento antes de enviar ao TTS
-        if (sentenceBuffer.includes('[[ACTION:') || /<tool[\s>]/i.test(sentenceBuffer)) {
-          continue;
+        // 2) Etapa 3.2.2: Se sentenceBuffer contiver tag aberta, envia a prosa anterior imediatamente ao TTS e retém só a tag
+        const actionIdx = sentenceBuffer.indexOf('[[ACTION:');
+        const toolMatch = sentenceBuffer.match(/<tool[\s>]/i);
+        const toolIdx = toolMatch && toolMatch.index !== undefined ? toolMatch.index : -1;
+        let tagStartIdx = -1;
+        if (actionIdx !== -1 && toolIdx !== -1) {
+          tagStartIdx = Math.min(actionIdx, toolIdx);
+        } else if (actionIdx !== -1) {
+          tagStartIdx = actionIdx;
+        } else if (toolIdx !== -1) {
+          tagStartIdx = toolIdx;
         }
 
-        // 2) Splitter agora só vê texto puro
+        if (tagStartIdx !== -1) {
+          const proseBefore = sentenceBuffer.slice(0, tagStartIdx).trim();
+          if (proseBefore.length > 3) {
+            await this.sendTtsChunk(proseBefore, callbacks, isCurrent, wsPromise);
+          }
+          sentenceBuffer = sentenceBuffer.slice(tagStartIdx);
+          continue; // Retém a tag até seu fechamento
+        }
+
+        // 3) Splitter agora só vê texto puro
         const boundaryMatches = [...sentenceBuffer.matchAll(/[.?!](?=\s)|\n/g)];
         if (boundaryMatches.length > 0) {
           const lastBoundary = boundaryMatches[boundaryMatches.length - 1];
@@ -3370,22 +3415,7 @@ export class JarvisStreamService {
           const remainingRaw = sentenceBuffer.slice(cutIndex);
 
           if (completedRaw.length > 3) {
-            const cleanSentence = this.sanitizeForTts(completedRaw);
-            if (!this.activeWs) this.activeWs = await wsPromise;
-
-            // Se o WS expirou durante a execução de uma tool (search_web/memory), reconecta
-            // antes de enviar o primeiro chunk — evita perder streaming e cair no REST.
-            if (!this.activeWs && isCurrent() && !this.isAborted) {
-              console.log('[Jarvis] WS expirou durante tool — reconectando para streaming...');
-              this.activeWs = await this.connectElevenLabsWs(callbacks, isCurrent);
-            }
-            if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-              this.activeWs.send(JSON.stringify({
-                text: `${cleanSentence} `,
-                try_trigger_generation: false,
-                flush: false,
-              }));
-            }
+            await this.sendTtsChunk(completedRaw, callbacks, isCurrent, wsPromise);
           }
           sentenceBuffer = remainingRaw;
         }
@@ -3852,12 +3882,29 @@ export class JarvisStreamService {
           sentenceBuffer = extracted.cleanText;
         }
 
-        // Se sentenceBuffer contiver tag ainda incompleta, aguarda fechamento antes de enviar ao TTS
-        if (sentenceBuffer.includes('[[ACTION:') || /<tool[\s>]/i.test(sentenceBuffer)) {
-          continue;
+        // 2) Etapa 3.2.2: Se sentenceBuffer contiver tag aberta, envia a prosa anterior imediatamente ao TTS e retém só a tag
+        const actionIdx = sentenceBuffer.indexOf('[[ACTION:');
+        const toolMatch = sentenceBuffer.match(/<tool[\s>]/i);
+        const toolIdx = toolMatch && toolMatch.index !== undefined ? toolMatch.index : -1;
+        let tagStartIdx = -1;
+        if (actionIdx !== -1 && toolIdx !== -1) {
+          tagStartIdx = Math.min(actionIdx, toolIdx);
+        } else if (actionIdx !== -1) {
+          tagStartIdx = actionIdx;
+        } else if (toolIdx !== -1) {
+          tagStartIdx = toolIdx;
         }
 
-        // 2) Splitter agora só vê texto puro
+        if (tagStartIdx !== -1) {
+          const proseBefore = sentenceBuffer.slice(0, tagStartIdx).trim();
+          if (proseBefore.length > 3) {
+            await this.sendTtsChunk(proseBefore, cb, isCurrent, wsPromise);
+          }
+          sentenceBuffer = sentenceBuffer.slice(tagStartIdx);
+          continue; // Retém a tag até seu fechamento
+        }
+
+        // 3) Splitter agora só vê texto puro
         const boundaryMatches = [...sentenceBuffer.matchAll(/[.?!](?=\s)|\n/g)];
         if (boundaryMatches.length > 0) {
           const lastBoundary = boundaryMatches[boundaryMatches.length - 1];
@@ -3866,22 +3913,7 @@ export class JarvisStreamService {
           const remainingRaw = sentenceBuffer.slice(cutIndex);
 
           if (completedRaw.length > 3) {
-            const cleanSentence = this.sanitizeForTts(completedRaw);
-            if (!this.activeWs) this.activeWs = await wsPromise;
-
-            // Se o WS expirou durante a execução de uma tool (search_web/memory), reconecta
-            // antes de enviar o primeiro chunk — evita perder streaming e cair no REST.
-            if (!this.activeWs && isCurrent() && !this.isAborted) {
-              console.log('[Jarvis] WS expirou durante tool — reconectando para streaming...');
-              this.activeWs = await this.connectElevenLabsWs(cb, isCurrent);
-            }
-            if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-              this.activeWs.send(JSON.stringify({
-                text: `${cleanSentence} `,
-                try_trigger_generation: false,
-                flush: false,
-              }));
-            }
+            await this.sendTtsChunk(completedRaw, cb, isCurrent, wsPromise);
           }
           sentenceBuffer = remainingRaw;
         }
