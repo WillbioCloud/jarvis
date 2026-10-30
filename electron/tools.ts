@@ -404,13 +404,13 @@ const EXACT_APP_MAP: Record<string, AppDefinition> = {
   'code': { cmd: 'code', displayName: 'Visual Studio Code' },
   'vscode': { cmd: 'code', displayName: 'Visual Studio Code' },
   'visual studio code': { cmd: 'code', displayName: 'Visual Studio Code' },
-  'paint': { cmd: 'mspaint', displayName: 'Paint' },
-  'mspaint': { cmd: 'mspaint', displayName: 'Paint' },
-  'explorer': { cmd: 'explorer', displayName: 'Explorador de Arquivos' },
-  'explorador': { cmd: 'explorer', displayName: 'Explorador de Arquivos' },
-  'explorador de arquivos': { cmd: 'explorer', displayName: 'Explorador de Arquivos' },
-  'taskmgr': { cmd: 'taskmgr', displayName: 'Gerenciador de Tarefas' },
-  'gerenciador de tarefas': { cmd: 'taskmgr', displayName: 'Gerenciador de Tarefas' },
+  'paint': { cmd: 'start "" mspaint', displayName: 'Paint' },
+  'mspaint': { cmd: 'start "" mspaint', displayName: 'Paint' },
+  'explorer': { cmd: 'start "" explorer', displayName: 'Explorador de Arquivos' },
+  'explorador': { cmd: 'start "" explorer', displayName: 'Explorador de Arquivos' },
+  'explorador de arquivos': { cmd: 'start "" explorer', displayName: 'Explorador de Arquivos' },
+  'taskmgr': { cmd: 'start "" taskmgr', displayName: 'Gerenciador de Tarefas' },
+  'gerenciador de tarefas': { cmd: 'start "" taskmgr', displayName: 'Gerenciador de Tarefas' },
   'spotify': { cmd: 'start spotify:', displayName: 'Spotify' },
   // Shells e interpretadores de linha de comando foram removidos de EXACT_APP_MAP na Etapa 3.3.3
   // para mitigar risco de forja de origin vindo do renderer (webSecurity: false).
@@ -516,7 +516,9 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
         if (!resolved) {
           resolved = true;
           if (timer) clearTimeout(timer);
-          if (code === 0) {
+          const isExplorer = sanitized === 'explorer' || sanitized === 'explorador' || sanitized === 'explorador de arquivos';
+          // No Windows, explorer desanexa ou retorna código 1 por design; aceita 0 e aceita 1 para explorer
+          if (code === 0 || (isExplorer && code === 1)) {
             resolve({
               success: true,
               message: `Aplicativo '${displayName}' iniciado com sucesso.`,
@@ -534,7 +536,8 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
       timer = setTimeout(() => {
         if (!resolved) {
           resolved = true;
-          if (p.exitCode !== undefined && p.exitCode !== null && p.exitCode !== 0) {
+          const isExplorer = sanitized === 'explorer' || sanitized === 'explorador' || sanitized === 'explorador de arquivos';
+          if (p.exitCode !== undefined && p.exitCode !== null && p.exitCode !== 0 && !(isExplorer && p.exitCode === 1)) {
             resolve({
               success: false,
               error: `O processo '${displayName}' falhou com código de saída ${p.exitCode}.`,

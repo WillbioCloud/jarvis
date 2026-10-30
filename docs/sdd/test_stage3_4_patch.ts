@@ -107,6 +107,50 @@ Bata tudo no liquidificador por 3 minutos e asse por 40 min em forno médio.`;
     assert.ok(conciseBlock.includes('useLastContent:true'), 'Deve instruir useLastContent:true para generated_content');
   });
 
+  console.log('\n--- 2) launch_app: comandos com start "" e tolerância de exit code ---');
+  // Importação dinâmica de launch_app e setSpawnImplForTesting
+  const { launch_app, setSpawnImplForTesting } = await import('../../electron/tools');
+
+  // Testa que explorer aceita exit code 1
+  let mockExitCode = 1;
+  setSpawnImplForTesting(() => {
+    const handlers: Record<string, Function> = {};
+    const proc = {
+      pid: 1234,
+      exitCode: mockExitCode,
+      unref: () => {},
+      on: (ev: string, cb: Function) => {
+        handlers[ev] = cb;
+        if (ev === 'spawn') setTimeout(cb, 5);
+        if (ev === 'exit') setTimeout(() => cb(mockExitCode), 15);
+      },
+    };
+    return proc;
+  });
+
+  await test('launch_app aceita exit code 1 para explorer', async () => {
+    mockExitCode = 1;
+    const res = await launch_app('explorer', 'model');
+    assert.strictEqual(res.success, true);
+    assert.ok(res.message?.includes('iniciado com sucesso'));
+  });
+
+  await test('launch_app rejeita exit code 1 para outros apps que não explorer', async () => {
+    mockExitCode = 1;
+    const res = await launch_app('notepad', 'model');
+    assert.strictEqual(res.success, false);
+    assert.ok(res.error?.includes('código de erro 1'));
+  });
+
+  await test('launch_app bloqueia app inexistente por segurança', async () => {
+    const res = await launch_app('app_fantasma', 'model');
+    assert.strictEqual(res.success, false);
+    assert.ok(res.error?.includes('não permitido ou não reconhecido'));
+  });
+
+  // Restaura spawn original
+  setSpawnImplForTesting(undefined);
+
   console.log('\n============================================================');
   console.log(`TOTAL DE TESTES: ${passCount + failCount}`);
   console.log(`PASSARAM: ${passCount}`);
