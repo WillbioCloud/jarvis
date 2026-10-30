@@ -133,6 +133,19 @@ export class WorkingMemoryService {
   }
 
   /**
+   * Avalia intenção de referência/continuação a conteúdo recente na query (Etapa 3.4.1)
+   * Casos: "gostei", "adorei", "curti", "quero fazer/tentar/preparar", "vou fazer/tentar/preparar".
+   * Requer que exista conteúdo recente válido na memória de trabalho.
+   */
+  public hasReferenceIntent(query: string): boolean {
+    if (!query || !this.getLastContent()) return false;
+    const clean = query.trim().toLowerCase();
+    return /\b(?:gostei|adorei|curti|quero\s+(?:fazer|tentar|preparar)|vou\s+(?:fazer|tentar|preparar))\b/i.test(
+      clean
+    );
+  }
+
+  /**
    * Retorna o último conteúdo armazenado se ainda não tiver expirado pelo TTL
    */
   public getLastContent(): WorkingMemoryItem | null {
@@ -224,13 +237,13 @@ export class WorkingMemoryService {
   public buildContextBlock(query = ''): string {
     const activeContent = this.getLastContent();
     const recentSearches = this.getRecentSearches(2);
-    const isSaveOrReferenceIntent = this.hasSaveIntent(query);
+    const isSaveOrReferenceIntent = this.hasSaveIntent(query) || this.hasReferenceIntent(query);
 
     const blocks: string[] = [];
 
     if (activeContent) {
       if (isSaveOrReferenceIntent) {
-        // Etapa 3.1.4: Limite estrito de 3000 chars no prompt dentro do orçamento
+        // Etapa 3.1.4 & 3.4.1: Limite estrito de 3000 chars no prompt dentro do orçamento
         const header =
           `[ÚLTIMO CONTEÚDO OBTIDO / SESSÃO DISPONÍVEL PARA SALVAR]:\n` +
           `Título: ${activeContent.title || activeContent.query || 'Conteúdo Recente'}\n` +
@@ -249,10 +262,16 @@ export class WorkingMemoryService {
           (isTruncated ? '\n... [conteúdo truncado para economia de tokens]' : '');
         blocks.push(header + injectedContent + footer);
       } else {
-        // Bloco conciso de memória de trabalho recente (Etapa 3.3.1: sempre orienta useLastContent)
-        blocks.push(
-          `[MEMÓRIA DE TRABALHO DA SESSÃO]: Tópico recente: "${activeContent.title || activeContent.query || 'Conteúdo anterior'}" (${activeContent.kind || 'nota'}). Para salvar este conteúdo emita save_note com useLastContent:true.`
-        );
+        // Bloco conciso de memória de trabalho recente (Etapa 3.4.1: se type === 'search_result', NÃO instruir useLastContent:true)
+        if (activeContent.type === 'search_result') {
+          blocks.push(
+            `[MEMÓRIA DE TRABALHO DA SESSÃO]: Tópico pesquisado recente: "${activeContent.title || activeContent.query || 'Conteúdo anterior'}" (${activeContent.kind || 'resultado de busca'}).`
+          );
+        } else {
+          blocks.push(
+            `[MEMÓRIA DE TRABALHO DA SESSÃO]: Tópico recente: "${activeContent.title || activeContent.query || 'Conteúdo anterior'}" (${activeContent.kind || 'nota'}). Para salvar este conteúdo emita save_note com useLastContent:true.`
+          );
+        }
       }
     }
 
