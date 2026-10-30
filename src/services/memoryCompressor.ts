@@ -453,19 +453,19 @@ export class MemoryCompressorService {
     // 1. Busca existente por chave exata
     let existingIdx = this.store.atoms.findIndex((a) => a.k === key);
 
-    // 2. Se não encontrar por chave exata, busca por similaridade semântica (Deduplicação Etapa 3.1.5)
-    // Regras: dedupe só na MESMA source e similaridade >= 0.8
-    if (existingIdx === -1) {
+    // 2. Se não encontrar por chave exata, busca por similaridade semântica (apenas entre heurísticos)
+    // Etapa 3.4.3: dedupe por similaridade SÓ entre heurísticos; explícitos só por chave exata
+    if (existingIdx === -1 && atomSource === 'heuristic' && !isPinned) {
       existingIdx = this.store.atoms.findIndex((a) => {
         if (a.c !== cat) return false;
-        if (a.source !== atomSource) return false;
+        if (a.source !== 'heuristic' || a.pinned) return false;
         const simVal = this.calculateSimilarity(a.v, cleanVal);
         const simAll = this.calculateSimilarity(`${a.k} ${a.v}`, `${key} ${cleanVal}`);
         return simVal >= 0.8 || simAll >= 0.8;
       });
       if (existingIdx > -1) {
         console.log(
-          `[MemoryCompressor] Deduplicação ativada: fato similar encontrado "${this.store.atoms[existingIdx].k}" para nova chave "${key}" (source: ${atomSource}, similaridade >= 0.8). Atualizando existente.`
+          `[MemoryCompressor] Deduplicação ativada: fato similar encontrado "${this.store.atoms[existingIdx].k}" para nova chave "${key}" (source: heuristic, similaridade >= 0.8). Atualizando existente.`
         );
       }
     }
@@ -502,9 +502,11 @@ export class MemoryCompressorService {
     const now = Date.now();
     this.store.atoms = this.store.atoms.filter((a) => !a.expiresAt || a.expiresAt > now);
 
-    // 4. Teto para fixados (máx 80 com aviso) (Etapa 3.1.5)
+    // 4. Teto para fixados (máx 80 com aviso) (Etapa 3.1.5 e 3.4.3)
     const MAX_PINNED_ATOMS = 80;
-    const pinnedAtoms = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
+    const MAX_VOLATILE_ATOMS = 40;
+
+    let pinnedAtoms = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
     if (pinnedAtoms.length > MAX_PINNED_ATOMS) {
       console.warn(
         `[MemoryCompressor] AVISO: Teto de átomos fixados atingido (${pinnedAtoms.length} > ${MAX_PINNED_ATOMS}). Descartando fixados excedentes menos relevantes.`
@@ -513,22 +515,21 @@ export class MemoryCompressorService {
       const toRemove = pinnedAtoms.slice(0, pinnedAtoms.length - MAX_PINNED_ATOMS);
       const removeKeys = new Set(toRemove.map((a) => a.k));
       this.store.atoms = this.store.atoms.filter((a) => !removeKeys.has(a.k));
+      pinnedAtoms = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
     }
 
-    // 5. Política de Evicção com Proteção Pinned (H6)
-    // Átomos com pinned: true ou source === 'explicit' NUNCA são descartados pela evicção normal!
-    const MAX_TOTAL_ATOMS = 50;
-    const finalPinned = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
-    const finalUnpinned = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
-
-    if (this.store.atoms.length > MAX_TOTAL_ATOMS) {
+    // 5. Política de Evicção para Voláteis / Não-Fixados (Etapa 3.4.3: MAX_TOTAL = 80 fixados + 40 voláteis)
+    // Átomos com pinned: true ou source === 'explicit' NUNCA são descartados pela evicção de voláteis.
+    // Voláteis são mantidos até o teto dedicado de 40, permitindo que voláteis entrem mesmo com 55+ fixados.
+    const volatileAtoms = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
+    if (volatileAtoms.length > MAX_VOLATILE_ATOMS) {
       // Ordena não-fixados por menor peso e mais antigos primeiro para descarte
-      finalUnpinned.sort((a, b) => a.w - b.w || a.t - b.t);
-      const maxAllowedUnpinned = Math.max(0, MAX_TOTAL_ATOMS - finalPinned.length);
-      const keptUnpinned = finalUnpinned.slice(finalUnpinned.length - maxAllowedUnpinned);
-      this.store.atoms = [...finalPinned, ...keptUnpinned];
+      volatileAtoms.sort((a, b) => a.w - b.w || a.t - b.t);
+      const toRemoveVolatiles = volatileAtoms.slice(0, volatileAtoms.length - MAX_VOLATILE_ATOMS);
+      const removeVolatileKeys = new Set(toRemoveVolatiles.map((a) => a.k));
+      this.store.atoms = this.store.atoms.filter((a) => !removeVolatileKeys.has(a.k));
       console.log(
-        `[MemoryCompressor] Evicção executada: mantidos ${finalPinned.length} fixados e ${keptUnpinned.length} voláteis (total: ${this.store.atoms.length})`
+        `[MemoryCompressor] Evicção de voláteis executada: mantidos ${pinnedAtoms.length} fixados e ${MAX_VOLATILE_ATOMS} voláteis (total: ${this.store.atoms.length})`
       );
     }
 

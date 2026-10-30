@@ -194,28 +194,34 @@ async function runStage3Tests() {
     `Total de átomos respeita teto máximo configurado (${testMem.store.atoms.length} <= 50)`
   );
 
-  console.log('\n--- TESTE 3: Deduplicação Semântica por Similaridade ---');
+  console.log('\n--- TESTE 3: Deduplicação Semântica por Similaridade entre Heurísticos ---');
 
   const beforeDedupeCount = testMem.store.atoms.length;
-  // Inserção de fato com texto praticamente idêntico em categoria igual
+  // Inserção de fato heurístico com texto praticamente idêntico em categoria igual (Etapa 3.4.3: dedupe só entre heurísticos)
   testMem.upsertAtom(
-    'nota_cafe_novo',
+    'heu_cafe_base',
     'Gosta de café expresso sem açúcar sempre',
-    9,
+    7,
     'preferencias',
     'Café Expresso',
     undefined,
-    { pinned: true, source: 'explicit' }
+    { pinned: false, source: 'heuristic' }
   );
 
-  const cafeAtoms = testMem.store.atoms.filter(a => a.c === 'preferencias' && a.v.toLowerCase().includes('café expresso'));
-  assert(
-    cafeAtoms.length === 1,
-    `Deduplicação ativada: atualizou átomo existente de café sem criar duplicata (encontrado ${cafeAtoms.length})`
+  testMem.upsertAtom(
+    'heu_cafe_novo',
+    'Gosta de café expresso sem açúcar sempre',
+    7,
+    'preferencias',
+    'Café Expresso',
+    undefined,
+    { pinned: false, source: 'heuristic' }
   );
+
+  const cafeHeuristics = testMem.store.atoms.filter(a => a.c === 'preferencias' && a.source === 'heuristic' && a.v.toLowerCase().includes('café expresso'));
   assert(
-    cafeAtoms[0].w === 9,
-    `Peso do átomo consolidado foi atualizado para o maior (peso 9)`
+    cafeHeuristics.length === 1,
+    `Deduplicação ativada: atualizou átomo existente de café sem criar duplicata (encontrado ${cafeHeuristics.length})`
   );
 
   console.log('\n--- TESTE 4: TTL e Expiração no WorkingMemory ---');

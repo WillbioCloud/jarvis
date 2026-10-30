@@ -151,6 +151,115 @@ Bata tudo no liquidificador por 3 minutos e asse por 40 min em forno médio.`;
   // Restaura spawn original
   setSpawnImplForTesting(undefined);
 
+  console.log('\n--- 3) memoryCompressor: limites 80 fixados + 40 voláteis e dedupe restrito ---');
+  const { memoryCompressor } = await import('../../src/services/memoryCompressor');
+  memoryCompressor.clearAll();
+
+  test('Dedupe por similaridade NÃO afeta átomos explícitos com chaves diferentes', () => {
+    // Insere dois explícitos com texto muito semelhante
+    memoryCompressor.upsertAtom('exp_nota_cafe_manha', 'Tomar café espresso pela manhã todos os dias', 9, 'decisoes', 'Café Manhã', undefined, {
+      pinned: true,
+      source: 'explicit',
+    });
+    memoryCompressor.upsertAtom('exp_nota_cafe_tarde', 'Tomar café espresso pela manhã todos os dias no trabalho', 9, 'decisoes', 'Café Tarde', undefined, {
+      pinned: true,
+      source: 'explicit',
+    });
+
+    const exp1 = memoryCompressor.store.atoms.find((a) => a.k === 'exp_nota_cafe_manha');
+    const exp2 = memoryCompressor.store.atoms.find((a) => a.k === 'exp_nota_cafe_tarde');
+    assert.ok(exp1, 'Primeiro explícito deve existir');
+    assert.ok(exp2, 'Segundo explícito deve existir sem ser dedupicado');
+  });
+
+  test('Dedupe por similaridade funciona entre heurísticos da mesma categoria', () => {
+    memoryCompressor.upsertAtom('heu_stack_vue1', 'Desenvolvendo frontend com Vue e Vite', 7, 'projetos', 'Vue 1', undefined, {
+      pinned: false,
+      source: 'heuristic',
+    });
+    memoryCompressor.upsertAtom('heu_stack_vue2', 'Desenvolvendo frontend com Vue e Vite avançado', 7, 'projetos', 'Vue 2', undefined, {
+      pinned: false,
+      source: 'heuristic',
+    });
+
+    const vues = memoryCompressor.store.atoms.filter((a) => a.v.includes('Vue e Vite'));
+    assert.strictEqual(vues.length, 1, 'Heurísticos muito similares devem ser dedupicados para 1 único átomo');
+  });
+
+  test('Teto de 80 fixados com 85 fatos realmente distintos', () => {
+    memoryCompressor.clearAll();
+
+    // 85 tópicos totalmente distintos para garantir chaves e vocabulários distintos
+    const distinctTopics = [
+      'astronomia', 'astrofisica', 'cosmologia', 'geologia', 'arqueologia',
+      'paleontologia', 'oceanografia', 'meteorologia', 'climatologia', 'botanica',
+      'zoologia', 'entomologia', 'genetica', 'bioquimica', 'biofisica',
+      'neurociencia', 'imunologia', 'farmacologia', 'toxicologia', 'virologia',
+      'microbiologia', 'ecologia', 'antropologia', 'sociologia', 'linguistica',
+      'filosofia', 'epistemologia', 'hermeneutica', 'dialetica', 'metafisica',
+      'topologia', 'estatistica', 'probabilidade', 'criptografia', 'cibernetica',
+      'robotica', 'mecatronica', 'nanotecnologia', 'quimica_organica', 'termodinamica',
+      'eletromagnetismo', 'optica', 'acustica', 'hidraulica', 'pneumatica',
+      'metalurgia', 'siderurgia', 'mineralogia', 'cristalografia', 'petrologia',
+      'cartografia', 'topografia', 'geodesia', 'geomorfologia', 'vulcanologia',
+      'sismologia', 'glaciologia', 'limnologia', 'espeleologia', 'pedologia',
+      'biogeografia', 'paleoclimatologia', 'antropologia_forense', 'criminologia', 'vitimologia',
+      'penologia', 'sociolinguistica', 'psicolinguistica', 'etimologia', 'fonetica',
+      'fonologia', 'morfologia', 'sintaxe', 'semantica', 'pragmatica',
+      'semiotica', 'filologia', 'paleografia', 'numismatica', 'vexilologia',
+      'heraldica', 'genealogia', 'cronologia', 'historiografia', 'diplomatica'
+    ];
+
+    assert.strictEqual(distinctTopics.length, 85, 'Deve ter 85 tópicos distintos');
+
+    for (let i = 0; i < 85; i++) {
+      const topic = distinctTopics[i];
+      memoryCompressor.upsertAtom(`exp_${topic}`, `Especialista e pesquisador graduado no domínio de ${topic}`, 8 + (i % 3), 'decisoes', topic, undefined, {
+        pinned: true,
+        source: 'explicit',
+      });
+    }
+
+    const pinnedCount = memoryCompressor.store.atoms.filter((a) => a.pinned || a.source === 'explicit').length;
+    assert.strictEqual(pinnedCount, 80, `Teto de fixados deve ser estritamente 80 (atual: ${pinnedCount})`);
+  });
+
+  test('Voláteis ainda entram e coexistem quando há 55 fixados', () => {
+    memoryCompressor.clearAll();
+
+    // 1. Insere exatamente 55 fixados
+    for (let i = 0; i < 55; i++) {
+      memoryCompressor.upsertAtom(`fixado_${i}`, `Fato permanente número ${i} registrado pelo usuário`, 9, 'preferencias', `Fixado ${i}`, undefined, {
+        pinned: true,
+        source: 'explicit',
+      });
+    }
+
+    const initialPinned = memoryCompressor.store.atoms.filter((a) => a.pinned || a.source === 'explicit').length;
+    assert.strictEqual(initialPinned, 55, 'Deve conter 55 fixados');
+
+    // 2. Insere 15 voláteis/heurísticos com tópicos distintos
+    const volatileTopics = [
+      'react_native', 'docker_compose', 'kubernetes_cluster', 'redis_cache', 'postgres_db',
+      'graphql_api', 'tailwind_v4', 'vite_bundler', 'nextjs_app', 'electron_forge',
+      'threejs_shaders', 'webgl_particles', 'web_audio_api', 'websocket_pcm', 'gemini_stream'
+    ];
+
+    for (let i = 0; i < 15; i++) {
+      memoryCompressor.upsertAtom(`volatil_${volatileTopics[i]}`, `Foco em desenvolvimento de ${volatileTopics[i]} neste sprint`, 6, 'projetos', `Volatil ${i}`, undefined, {
+        pinned: false,
+        source: 'heuristic',
+      });
+    }
+
+    const currentPinned = memoryCompressor.store.atoms.filter((a) => a.pinned || a.source === 'explicit').length;
+    const currentVolatiles = memoryCompressor.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit').length;
+
+    assert.strictEqual(currentPinned, 55, 'Os 55 fixados devem continuar intactos');
+    assert.strictEqual(currentVolatiles, 15, `Os 15 voláteis devem entrar normalmente (atual: ${currentVolatiles})`);
+    assert.strictEqual(memoryCompressor.store.atoms.length, 70, 'Total deve ser 55 + 15 = 70');
+  });
+
   console.log('\n============================================================');
   console.log(`TOTAL DE TESTES: ${passCount + failCount}`);
   console.log(`PASSARAM: ${passCount}`);
