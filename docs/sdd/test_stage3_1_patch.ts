@@ -20,7 +20,7 @@ import {
 } from '../../src/services/geminiStream';
 import { workingMemory } from '../../src/services/workingMemory';
 import { memoryCompressor, MemoryAtom } from '../../src/services/memoryCompressor';
-import { isPathAllowed, launch_app, open_folder, list_directory, setSpawnImplForTesting } from '../../electron/tools';
+import { launch_app, open_folder, list_directory, setSpawnImplForTesting } from '../../electron/tools';
 import os from 'os';
 import path from 'path';
 import * as childProcess from 'child_process';

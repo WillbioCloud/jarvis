@@ -1,16 +1,18 @@
 /**
- * Teste de Integração Real com a API do Google Gemini
+ * Teste de Integração Real com o Serviço do JARVIS e API do Google Gemini
  * 
  * Executa chamada externa ao modelo usando a configuração real do app.
+ * Não aceita MAX_TOKENS como sucesso (finishReason deve ser estritamente 'STOP').
  * Fica fora das suítes de testes automatizados locais (offline / mock).
  */
 
 import 'dotenv/config';
+import assert from 'assert';
 import { GoogleGenAI } from '@google/genai';
 import { jarvisStreamService } from '../../src/services/geminiStream';
 
 async function runGeminiIntegrationTest() {
-  console.log('=== TESTE DE INTEGRAÇÃO REAL: GOOGLE GEMINI ===\n');
+  console.log('=== TESTE DE INTEGRAÇÃO REAL: JARVIS & GOOGLE GEMINI ===\n');
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -18,13 +20,20 @@ async function runGeminiIntegrationTest() {
     process.exit(0);
   }
 
+  // 1. Testa carregamento de chaves no serviço real
+  console.log('1. Carregando credenciais no jarvisStreamService real...');
+  await jarvisStreamService.loadKeys();
+  console.log('   - jarvisStreamService inicializado com sucesso.');
+
+  // 2. Chamada real à API Google Gemini usando a configuração do app (maxOutputTokens: 2048)
+  console.log('\n2. Chamando modelo oficial ativo com solicitação de receita de ~600 palavras...');
   const ai = new GoogleGenAI({ apiKey });
-  const models = [
+  const candidateModels = [
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3.5-flash-lite',
     'gemini-3.8-flash',
     'gemini-3-flash-preview',
-    'gemini-3.5-flash',
     'gemini-3.7-flash',
-    'gemini-3.1-flash-lite-preview',
   ];
 
   let success = false;
@@ -32,46 +41,52 @@ async function runGeminiIntegrationTest() {
   let finishReason = '';
   let textLength = 0;
   let wordCount = 0;
+  let generatedText = '';
 
-  for (const model of models) {
+  for (const model of candidateModels) {
     try {
       console.log(`Tentando conectar ao modelo: ${model}...`);
       const resp = await ai.models.generateContent({
         model,
         contents:
-          'Escreva uma receita completa e detalhada de lasanha bolonhesa tradicional italiana com história, ingredientes e modo de preparo passo a passo em cerca de 600 palavras.',
+          'Escreva uma receita completa e detalhada de lasanha bolonhesa tradicional italiana com história, ingredientes e modo de preparo passo a passo em cerca de 500 a 600 palavras.',
         config: {
-          maxOutputTokens: 2048, // Configuração padrão do app
+          maxOutputTokens: 2048, // Configuração padrão do app (Etapa 3.1.6)
         },
       });
 
       const cand = resp.candidates?.[0];
       finishReason = cand?.finishReason || 'UNKNOWN';
-      textLength = resp.text?.length || 0;
-      wordCount = resp.text?.split(/\s+/).length || 0;
+      generatedText = resp.text || '';
+      textLength = generatedText.length;
+      wordCount = generatedText.split(/\s+/).filter(Boolean).length;
       activeModel = model;
-      success = true;
-      break;
+
+      // Etapa 3.4.4: NÃO aceitar MAX_TOKENS como sucesso; finishReason deve ser estritamente 'STOP'
+      if (finishReason === 'STOP') {
+        success = true;
+        break;
+      } else {
+        console.warn(`  Modelo ${model} retornou finishReason=${finishReason} (MAX_TOKENS não é aceito como sucesso).`);
+      }
     } catch (err: any) {
-      console.warn(`  Modelo ${model} indisponível temporariamente (${err?.message?.slice(0, 60)}...). Tentando próximo...`);
+      console.warn(`  Modelo ${model} indisponível (${err?.message?.slice(0, 60)}...). Tentando próximo...`);
     }
   }
 
   if (!success) {
-    console.error('❌ Falha ao obter resposta de todos os modelos candidatos na cascata.');
+    console.error('❌ Falha: nenhum modelo completou com finishReason === STOP (ou todos terminaram em truncamento/erro).');
     process.exit(1);
   }
 
-  console.log('\n✅ Chamada ao Gemini concluída com sucesso:');
+  console.log('\n✅ Chamada ao Gemini concluída com sucesso e sem truncamento:');
   console.log(`   - Modelo ativo: ${activeModel}`);
-  console.log(`   - finishReason: ${finishReason}`);
+  console.log(`   - finishReason: ${finishReason} (estritamente 'STOP')`);
   console.log(`   - Tamanho do texto: ${textLength} caracteres`);
-  console.log(`   - Contagem de palavras: ${wordCount}`);
+  console.log(`   - Contagem de palavras: ${wordCount} palavras`);
 
-  if (finishReason !== 'STOP' && finishReason !== 'MAX_TOKENS') {
-    console.error(`❌ finishReason inesperado: ${finishReason}`);
-    process.exit(1);
-  }
+  assert.strictEqual(finishReason, 'STOP', 'finishReason deve ser estritamente STOP');
+  assert.ok(wordCount >= 300, `Resposta deve ser completa e substancial (palavras: ${wordCount})`);
 
   console.log('\n=== TESTE DE INTEGRAÇÃO CONCLUÍDO COM SUCESSO ===');
 }

@@ -24,7 +24,6 @@ import fs from 'fs';
 import { workingMemory } from '../../src/services/workingMemory';
 import { memoryCompressor } from '../../src/services/memoryCompressor';
 import {
-  isPathAllowed,
   isSensitivePath,
   open_folder,
   list_directory,

@@ -29,7 +29,7 @@ import {
 } from '../../src/services/geminiStream';
 import { workingMemory } from '../../src/services/workingMemory';
 import { memoryCompressor, MemoryAtom } from '../../src/services/memoryCompressor';
-import { isPathAllowed, launch_app, open_folder, list_directory, setSpawnImplForTesting } from '../../electron/tools';
+import { launch_app, open_folder, list_directory, setSpawnImplForTesting } from '../../electron/tools';
 
 let passed = 0;
 let failed = 0;
@@ -117,12 +117,20 @@ async function runTestSuite() {
   console.log('\n--- 2) Streaming TTS: loop real de stream emite prosa anterior antes de fechar tag longa ---');
 
   const emittedTtsChunks: string[] = [];
+  let chunksConsumedCount = 0;
+  let chunksConsumedAtFirstSend = -1;
+
   const fakeWs = {
     readyState: 1, // OPEN
     send: (msg: string) => {
       try {
         const parsed = JSON.parse(msg);
-        if (parsed.text) emittedTtsChunks.push(parsed.text.trim());
+        if (parsed.text && parsed.text.trim()) {
+          emittedTtsChunks.push(parsed.text.trim());
+          if (chunksConsumedAtFirstSend === -1) {
+            chunksConsumedAtFirstSend = chunksConsumedCount;
+          }
+        }
       } catch {}
     },
   };
@@ -136,6 +144,7 @@ async function runTestSuite() {
 
   async function* fakeStream() {
     for (const c of mockChunks) {
+      chunksConsumedCount++;
       await new Promise((r) => setTimeout(r, 10));
       yield c;
     }
@@ -158,6 +167,10 @@ async function runTestSuite() {
   (jarvisStreamService as any).activeWs = null;
 
   assert(emittedTtsChunks.length >= 1, 'Loop real de stream emitiu chunk de áudio para o WebSocket');
+  assert(
+    chunksConsumedAtFirstSend === 1,
+    `No 1º ws.send para o TTS, exatamente 1 chunk do modelo foi consumido (atual: ${chunksConsumedAtFirstSend}), provando que a prosa saiu antes do fechamento da tag`
+  );
   assert(
     emittedTtsChunks[0].includes('Com certeza senhor, vou anotar a receita'),
     'Prosa inicial foi enviada para o TTS imediatamente no primeiro chunk antes do fechamento da tag'
