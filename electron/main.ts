@@ -7,6 +7,7 @@ import { registerToolsIPC } from './tools';
 import { registerSpotifyIPC } from './spotify';
 import { registerRemindersIPC, startReminderLoop } from './reminders';
 import { registerNotesIPC } from './notes';
+import { logger } from './log';
 
 // Suprime oclusão nativa de janela no Windows
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
@@ -16,6 +17,10 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Carrega variáveis do .env na raiz do projeto
 dotenv.config({ path: path.join(__dirname, '../.env') });
 dotenv.config(); // fallback para o cwd atual
+
+// Inicializa observabilidade e redação de segredos
+logger.refreshSecretPatterns();
+logger.init();
 
 console.log('[ENV] TAVILY_API_KEY:', process.env.TAVILY_API_KEY ? `OK (${process.env.TAVILY_API_KEY.length} chars)` : 'AUSENTE');
 console.log('[ENV] SERPER_API_KEY:', process.env.SERPER_API_KEY ? `OK (${process.env.SERPER_API_KEY.length} chars)` : 'AUSENTE');
@@ -159,9 +164,9 @@ function createMainWindow(): BrowserWindow {
 
   mainWindow = win;
 
-  // Encaminha logs e erros do renderer para o terminal do Electron
-  win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
-    console.log(`[RENDERER] ${message} (${sourceId}:${line})`);
+  // Encaminha logs e erros do renderer para o subsistema unificado de observabilidade
+  win.webContents.on('console-message', (event: any, ...args: any[]) => {
+    logger.handleConsoleMessage(event, ...args);
   });
 
   win.once('ready-to-show', () => {
@@ -506,6 +511,61 @@ function setupIPC() {
   registerSpotifyIPC(ipcMain);
   registerRemindersIPC(ipcMain, () => mainWindow);
   registerNotesIPC(ipcMain, () => mainWindow);
+
+  // Observabilidade e Diagnóstico (Etapa 4 - T7)
+  ipcMain.handle('logs:tail', (_event, filter) => {
+    return logger.getTail(filter);
+  });
+
+  ipcMain.handle('logs:summary', () => {
+    return logger.getSummary();
+  });
+
+  ipcMain.handle('logs:diagnose', () => {
+    return logger.diagnoseLastFailure();
+  });
+
+  ipcMain.handle('runtime:status', () => {
+    return {
+      timestamp: new Date().toISOString(),
+      uptimeSeconds: process.uptime(),
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+      electronVersion: process.versions.electron,
+      memoryUsage: process.memoryUsage(),
+      subsystems: {
+        llm: {
+          provider: 'gemini',
+          model: 'gemini-3.1-flash-lite-preview',
+          configured: Boolean(process.env.GEMINI_API_KEY),
+        },
+        tts: {
+          provider: 'elevenlabs',
+          configured: Boolean(process.env.ELEVENLABS_API_KEY),
+        },
+        stt: {
+          provider: 'cloudflare-whisper',
+          configured: true,
+        },
+        search: {
+          searxng: 'http://localhost:8080',
+          tavily: Boolean(process.env.TAVILY_API_KEY),
+          serper: Boolean(process.env.SERPER_API_KEY),
+        },
+        spotify: {
+          configured: Boolean(process.env.SPOTIFY_CLIENT_ID),
+        },
+        reminders: {
+          active: true,
+        },
+        logging: {
+          bufferEntries: logger.getTail().length,
+          file: logger.getSummary().logFilePath,
+        },
+      },
+    };
+  });
 
   ipcMain.on('window:move-by', (_event, { dx, dy }: { dx: number; dy: number }) => {
     if (mainWindow && !mainWindow.isDestroyed()) {

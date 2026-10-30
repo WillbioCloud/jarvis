@@ -301,6 +301,12 @@ const electronAPI = {
     ipcRenderer.on('images:panel-open', handler);
     return () => ipcRenderer.removeListener('images:panel-open', handler);
   },
+
+  // Observabilidade e Diagnóstico (Etapa 4 - T7)
+  getLogsTail: (filter?: any): Promise<any[]> => ipcRenderer.invoke('logs:tail', filter),
+  getLogsSummary: (): Promise<any> => ipcRenderer.invoke('logs:summary'),
+  diagnoseFailure: (): Promise<any> => ipcRenderer.invoke('logs:diagnose'),
+  getRuntimeStatus: (): Promise<any> => ipcRenderer.invoke('runtime:status'),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

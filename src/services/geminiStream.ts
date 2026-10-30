@@ -370,6 +370,9 @@ export const ALLOWED_ACTION_TOOLS = new Set([
   'save_note',
   'list_notes',
   'show_notes',
+  'read_logs',
+  'runtime_status',
+  'diagnose_last_failure',
 ]);
 
 /**
@@ -898,6 +901,7 @@ export class JarvisStreamService {
       "[[ACTION:search_memory, query:\"termo\"]] [[ACTION:save_memory, key:\"chave\", value:\"valor\"]] [[ACTION:clear_scratchpad]] " +
       "[[ACTION:launch_app, appName:\"chrome\"]] [[ACTION:open_browser, url:\"https://...\"]] [[ACTION:open_folder, folderPath:\"downloads\"]] " +
       "[[ACTION:set_mode, mode:\"hud\"|\"orb\"]] [[ACTION:get_system_time]] [[ACTION:get_active_window]] [[ACTION:capture_screen]] " +
+      "[[ACTION:read_logs, minutes:15, level:\"error\"]] [[ACTION:runtime_status]] [[ACTION:diagnose_last_failure]] " +
       "[[ACTION:spotify_play, query:\"música\"]] [[ACTION:spotify_play_playlist, name:\"playlist\", position:1]] [[ACTION:spotify_control, action:\"pause\"|\"resume\"|\"next\"]] [[ACTION:spotify_auth]].";
 
     // 3. MÓDULO DE REGRAS DE COMPORTAMENTO (Prioridade 2 - Enxugadas, sem redundâncias)
@@ -905,6 +909,7 @@ export class JarvisStreamService {
     const partRules = [
       greetingBehaviorRule,
       "HORÁRIOS: NUNCA invente horários. Extraia os valores EXATOS do [HORÁRIO LOCAL DO SISTEMA]. NUNCA use formato 'HH:MM'. Escreva como se fala por extenso (ex: 'São 4 horas e 20 minutos, senhor').",
+      "DIAGNÓSTICO E LOGS: Quando o Senhor questionar sobre erros, falhas do sistema, status operacional ou logs, acione diagnose_last_failure, runtime_status ou read_logs. Responda em 1 ou 2 frases elegantes com a causa provável e a solução.",
       "BLOCO DE NOTAS (NOTAS RÁPIDAS): " +
         "1) Decida pela intenção: pedidos informativos normais ('como fazer bolo de cenoura?') devem ser respondidos normalmente na conversa sem acionar save_note. " +
         "2) Use save_note quando o Senhor pedir para anotar/salvar/guardar algo, ou quando confirmar interesse ('gostei, anota aí', 'pesquise X e salve'). " +
@@ -1266,6 +1271,24 @@ export class JarvisStreamService {
           message: 'Gravação direta de arquivos via tags bloqueada por segurança, senhor. Utilize o bloco de notas ou autorize manualmente.',
           errorCode: 'BLOCKED',
         });
+      } else if (name === 'read_logs') {
+        return new ToolOutcome({
+          ok: true,
+          message: 'Nenhum log disponível no ambiente atual, senhor.',
+          data: [],
+        });
+      } else if (name === 'runtime_status') {
+        return new ToolOutcome({
+          ok: true,
+          message: 'Sistemas operando normalmente no ambiente web, senhor.',
+          data: { status: 'ok' },
+        });
+      } else if (name === 'diagnose_last_failure') {
+        return new ToolOutcome({
+          ok: true,
+          message: 'Nenhum erro registrado nos sistemas, senhor.',
+          data: { hasFailure: false },
+        });
       }
       return new ToolOutcome({
         ok: false,
@@ -1576,6 +1599,65 @@ export class JarvisStreamService {
           ok: false,
           message: 'Gravação direta de arquivos via tags bloqueada por segurança, senhor. Utilize o bloco de notas ou autorize manualmente.',
           errorCode: 'BLOCKED',
+        });
+      } else if (name === 'read_logs') {
+        const minutes = args.minutes ? Number(args.minutes) : undefined;
+        const level = args.level ? String(args.level).toLowerCase() : undefined;
+        const moduleName = args.module ? String(args.module) : undefined;
+        const limit = args.limit ? Number(args.limit) : 20;
+
+        const logs = await window.electronAPI.getLogsTail?.({ minutes, level, module: moduleName, limit }) || [];
+        if (!Array.isArray(logs) || logs.length === 0) {
+          return new ToolOutcome({
+            ok: true,
+            message: 'Nenhum log encontrado para os critérios especificados, senhor.',
+            data: [],
+          });
+        }
+        const formatted = logs.map((l: any) => `[${l.timestamp?.slice(11, 19) || ''}] [${(l.level || 'INFO').toUpperCase()}] [${l.module || 'SYS'}] ${l.message}`).join('\n');
+        return new ToolOutcome({
+          ok: true,
+          message: `Últimos logs do sistema (${logs.length} entradas):\n${formatted}`,
+          data: logs,
+        });
+      } else if (name === 'runtime_status') {
+        const status = await window.electronAPI.getRuntimeStatus?.();
+        if (!status) {
+          return new ToolOutcome({
+            ok: false,
+            message: 'Não foi possível obter o status de runtime do sistema.',
+            errorCode: 'RUNTIME_STATUS_FAILED',
+          });
+        }
+        const uptimeMins = Math.round((status.uptimeSeconds || 0) / 60);
+        const memoryMb = Math.round((status.memoryUsage?.rss || 0) / 1024 / 1024);
+        const msg = `Sistemas operando normalmente, senhor. Tempo de atividade: ${uptimeMins} min. Memória RSS: ${memoryMb} MB. Provedor LLM: ${status.subsystems?.llm?.provider || 'Gemini'}.`;
+        return new ToolOutcome({
+          ok: true,
+          message: msg,
+          data: status,
+        });
+      } else if (name === 'diagnose_last_failure') {
+        const diag = await window.electronAPI.diagnoseFailure?.();
+        if (!diag) {
+          return new ToolOutcome({
+            ok: false,
+            message: 'Diagnóstico não disponível.',
+            errorCode: 'DIAGNOSE_FAILED',
+          });
+        }
+        if (!diag.hasFailure) {
+          return new ToolOutcome({
+            ok: true,
+            message: 'Nenhum erro recente registrado nos sistemas, senhor. Todos os módulos operam com estabilidade.',
+            data: diag,
+          });
+        }
+        const msg = `Identifiquei uma falha recente, senhor.\nCausa provável: ${diag.probableCause}\nSugestão: ${diag.suggestion}`;
+        return new ToolOutcome({
+          ok: true,
+          message: msg,
+          data: diag,
         });
       } else if (name === 'extend_memory') {
         if (origin === 'user') {

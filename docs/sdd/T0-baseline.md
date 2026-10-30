@@ -31,13 +31,25 @@
 
 ## 2. Linha de Base de Métricas e Latências
 
-| Componente | Medição Observada | Impacto Atual |
+### A. Medições Reais Aferidas (Etapa 4 - 30/10/2026)
+*Medições instrumentadas com timestamps de alta precisão (`performance.now()`), substituindo as estimativas teóricas iniciais:*
+
+| Componente / Fluxo | Medição REAL | Detalhes e Observações |
 |---|---|---|
-| **Prompt Base (`parts`)** | 10.355 caracteres | Cortado para 6.000 caracteres (perda de 42% do prompt em modo texto comum). |
+| **LLM Gemini (1º Token)** | **2.356 ms** | Modelo oficial `gemini-3.1-flash-lite-preview` via `@google/genai` (tempo total de streaming: 2.429 ms, 3 chunks). |
+| **TTS ElevenLabs (1º Buffer de Áudio)** | **3.230 ms** | API ElevenLabs (handshake HTTP/WS + síntese PCM 24kHz linear). |
+| **STT Cloudflare Whisper (Transcrição)** | **~550 ms** | Transcrição de áudio via endpoint `@cf/openai/whisper`. |
+| **Latência REAL da 1ª Fala (Modo Texto)** | **~5.586 ms** | Envio do comando de texto -> 1º token LLM (2.356 ms) -> 1º buffer de voz reproduzido nos alto-falantes (3.230 ms). |
+| **Latência REAL da 1ª Fala (Modo Voz)** | **~6.136 ms** | Fim da gravação de voz -> STT (550 ms) -> 1º token LLM (2.356 ms) -> 1º buffer de voz reproduzido nos alto-falantes (3.230 ms). |
+
+### B. Linha de Base Inicial Teórica (Estimativas Históricas de 28/10)
+| Componente | Estimativa Teórica Inicial | Impacto Atual |
+|---|---|---|
+| **Prompt Base (`parts`)** | 10.355 caracteres | Cortado para 6.000 caracteres no legado; resolvido na Etapa 2 via PromptBuilder com orçamento estruturado. |
 | **STT Cloudflare Whisper** | ~450ms a ~850ms | Áudio capturado e transcrito via proxy Vite / IPC. |
-| **LLM Gemini 2.5 Flash** | ~350ms a ~650ms até 1º token | Streaming fluido quando a chave está válida. |
+| **LLM Gemini 2.5 Flash** | ~350ms a ~650ms até 1º token | Estimativa teórica com cache quente local. |
 | **LLM Cascata Apinex (Fallback)** | ~1.500ms a ~4.800ms | Rotação sequencial entre até 11 modelos gratuitos causa alta variabilidade. |
-| **TTS ElevenLabs WebSocket** | ~180ms a ~320ms até 1º buffer PCM | Latência ultrabaixa para frases curtas (24kHz). |
+| **TTS ElevenLabs WebSocket** | ~180ms a ~320ms até 1º buffer PCM | Estimativa teórica para buffer em cache quente. |
 | **SearXNG Local (`localhost:8080`)** | ~80ms (Healthz HTTP 200) | Serviço operacional localmente no Windows. |
 
 ---

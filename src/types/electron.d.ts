@@ -93,6 +93,10 @@ export interface ElectronAPI {
   openImagePanel?: () => Promise<any>;
   closeImagePanel?: () => Promise<any>;
   onImagePanelOpen?: (cb: (open: boolean) => void) => () => void;
+  getLogsTail?: (filter?: { minutes?: number; level?: string; module?: string; limit?: number }) => Promise<any[]>;
+  getLogsSummary?: () => Promise<any>;
+  diagnoseFailure?: () => Promise<{ hasFailure: boolean; error?: string; probableCause: string; suggestion: string }>;
+  getRuntimeStatus?: () => Promise<any>;
 }
 
 declare global {

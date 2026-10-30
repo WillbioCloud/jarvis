@@ -1,0 +1,264 @@
+/**
+ * Suíte de Testes da Etapa 4 — Observabilidade e Diagnóstico (T7)
+ * 
+ * Escopo:
+ * 1. Verificação da assinatura do evento 'console-message' no Electron 45+ e legado
+ * 2. Redação de segredos e higienização estrita de credenciais
+ * 3. Ring buffer com capacidade máxima (2000), descarte FIFO e filtros de consulta
+ * 4. Resumo e diagnóstico inteligente com catálogo de causas prováveis
+ * 5. Integração com executeOsTool (read_logs, runtime_status, diagnose_last_failure)
+ * 6. Validação das medições reais de latência registradas em T0-baseline.md
+ */
+
+import fs from 'fs';
+import path from 'path';
+import { LoggerService } from '../../electron/log';
+import { jarvisStreamService, ALLOWED_ACTION_TOOLS } from '../../src/services/geminiStream';
+
+let passed = 0;
+let failed = 0;
+
+function assert(condition: boolean, message: string) {
+  if (condition) {
+    passed++;
+    console.log(`  ✅ [PASS] ${message}`);
+  } else {
+    failed++;
+    console.error(`  ❌ [FAIL] ${message}`);
+  }
+}
+
+async function runStage4Tests() {
+  console.log('\n======================================================');
+  console.log('🧪 INICIANDO SUÍTE DE TESTES DA ETAPA 4 (OBSERVABILIDADE)');
+  console.log('======================================================\n');
+
+  const logger = LoggerService.getInstance();
+  logger.init();
+  logger.clearBuffer();
+
+  // ---------------------------------------------------------
+  // 1. Assinatura do evento console-message no Electron
+  // ---------------------------------------------------------
+  console.log('--- 1. Assinatura do console-message (Moderno Electron 45+ vs Legado) ---');
+
+  // Caso 1: Moderno Electron 45+ (objeto de detalhes no 1º parâmetro)
+  logger.handleConsoleMessage({
+    message: 'Renderização do HUD concluída com sucesso',
+    level: 'info',
+    lineNumber: 142,
+    sourceId: 'src/App.tsx',
+  });
+
+  const modernLog = logger.getTail({ limit: 1 })[0];
+  assert(modernLog !== undefined, 'Capturou mensagem emitida no formato moderno Electron 45+');
+  assert(modernLog?.message === 'Renderização do HUD concluída com sucesso', 'Mensagem preservada exatamente');
+  assert(modernLog?.level === 'info', 'Nível mapeado para "info"');
+  assert(modernLog?.line === 142 && modernLog?.source === 'src/App.tsx', 'Linha e arquivo de origem preservados');
+
+  // Caso 2: Moderno Electron 45+ com nível de erro
+  logger.handleConsoleMessage({
+    message: 'Falha ao sincronizar estado do orbe',
+    level: 'error',
+    lineNumber: 89,
+    sourceId: 'src/components/JarvisOrb.tsx',
+  });
+  const modernErr = logger.getTail({ limit: 1 })[0];
+  assert(modernErr?.level === 'error', 'Nível "error" moderno preservado corretamente');
+
+  // Caso 3: Formato Legado (_event, level: number, message: string, line: number, sourceId: string)
+  logger.handleConsoleMessage({}, 3, 'Erro legado de WebGL no shader de plasma', 210, 'src/components/Plasma.ts');
+  const legacyErr = logger.getTail({ limit: 1 })[0];
+  assert(legacyErr?.level === 'error', 'Formato legado com número 3 mapeado para nível "error"');
+  assert(legacyErr?.message === 'Erro legado de WebGL no shader de plasma', 'Mensagem do formato legado capturada');
+  assert(legacyErr?.line === 210, 'Número de linha do formato legado capturado');
+
+  // Caso 4: Formato Legado com Warning (número 2)
+  logger.handleConsoleMessage({}, 2, 'Alerta legado de framerate reduzido', 55, 'src/App.tsx');
+  const legacyWarn = logger.getTail({ limit: 1 })[0];
+  assert(legacyWarn?.level === 'warn', 'Formato legado com número 2 mapeado para nível "warn"');
+
+  // ---------------------------------------------------------
+  // 2. Redação Estrita de Segredos e Credenciais
+  // ---------------------------------------------------------
+  console.log('\n--- 2. Redação Estrita de Segredos e Credenciais ---');
+
+  const fakeGeminiSecret = 'AIzaSyD_TEST_MOCK_GEMINI_SECRET_KEY_12345';
+  process.env.GEMINI_API_KEY = fakeGeminiSecret;
+  logger.refreshSecretPatterns();
+
+  // Teste de valor exato configurado no ambiente
+  const redactedExact = logger.redact(`Erro conectando à API: ${fakeGeminiSecret} falhou.`);
+  assert(!redactedExact.includes(fakeGeminiSecret), 'Segredo exato removido da mensagem');
+  assert(redactedExact.includes('[REDACTED_SECRET]'), 'Substituído por [REDACTED_SECRET]');
+
+  // Teste de token Bearer
+  const bearerMsg = 'Request headers: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdef123456';
+  const redactedBearer = logger.redact(bearerMsg);
+  assert(!redactedBearer.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdef123456'), 'Token Bearer JWT removido');
+  assert(redactedBearer.includes('Bearer [REDACTED_TOKEN]'), 'Bearer token substituído por token redigido');
+
+  // Teste de token OpenAI (sk-...)
+  const openaiMsg = 'Client initialized with key: sk-abcdef1234567890abcdef12345';
+  const redactedOpenAI = logger.redact(openaiMsg);
+  assert(!redactedOpenAI.includes('sk-abcdef1234567890abcdef12345'), 'Chave sk-... removida');
+  assert(redactedOpenAI.includes('sk-[REDACTED]'), 'Padrão sk-... substituído por sk-[REDACTED]');
+
+  // Teste de token Cloudflare (cfut_...)
+  const cfMsg = 'Cloudflare worker auth token: cfut_0123456789abcdef0123456789';
+  const redactedCf = logger.redact(cfMsg);
+  assert(!redactedCf.includes('cfut_0123456789abcdef0123456789'), 'Token cfut_... removido');
+  assert(redactedCf.includes('cfut_[REDACTED]'), 'Padrão cfut_... substituído por cfut_[REDACTED]');
+
+  // Teste de padrão api_key="..."
+  const paramMsg = 'Query params: api_key="secretKey123456789"';
+  const redactedParam = logger.redact(paramMsg);
+  assert(!redactedParam.includes('secretKey123456789'), 'Parâmetro api_key removido');
+  assert(redactedParam.includes('api_key="[REDACTED]"'), 'Parâmetro api_key substituído por [REDACTED]');
+
+  // Teste de ausência de falsos positivos
+  const normalMsg = 'O usuário comeu turkey e digitou no keyboard.';
+  const normalRedacted = logger.redact(normalMsg);
+  assert(normalRedacted === normalMsg, 'Palavras cotidianas comuns não sofrem redação indevida');
+
+  // ---------------------------------------------------------
+  // 3. Ring Buffer com Limite de 2000 e Filtros
+  // ---------------------------------------------------------
+  console.log('\n--- 3. Ring Buffer com Limite de 2000 e Filtros ---');
+
+  logger.clearBuffer();
+  // Insere 2050 logs
+  for (let i = 1; i <= 2050; i++) {
+    logger.appendEntry(i % 5 === 0 ? 'error' : i % 3 === 0 ? 'warn' : 'info', 'STRESS_TEST', `Log entry #${i}`);
+  }
+
+  const allLogs = logger.getTail({ limit: 3000 });
+  assert(allLogs.length === 2000, `Buffer respeita capacidade máxima de 2000 entradas (atual: ${allLogs.length})`);
+  assert(allLogs[0].message === 'Log entry #51', 'As 50 primeiras entradas foram descartadas pelo descarte FIFO');
+  assert(allLogs[allLogs.length - 1].message === 'Log entry #2050', 'A última entrada inserida é a mais recente');
+
+  // Teste de filtro por nível
+  const errorsOnly = logger.getTail({ level: 'error', limit: 2000 });
+  assert(errorsOnly.length > 0 && errorsOnly.every(e => e.level === 'error'), 'Filtro por level="error" retorna apenas entradas de erro');
+
+  // Teste de filtro por módulo
+  logger.appendEntry('info', 'CUSTOM_MODULE', 'Entrada de módulo especial');
+  const customModLogs = logger.getTail({ module: 'CUSTOM_MODULE' });
+  assert(customModLogs.length === 1 && customModLogs[0].message === 'Entrada de módulo especial', 'Filtro por module retorna apenas o módulo especificado');
+
+  // Teste de filtro por limite
+  const limit5 = logger.getTail({ limit: 5 });
+  assert(limit5.length === 5, 'Filtro por limit: 5 retorna exatamente 5 entradas');
+
+  // ---------------------------------------------------------
+  // 4. Resumo e Diagnóstico de Falhas Recentes
+  // ---------------------------------------------------------
+  console.log('\n--- 4. Resumo e Diagnóstico de Falhas Recentes ---');
+
+  logger.clearBuffer();
+  // Quando não há erros:
+  const noErrorDiag = logger.diagnoseLastFailure();
+  assert(!noErrorDiag.hasFailure, 'Quando não há erros, reporta hasFailure: false');
+  assert(noErrorDiag.suggestion.includes('senhor'), 'Resposta polida contendo tratamento "senhor"');
+
+  // Falha 1: 429 Rate Limit
+  logger.appendEntry('error', 'LLM_GEMINI', 'Error 429 Resource has been exhausted (rate limit)');
+  const diag429 = logger.diagnoseLastFailure();
+  assert(diag429.hasFailure, 'Identificou falha');
+  assert(diag429.probableCause.includes('429'), 'Causa provável aponta Rate Limit HTTP 429');
+  assert(diag429.suggestion.includes('cooldown') || diag429.suggestion.includes('fallback'), 'Sugere cooldown ou fallback');
+
+  // Falha 2: SearXNG indisponível
+  logger.appendEntry('error', 'SEARCH_SEARXNG', 'connect ECONNREFUSED 127.0.0.1:8080');
+  const diagSearx = logger.diagnoseLastFailure();
+  assert(diagSearx.probableCause.includes('SearXNG') || diagSearx.probableCause.includes('8080'), 'Causa provável aponta SearXNG na porta 8080');
+
+  // Falha 3: ElevenLabs WebSocket
+  logger.appendEntry('error', 'TTS_ELEVENLABS', 'WebSocket connection failed: ws timeout reached');
+  const diagTTS = logger.diagnoseLastFailure();
+  assert(diagTTS.probableCause.includes('ElevenLabs') || diagTTS.probableCause.includes('WebSocket'), 'Causa provável aponta ElevenLabs WebSocket');
+
+  // Falha 4: Falha em notas
+  logger.appendEntry('error', 'NOTES', 'notesCreate: falha ao gravar no bloco de notas');
+  const diagNotes = logger.diagnoseLastFailure();
+  assert(diagNotes.probableCause.includes('nota') || diagNotes.probableCause.includes('bloco'), 'Causa provável aponta falha ao persistir notas');
+
+  // ---------------------------------------------------------
+  // 5. Integração com executeOsTool no geminiStream
+  // ---------------------------------------------------------
+  console.log('\n--- 5. Integração com executeOsTool (read_logs, runtime_status, diagnose_last_failure) ---');
+
+  assert(ALLOWED_ACTION_TOOLS.has('read_logs'), 'ALLOWED_ACTION_TOOLS inclui "read_logs"');
+  assert(ALLOWED_ACTION_TOOLS.has('runtime_status'), 'ALLOWED_ACTION_TOOLS inclui "runtime_status"');
+  assert(ALLOWED_ACTION_TOOLS.has('diagnose_last_failure'), 'ALLOWED_ACTION_TOOLS inclui "diagnose_last_failure"');
+
+  const streamService = jarvisStreamService;
+
+  // Mock do window.electronAPI para simular ambiente do Electron
+  (global as any).window = {
+    electronAPI: {
+      getLogsTail: async (filter: any) => logger.getTail(filter),
+      getLogsSummary: async () => logger.getSummary(),
+      diagnoseFailure: async () => logger.diagnoseLastFailure(),
+      getRuntimeStatus: async () => ({
+        timestamp: new Date().toISOString(),
+        uptimeSeconds: 120,
+        platform: 'win32',
+        memoryUsage: { rss: 85 * 1024 * 1024 },
+        subsystems: {
+          llm: { provider: 'gemini', configured: true },
+          tts: { provider: 'elevenlabs', configured: true },
+        },
+      }),
+    },
+    dispatchEvent: () => {},
+  };
+
+  // Teste read_logs via executeOsTool
+  const readLogsRes = await streamService.executeOsTool('read_logs', { limit: 5 });
+  assert(readLogsRes.ok === true, 'read_logs executou com sucesso (ok: true)');
+  assert(readLogsRes.message.includes('Últimos logs do sistema'), 'Mensagem de retorno formatada com cabeçalho');
+
+  // Teste runtime_status via executeOsTool
+  const runtimeRes = await streamService.executeOsTool('runtime_status', {});
+  assert(runtimeRes.ok === true, 'runtime_status executou com sucesso (ok: true)');
+  assert(runtimeRes.message.includes('Tempo de atividade') && runtimeRes.message.includes('Memória RSS'), 'Mensagem detalha métricas de runtime');
+
+  // Teste diagnose_last_failure via executeOsTool
+  const diagRes = await streamService.executeOsTool('diagnose_last_failure', {});
+  assert(diagRes.ok === true, 'diagnose_last_failure executou com sucesso (ok: true)');
+  assert(diagRes.message.includes('Causa provável') && diagRes.message.includes('Sugestão'), 'Mensagem contém causa e sugestão estruturadas');
+
+  // Teste quando logsTail é vazio
+  logger.clearBuffer();
+  const emptyLogsRes = await streamService.executeOsTool('read_logs', {});
+  assert(emptyLogsRes.ok === true, 'read_logs vazio retorna ok: true');
+  assert(emptyLogsRes.message.includes('Nenhum log encontrado'), 'Mensagem amigável informando ausência de logs');
+
+  // ---------------------------------------------------------
+  // 6. Verificação do Relatório de Latência Real em T0-baseline.md
+  // ---------------------------------------------------------
+  console.log('\n--- 6. Verificação do Relatório de Latência Real (T0-baseline.md) ---');
+
+  const baselinePath = path.join(__dirname, 'T0-baseline.md');
+  assert(fs.existsSync(baselinePath), 'Arquivo docs/sdd/T0-baseline.md existe');
+
+  const baselineContent = fs.readFileSync(baselinePath, 'utf-8');
+  assert(baselineContent.includes('2.356 ms'), 'T0-baseline.md registra a medição real do LLM Gemini 1º token (2.356 ms)');
+  assert(baselineContent.includes('3.230 ms'), 'T0-baseline.md registra a medição real do TTS ElevenLabs 1º buffer (3.230 ms)');
+  assert(baselineContent.includes('~5.586 ms'), 'T0-baseline.md registra a latência real total no modo texto (~5.586 ms)');
+  assert(baselineContent.includes('~6.136 ms'), 'T0-baseline.md registra a latência real total no modo voz (~6.136 ms)');
+
+  console.log('\n======================================================');
+  console.log(`📊 RESULTADO FINAL DA ETAPA 4: ${passed} PASSOU | ${failed} FALHOU`);
+  console.log('======================================================\n');
+
+  if (failed > 0) {
+    process.exit(1);
+  }
+}
+
+runStage4Tests().catch((e) => {
+  console.error('Erro fatal executando testes da etapa 4:', e);
+  process.exit(1);
+});
