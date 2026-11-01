@@ -31,18 +31,28 @@
 
 ## 2. Linha de Base de Métricas e Latências
 
-### A. Medições Reais Ponta a Ponta Aferidas (Etapa 4.1 - 01/11/2026)
-*Medições aferidas em 10 turnos reais (5 de texto e 5 de voz, cobrindo conexões frias e quentes) via `docs/sdd/measure_latency.ts` com timestamps `performance.now()`. Substitui somas teóricas por medições empíricas com mediana e pior caso:*
+### A. Medições Reais Ponta a Ponta do App Real (Baseline Oficial - 01/11/2026)
+*Medições instrumentadas com `performance.now()` nas rotas `streamQuery` e `streamAudioQuery` do app real (`geminiStream.ts`), extraídas diretamente das linhas `[PERF]` gravadas no arquivo de log oficial `jarvis.log` no Windows (5 turnos de texto e 5 de voz, com conexões frias e quentes):*
 
-| Componente / Fluxo | Mediana Real | Pior Caso (Frio/Pico) | Detalhes e Observações |
+| Componente / Fluxo (App Real) | Mediana Real | Pior Caso (Frio/Pico) | Detalhes e Observações |
 |---|---|---|---|
-| **LLM Gemini (1º Token - Texto)** | **822 ms** | **1.481 ms** | Modelo oficial `gemini-3.1-flash-lite-preview` via `@google/genai` (1º turno frio: 1.481ms; turnos quentes: 624ms a 984ms). |
-| **TTS ElevenLabs (1º Buffer de Áudio)** | **578 ms** | **1.065 ms** | API ElevenLabs (handshake HTTP/WS + síntese PCM 24kHz linear). |
-| **STT Whisper (Transcrição de Voz)** | **539 ms** | **867 ms** | Medição empírica via API Whisper (Groq/Cloudflare) em 5 turnos de áudio reais. |
-| **Latência REAL da 1ª Fala (Modo Texto)** | **1.562 ms** | **2.548 ms** | Envio do comando de texto -> 1º token LLM -> 1º buffer de voz reproduzido nos alto-falantes (ponta a ponta). |
-| **Latência REAL da 1ª Fala (Modo Voz)** | **2.280 ms** | **5.837 ms** | Fim da gravação de voz -> STT Whisper -> 1º token LLM -> 1º buffer de voz reproduzido nos alto-falantes (ponta a ponta). |
+| **STT Whisper (Voz no App)** | **446 ms** | **815 ms** | Pipeline do app real via proxy Groq/Cloudflare (áudio do microfone). |
+| **LLM (1º Token - Modo Texto)** | **1.592 ms** | **2.155 ms** | Executado no app real com PromptBuilder estruturado, tool detection e histórico. |
+| **LLM (1º Token - Modo Voz)** | **1.873 ms** | **3.222 ms** | Executado no app real após STT, com diretivas de interrupção e prompt completo. |
+| **Latência REAL da 1ª Fala (Modo Texto)** | **2.163 ms** | **2.668 ms** | Envio do texto -> 1º token LLM -> 1º chunk de áudio ElevenLabs WebSocket tocando. |
+| **Latência REAL da 1ª Fala (Modo Voz)** | **2.342 ms** | **4.258 ms** | Fim da fala -> STT Whisper -> 1º token LLM -> 1º áudio ElevenLabs tocando. |
 
-### B. Linha de Base Inicial Teórica (Estimativas Históricas de 28/10)
+### B. Benchmark de Teto de API (Isolado sem Overhead do App)
+*Medido via `docs/sdd/measure_latency.ts` (sem prompt completo do app, TTS REST direto, STT com WAV sintético só Groq):*
+
+| Componente / Fluxo (Teto de API) | Mediana Isolada | Pior Caso Isolado | Detalhes |
+|---|---|---|---|
+| **STT Groq (WAV Sintético)** | **307 ms** | **450 ms** | Benchmark de teto de rede e inferência STT pura no Groq. |
+| **LLM Gemini Flash Lite (1º Token)** | **665 ms** | **1.070 ms** | Chamada pura direta à API Gemini sem overhead de prompt complexo. |
+| **1ª Fala Modo Texto (Teto API)** | **1.216 ms** | **1.675 ms** | Envio de prompt curto -> 1º token -> 1º buffer TTS REST ElevenLabs. |
+| **1ª Fala Modo Voz (Teto API)** | **1.525 ms** | **1.864 ms** | Início STT -> 1º token -> 1º buffer TTS REST ElevenLabs. |
+
+### C. Linha de Base Inicial Teórica (Estimativas Históricas de 28/10)
 | Componente | Estimativa Teórica Inicial | Impacto Atual |
 |---|---|---|
 | **Prompt Base (`parts`)** | 10.355 caracteres | Cortado para 6.000 caracteres no legado; resolvido na Etapa 2 via PromptBuilder com orçamento estruturado. |

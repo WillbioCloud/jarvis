@@ -101,7 +101,9 @@ export class LoggerService {
     this.isInitialized = true;
 
     try {
-      const userDataDir = typeof app?.getPath === 'function' ? app.getPath('userData') : path.join(os.homedir(), '.jarvis_data');
+      const userDataDir = typeof app?.getPath === 'function' 
+        ? app.getPath('userData') 
+        : (process.env.APPDATA ? path.join(process.env.APPDATA, 'jarvis-desktop') : path.join(os.homedir(), '.jarvis_data'));
       const logsDir = path.join(userDataDir, 'logs');
       if (!fs.existsSync(logsDir)) {
         fs.mkdirSync(logsDir, { recursive: true });

@@ -3434,9 +3434,9 @@ export class JarvisStreamService {
     if (localTool?.toolName === 'get_system_time') {
       const msg = this.formatSpokenTime();
       this.toolContext = '';
-      callbacks.onToken?.(msg, msg);
+      cb.onToken?.(msg, msg);
       callbacks.onComplete?.(msg, this.currentQuery);
-      await this.speakTextFallback(msg, callbacks);
+      await this.speakTextFallback(msg, cb);
       return;
     }
 
@@ -3451,8 +3451,8 @@ export class JarvisStreamService {
         await window.electronAPI?.openBrowser(searchUrl);
         const msg = `Janela do Google Chrome aberta com a pesquisa sobre "${query}", senhor.`;
         this.toolContext = '';
-        callbacks.onToken?.(msg, msg);
-        await this.speakTextFallback(msg, callbacks);
+        cb.onToken?.(msg, msg);
+        await this.speakTextFallback(msg, cb);
         callbacks.onComplete?.(msg, this.currentQuery);
         return;
       }
@@ -3463,10 +3463,10 @@ export class JarvisStreamService {
         : localTool?.toolName === 'search_web'
         ? 'Vou pesquisar isso para o senhor.'
         : 'Vou consultar minha memória.';
-      callbacks.onToken?.(introMsg, introMsg);
+      cb.onToken?.(introMsg, introMsg);
       // CRÍTICO: NÃO passar onAudioEnd — só o início. Caso contrário o término do intro
       // dispara onAudioEnd do turno principal e mata a fala real que está começando.
-      this.speakTextFallback(introMsg, { onAudioStart: callbacks.onAudioStart }).catch(() => {});
+      this.speakTextFallback(introMsg, { onAudioStart: cb.onAudioStart }).catch(() => {});
     }
 
     if (localTool) {
@@ -3540,7 +3540,7 @@ export class JarvisStreamService {
         spokenAnswer += text;
         this.currentSpokenAnswer = spokenAnswer;
 
-        callbacks.onToken?.(text, fullText);
+        cb.onToken?.(text, fullText);
 
         // 1) Extrai TAGS COMPLETAS antes do splitter (protege conteúdo multi-linha e markdown)
         const extracted = this.extractActionTags(sentenceBuffer);
