@@ -159,7 +159,7 @@ export class WakeWordService {
     const match = normalized.match(wakeRegex);
 
     if (match) {
-      console.log('[WakeWord] Palavra-chave detectada com sucesso:', transcript);
+      console.log(`[WakeWord] Palavra-chave detectada (${transcript.length} chars)`);
       const remainder = (match[2] || '').trim();
       this.playWakeChime();
 

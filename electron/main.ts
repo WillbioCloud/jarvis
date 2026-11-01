@@ -937,6 +937,7 @@ function setupIPC() {
   });
 
   async function tryGroqStt(arrayBuffer: ArrayBuffer): Promise<string> {
+    const tStart = Date.now();
     const groqKey = process.env.GROQ_API_KEY?.trim();
     if (!groqKey) {
       console.warn('[STT Groq] Chave GROQ_API_KEY não configurada no .env.');
@@ -962,8 +963,9 @@ function setupIPC() {
       if (groqRes.ok) {
         const groqData: any = await groqRes.json();
         const t = groqData?.text?.trim() || '';
+        const durMs = Date.now() - tStart;
         if (t) {
-          console.log(`[Groq STT] Transcrição concluída (${groqModel}): "${t}"`);
+          console.log(`[Groq STT] Transcrição concluída (${groqModel}): ${t.length} chars (${durMs}ms)`);
         }
         return t;
       } else {
@@ -977,6 +979,7 @@ function setupIPC() {
   }
 
   async function tryCloudflareStt(arrayBuffer: ArrayBuffer): Promise<string> {
+    const tStart = Date.now();
     if (Date.now() < cloudflareSttCooldownUntil) {
       return ''; // Cota diária da Cloudflare em cooldown (429), pula sem gastar rede
     }
@@ -1008,8 +1011,9 @@ function setupIPC() {
       if (cfRes.ok) {
         const data: any = await cfRes.json();
         const t = data?.result?.text?.trim() || '';
+        const durMs = Date.now() - tStart;
         if (t) {
-          console.log(`[Cloudflare STT] Transcrição concluída: "${t}"`);
+          console.log(`[Cloudflare STT] Transcrição concluída: ${t.length} chars (${durMs}ms)`);
         }
         return t;
       } else if (cfRes.status === 429) {
@@ -1027,6 +1031,7 @@ function setupIPC() {
   }
 
   ipcMain.handle('cloudflare:transcribe', async (_event, arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active') => {
+    const tTotalStart = Date.now();
     try {
       if (!arrayBuffer || arrayBuffer.byteLength < 500) {
         return { success: true, text: '' };
@@ -1084,7 +1089,8 @@ function setupIPC() {
         cleanText = cleanText.replace(/\b(?:jervis|jarve|jarviz|iarvis|yarvis)\b/gi, 'Jarvis');
       }
 
-      console.log(`[Whisper STT | ${mode}] Transcrição final:`, cleanText || '(silêncio/vazio)');
+      const totalDurMs = Date.now() - tTotalStart;
+      console.log(`[Whisper STT | ${mode}] Transcrição final: ${cleanText ? `${cleanText.length} chars` : '0 chars (silêncio/vazio)'} em ${totalDurMs}ms`);
       return { success: true, text: cleanText };
     } catch (err: any) {
       console.error('[Whisper STT] Exceção na transcrição:', err);
