@@ -1273,21 +1273,21 @@ export class JarvisStreamService {
         });
       } else if (name === 'read_logs') {
         return new ToolOutcome({
-          ok: true,
-          message: 'Nenhum log disponível no ambiente atual, senhor.',
-          data: [],
+          ok: false,
+          message: 'Consulta de logs indisponível fora do Electron, senhor.',
+          errorCode: 'NO_ELECTRON',
         });
       } else if (name === 'runtime_status') {
         return new ToolOutcome({
-          ok: true,
-          message: 'Sistemas operando normalmente no ambiente web, senhor.',
-          data: { status: 'ok' },
+          ok: false,
+          message: 'Status de runtime indisponível fora do Electron, senhor.',
+          errorCode: 'NO_ELECTRON',
         });
       } else if (name === 'diagnose_last_failure') {
         return new ToolOutcome({
-          ok: true,
-          message: 'Nenhum erro registrado nos sistemas, senhor.',
-          data: { hasFailure: false },
+          ok: false,
+          message: 'Diagnóstico de falhas indisponível fora do Electron, senhor.',
+          errorCode: 'NO_ELECTRON',
         });
       }
       return new ToolOutcome({
@@ -1631,7 +1631,37 @@ export class JarvisStreamService {
         }
         const uptimeMins = Math.round((status.uptimeSeconds || 0) / 60);
         const memoryMb = Math.round((status.memoryUsage?.rss || 0) / 1024 / 1024);
-        const msg = `Sistemas operando normalmente, senhor. Tempo de atividade: ${uptimeMins} min. Memória RSS: ${memoryMb} MB. Provedor LLM: ${status.subsystems?.llm?.provider || 'Gemini'}.`;
+
+        const outList: string[] = [];
+        if (!status.subsystems?.llm?.configured) {
+          outList.push('LLM sem chaves de API configuradas');
+        }
+        if (!status.subsystems?.stt?.configured) {
+          outList.push('Reconhecimento vocal (STT) não configurado (sem Groq/Cloudflare no .env)');
+        } else if (status.subsystems?.stt?.inCooldown) {
+          outList.push(`STT Cloudflare em cooldown (${Math.round((status.subsystems.stt.cooldownRemainingMs || 0) / 60000)}m restantes)`);
+        }
+        if (!status.subsystems?.tts?.configured) {
+          outList.push('Síntese vocal (TTS) ElevenLabs não configurada');
+        }
+        if (status.subsystems?.search?.searxng && !status.subsystems.search.searxng.available) {
+          outList.push('SearXNG local indisponível');
+        }
+        if (status.recentIssues?.errorCount > 0) {
+          outList.push(`${status.recentIssues.errorCount} erro(s) recente(s)`);
+        }
+        if (status.recentIssues?.warningCount > 0) {
+          outList.push(`${status.recentIssues.warningCount} aviso(s) recente(s)`);
+        }
+
+        let msg = '';
+        if (outList.length > 0) {
+          msg = `Status de runtime (Atenção: ${outList.join('; ')}). Tempo de atividade: ${uptimeMins} min. Memória RSS: ${memoryMb} MB, senhor.`;
+        } else {
+          const activeLlm = (status.subsystems?.llm?.activeProviders || []).join(', ') || 'ativo';
+          msg = `Todos os subsistemas operando em conformidade, senhor. Uptime: ${uptimeMins} min. Memória RSS: ${memoryMb} MB. LLM: ${activeLlm}. STT: operacional. SearXNG: operacional.`;
+        }
+
         return new ToolOutcome({
           ok: true,
           message: msg,

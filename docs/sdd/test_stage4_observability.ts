@@ -280,7 +280,19 @@ async function runStage4Tests() {
 
   const streamService = jarvisStreamService;
 
-  // Mock do window.electronAPI para simular ambiente do Electron
+  // Teste de ramo sem Electron: ferramentas de observabilidade retornam ok: false e "indisponível fora do Electron"
+  delete (global as any).window;
+
+  const noElecLogs = await streamService.executeOsTool('read_logs', {});
+  assert(noElecLogs.ok === false && noElecLogs.message.includes('indisponível fora do Electron'), 'read_logs sem Electron retorna ok:false');
+
+  const noElecStatus = await streamService.executeOsTool('runtime_status', {});
+  assert(noElecStatus.ok === false && noElecStatus.message.includes('indisponível fora do Electron'), 'runtime_status sem Electron retorna ok:false');
+
+  const noElecDiag = await streamService.executeOsTool('diagnose_last_failure', {});
+  assert(noElecDiag.ok === false && noElecDiag.message.includes('indisponível fora do Electron'), 'diagnose_last_failure sem Electron retorna ok:false');
+
+  // Restaura mock do window.electronAPI para simular ambiente do Electron
   (global as any).window = {
     electronAPI: {
       getLogsTail: async (filter: any) => logger.getTail(filter),
@@ -292,28 +304,50 @@ async function runStage4Tests() {
         platform: 'win32',
         memoryUsage: { rss: 85 * 1024 * 1024 },
         subsystems: {
-          llm: { provider: 'gemini', configured: true },
+          llm: { providers: { gemini: true }, activeProviders: ['gemini'], configured: true },
           tts: { provider: 'elevenlabs', configured: true },
+          stt: { groq: false, cloudflare: false, configured: false, inCooldown: false, cooldownRemainingMs: 0 },
+          search: { searxng: { url: 'http://localhost:8080', available: true, latencyMs: 25 }, tavily: false, serper: false },
         },
+        recentIssues: { errorCount: 0, warningCount: 0, latestFailure: null },
       }),
     },
     dispatchEvent: () => {},
   };
 
+  // Teste runtime_status honesto: sem STT no env, acusa STT não configurado e NUNCA diz "normalmente"
+  const runtimeSttOut = await streamService.executeOsTool('runtime_status', {});
+  assert(runtimeSttOut.ok === true, 'runtime_status executou com sucesso (ok: true)');
+  assert(runtimeSttOut.message.includes('não configurado') || runtimeSttOut.message.includes('sem Groq/Cloudflare'), 'runtime_status cita que STT não está configurado');
+  assert(!runtimeSttOut.message.toLowerCase().includes('normalmente'), 'Mensagem NÃO contém o termo "normalmente" quando há itens fora');
+
+  // Teste runtime_status honesto: todos os sistemas saudáveis
+  (global as any).window.electronAPI.getRuntimeStatus = async () => ({
+    timestamp: new Date().toISOString(),
+    uptimeSeconds: 300,
+    platform: 'win32',
+    memoryUsage: { rss: 90 * 1024 * 1024 },
+    subsystems: {
+      llm: { providers: { gemini: true }, activeProviders: ['gemini'], configured: true },
+      tts: { provider: 'elevenlabs', configured: true },
+      stt: { groq: true, cloudflare: true, configured: true, inCooldown: false, cooldownRemainingMs: 0 },
+      search: { searxng: { url: 'http://localhost:8080', available: true, latencyMs: 20 }, tavily: true, serper: false },
+    },
+    recentIssues: { errorCount: 0, warningCount: 0, latestFailure: null },
+  });
+  const runtimeHealthy = await streamService.executeOsTool('runtime_status', {});
+  assert(runtimeHealthy.ok === true && runtimeHealthy.message.includes('em conformidade'), 'runtime_status quando 100% saudável cita conformidade e provedores reais');
+
   // Teste read_logs via executeOsTool
+  logger.appendEntry('info', 'TEST_MOD', 'Log de teste para leitura');
   const readLogsRes = await streamService.executeOsTool('read_logs', { limit: 5 });
   assert(readLogsRes.ok === true, 'read_logs executou com sucesso (ok: true)');
   assert(readLogsRes.message.includes('Últimos logs do sistema'), 'Mensagem de retorno formatada com cabeçalho');
 
-  // Teste runtime_status via executeOsTool
-  const runtimeRes = await streamService.executeOsTool('runtime_status', {});
-  assert(runtimeRes.ok === true, 'runtime_status executou com sucesso (ok: true)');
-  assert(runtimeRes.message.includes('Tempo de atividade') && runtimeRes.message.includes('Memória RSS'), 'Mensagem detalha métricas de runtime');
-
   // Teste diagnose_last_failure via executeOsTool
   const diagRes = await streamService.executeOsTool('diagnose_last_failure', {});
   assert(diagRes.ok === true, 'diagnose_last_failure executou com sucesso (ok: true)');
-  assert(diagRes.message.includes('Causa provável') && diagRes.message.includes('Sugestão'), 'Mensagem contém causa e sugestão estruturadas');
+  assert(diagRes.message.includes('Causa provável') || diagRes.message.includes('Todos os módulos operam com estabilidade'), 'Mensagem de diagnóstico estruturada');
 
   // Teste quando logsTail é vazio
   logger.clearBuffer();

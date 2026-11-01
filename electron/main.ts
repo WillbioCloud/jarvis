@@ -506,6 +506,8 @@ function registerShortcuts() {
   console.log(' - Ctrl+Shift+V ou Alt+Espaço: Abrir Orbe de Partículas (Modo Voz)');
 }
 
+let cloudflareSttCooldownUntil = 0;
+
 function setupIPC() {
   registerToolsIPC(ipcMain);
   registerSpotifyIPC(ipcMain);
@@ -525,7 +527,36 @@ function setupIPC() {
     return logger.diagnoseLastFailure();
   });
 
-  ipcMain.handle('runtime:status', () => {
+  ipcMain.handle('runtime:status', async () => {
+    const searxUrl = process.env.SEARXNG_URL || 'http://localhost:8080';
+    let searxngAvailable = false;
+    let searxngLatencyMs: number | null = null;
+    try {
+      const t0 = performance.now();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 400);
+      const res = await fetch(`${searxUrl.replace(/\/+$/, '')}/healthz`, { signal: ctrl.signal }).catch(() => null);
+      clearTimeout(timer);
+      if (res && res.status < 400) {
+        searxngAvailable = true;
+        searxngLatencyMs = Math.round(performance.now() - t0);
+      }
+    } catch {}
+
+    const llmProviders = {
+      gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      apinex: Boolean(process.env.APINEX_API_KEY?.trim()),
+      cloudflare: Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim() && process.env.CLOUDFLARE_ACCOUNT_ID?.trim()),
+      openai: Boolean(process.env.OPENAI_API_KEY?.trim()),
+    };
+    const activeLlm = Object.entries(llmProviders).filter(([_, v]) => v).map(([k]) => k);
+
+    const groqStt = Boolean(process.env.GROQ_API_KEY?.trim());
+    const cfStt = Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim() && process.env.CLOUDFLARE_ACCOUNT_ID?.trim());
+    const cooldownRemainingMs = Math.max(0, cloudflareSttCooldownUntil - Date.now());
+
+    const summary = logger.getSummary();
+
     return {
       timestamp: new Date().toISOString(),
       uptimeSeconds: process.uptime(),
@@ -536,33 +567,47 @@ function setupIPC() {
       memoryUsage: process.memoryUsage(),
       subsystems: {
         llm: {
-          provider: 'gemini',
-          model: 'gemini-3.1-flash-lite-preview',
-          configured: Boolean(process.env.GEMINI_API_KEY),
+          providers: llmProviders,
+          activeProviders: activeLlm,
+          configured: activeLlm.length > 0,
         },
         tts: {
           provider: 'elevenlabs',
-          configured: Boolean(process.env.ELEVENLABS_API_KEY),
+          configured: Boolean(process.env.ELEVENLABS_API_KEY?.trim()),
         },
         stt: {
-          provider: 'cloudflare-whisper',
-          configured: true,
+          groq: groqStt,
+          cloudflare: cfStt,
+          configured: groqStt || cfStt,
+          inCooldown: cooldownRemainingMs > 0,
+          cooldownRemainingMs,
         },
         search: {
-          searxng: 'http://localhost:8080',
-          tavily: Boolean(process.env.TAVILY_API_KEY),
-          serper: Boolean(process.env.SERPER_API_KEY),
+          searxng: {
+            url: searxUrl,
+            available: searxngAvailable,
+            latencyMs: searxngLatencyMs,
+          },
+          tavily: Boolean(process.env.TAVILY_API_KEY?.trim()),
+          serper: Boolean(process.env.SERPER_API_KEY?.trim()),
         },
         spotify: {
-          configured: Boolean(process.env.SPOTIFY_CLIENT_ID),
+          configured: Boolean(process.env.SPOTIFY_CLIENT_ID?.trim()),
         },
         reminders: {
           active: true,
         },
         logging: {
           bufferEntries: logger.getTail().length,
-          file: logger.getSummary().logFilePath,
+          file: summary.logFilePath,
+          recentErrors15Min: summary.errorCount,
+          recentWarnings15Min: summary.warningCount,
         },
+      },
+      recentIssues: {
+        errorCount: summary.errorCount,
+        warningCount: summary.warningCount,
+        latestFailure: summary.latestFailure,
       },
     };
   });
@@ -890,8 +935,6 @@ function setupIPC() {
       activeApxControllers.delete(streamId);
     }
   });
-
-  let cloudflareSttCooldownUntil = 0;
 
   async function tryGroqStt(arrayBuffer: ArrayBuffer): Promise<string> {
     const groqKey = process.env.GROQ_API_KEY?.trim();
