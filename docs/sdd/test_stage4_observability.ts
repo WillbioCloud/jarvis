@@ -189,27 +189,85 @@ async function runStage4Tests() {
   assert(!noErrorDiag.hasFailure, 'Quando não há erros, reporta hasFailure: false');
   assert(noErrorDiag.suggestion.includes('senhor'), 'Resposta polida contendo tratamento "senhor"');
 
-  // Falha 1: 429 Rate Limit
+  // Caso: Alerta (warn) recente considerado no diagnóstico mesmo sem erro
+  logger.appendEntry('warn', 'SYSTEM', 'Aviso recente de teste');
+  const warnDiag = logger.diagnoseLastFailure();
+  assert(warnDiag.hasFailure && warnDiag.level === 'warn', 'Alerta recente (warn) considerado pelo diagnóstico');
+
+  // Falha 1: 429 Rate Limit genérico
+  logger.clearBuffer();
   logger.appendEntry('error', 'LLM_GEMINI', 'Error 429 Resource has been exhausted (rate limit)');
   const diag429 = logger.diagnoseLastFailure();
   assert(diag429.hasFailure, 'Identificou falha');
   assert(diag429.probableCause.includes('429'), 'Causa provável aponta Rate Limit HTTP 429');
   assert(diag429.suggestion.includes('cooldown') || diag429.suggestion.includes('fallback'), 'Sugere cooldown ou fallback');
 
-  // Falha 2: SearXNG indisponível
-  logger.appendEntry('error', 'SEARCH_SEARXNG', 'connect ECONNREFUSED 127.0.0.1:8080');
-  const diagSearx = logger.diagnoseLastFailure();
-  assert(diagSearx.probableCause.includes('SearXNG') || diagSearx.probableCause.includes('8080'), 'Causa provável aponta SearXNG na porta 8080');
+  // Falha 2: STT Cloudflare 429 / cooldown (string real do main.ts)
+  logger.clearBuffer();
+  logger.appendEntry('warn', 'STT', '[Cloudflare STT] Limite diário de 10k neurônios atingido (HTTP 429). Em cooldown por 60min -> Redirecionando para Groq.');
+  const diagCfStt = logger.diagnoseLastFailure();
+  assert(diagCfStt.probableCause.includes('Cloudflare STT'), 'Identificou limite diário de neurônios da Cloudflare');
+  assert(diagCfStt.suggestion.includes('Groq') || diagCfStt.suggestion.includes('cooldown'), 'Sugere redirecionamento para Groq ou espera');
 
-  // Falha 3: ElevenLabs WebSocket
+  // Falha 3: Apinex (HTTP 500, string real do main.ts)
+  logger.clearBuffer();
+  logger.appendEntry('warn', 'APINEX', '[Apinex] Modelo free/gemini-3.8-flash retornou status 500: Internal Server Error');
+  const diagApinex = logger.diagnoseLastFailure();
+  assert(diagApinex.probableCause.includes('Apinex'), 'Identificou instabilidade de modelo na Apinex');
+
+  // Falha 4: Groq STT (string real do main.ts)
+  logger.clearBuffer();
+  logger.appendEntry('warn', 'STT', '[STT Groq] Chave GROQ_API_KEY não configurada no .env.');
+  const diagGroq = logger.diagnoseLastFailure();
+  assert(diagGroq.probableCause.includes('Groq'), 'Identificou ausência de chave Groq');
+
+  // Falha 5: Gemini 401/403/API key
+  logger.clearBuffer();
+  logger.appendEntry('error', 'GEMINI', 'GoogleGenerativeAIError: [401 Unauthorized] API key not valid. Please pass a valid API key.');
+  const diagGemini = logger.diagnoseLastFailure();
+  assert(diagGemini.probableCause.includes('Gemini') && diagGemini.probableCause.includes('401'), 'Identificou falha de autenticação HTTP 401 no Gemini');
+
+  // Falha 6: SearXNG indisponível com 8080 (string real)
+  logger.clearBuffer();
+  logger.appendEntry('warn', 'SEARCH', '[Search] SearXNG exceção: connect ECONNREFUSED 127.0.0.1:8080');
+  const diagSearx = logger.diagnoseLastFailure();
+  assert(diagSearx.probableCause.includes('SearXNG') && diagSearx.probableCause.includes('8080'), 'Causa provável aponta SearXNG na porta 8080');
+
+  // Falha 7: ECONNREFUSED genérico sem 8080 -> classificado como falha de rede
+  logger.clearBuffer();
+  logger.appendEntry('error', 'NET', 'FetchError: request failed, reason: connect ECONNREFUSED 104.16.12.3:443');
+  const diagNet = logger.diagnoseLastFailure();
+  assert(diagNet.probableCause.includes('rede') || diagNet.probableCause.includes('conectividade'), 'ECONNREFUSED sem 8080 classificado como erro de rede');
+
+  // Falha 8: ENOTFOUND / ETIMEDOUT (rede)
+  logger.clearBuffer();
+  logger.appendEntry('error', 'NET', 'getaddrinfo ENOTFOUND api.elevenlabs.io');
+  const diagEnotfound = logger.diagnoseLastFailure();
+  assert(diagEnotfound.probableCause.includes('rede') || diagEnotfound.probableCause.includes('conectividade'), 'ENOTFOUND classificado como erro de rede');
+
+  // Falha 9: Permissão de microfone (string real)
+  logger.clearBuffer();
+  logger.appendEntry('error', 'VOICE', '[VoiceRecorder] Erro ao acessar microfone: NotAllowedError: Permission denied');
+  const diagMic = logger.diagnoseLastFailure();
+  assert(diagMic.probableCause.includes('microfone') || diagMic.probableCause.includes('permissão'), 'Identificou bloqueio de permissão do microfone');
+
+  // Falha 10: ElevenLabs WebSocket
+  logger.clearBuffer();
   logger.appendEntry('error', 'TTS_ELEVENLABS', 'WebSocket connection failed: ws timeout reached');
   const diagTTS = logger.diagnoseLastFailure();
-  assert(diagTTS.probableCause.includes('ElevenLabs') || diagTTS.probableCause.includes('WebSocket'), 'Causa provável aponta ElevenLabs WebSocket');
+  assert(diagTTS.probableCause.includes('ElevenLabs') || diagTTS.probableCause.includes('voz'), 'Causa provável aponta ElevenLabs');
 
-  // Falha 4: Falha em notas
+  // Falha 11: Falha em notas
+  logger.clearBuffer();
   logger.appendEntry('error', 'NOTES', 'notesCreate: falha ao gravar no bloco de notas');
   const diagNotes = logger.diagnoseLastFailure();
   assert(diagNotes.probableCause.includes('nota') || diagNotes.probableCause.includes('bloco'), 'Causa provável aponta falha ao persistir notas');
+
+  // Falha 12: Fallback genérico cita módulo e mensagem
+  logger.clearBuffer();
+  logger.appendEntry('error', 'CUSTOM_MODULE', 'Falha inexplicável no componente X');
+  const diagGeneric = logger.diagnoseLastFailure();
+  assert(diagGeneric.probableCause.includes('CUSTOM_MODULE') && diagGeneric.probableCause.includes('Falha inexplicável no componente X'), 'Fallback genérico cita módulo e mensagem');
 
   // ---------------------------------------------------------
   // 5. Integração com executeOsTool no geminiStream

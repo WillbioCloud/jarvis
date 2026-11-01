@@ -319,6 +319,7 @@ export class LoggerService {
 
     const errors = recent.filter((e) => e.level === 'error');
     const warnings = recent.filter((e) => e.level === 'warn');
+    const failures = recent.filter((e) => e.level === 'error' || e.level === 'warn');
 
     return {
       totalInMemory: this.ringBuffer.length,
@@ -327,74 +328,167 @@ export class LoggerService {
       warningCount: warnings.length,
       latestError: errors.length > 0 ? errors[errors.length - 1] : null,
       latestWarning: warnings.length > 0 ? warnings[warnings.length - 1] : null,
+      latestFailure: failures.length > 0 ? failures[failures.length - 1] : null,
       logFilePath: this.logFilePath,
     };
   }
 
   /**
-   * Diagnóstico com hipótese e recomendação humana a partir do último erro
+   * Diagnóstico com hipótese e recomendação humana a partir da última falha (error ou warn) nos últimos 15 min
    */
   public diagnoseLastFailure(): {
     hasFailure: boolean;
     error?: string;
+    level?: 'error' | 'warn';
     probableCause: string;
     suggestion: string;
   } {
     const summary = this.getSummary();
-    const lastErr = summary.latestError;
+    const lastEntry = summary.latestFailure;
 
-    if (!lastErr) {
+    if (!lastEntry) {
       return {
         hasFailure: false,
-        probableCause: 'Nenhum erro registrado nos últimos 15 minutos.',
+        probableCause: 'Nenhum erro ou alerta registrado nos últimos 15 minutos.',
         suggestion: 'Todos os subsistemas reportam operação normal, senhor.',
       };
     }
 
-    const msg = lastErr.message.toLowerCase();
+    const msg = lastEntry.message.toLowerCase();
 
-    // Catálogo de causas prováveis e sugestões estruturadas:
-    if (msg.includes('429') || msg.includes('quota') || msg.includes('rate limit')) {
+    // 1. STT Cloudflare (429 ou cooldown de neurônios)
+    if (
+      (msg.includes('cloudflare') && (msg.includes('stt') || msg.includes('neurônio') || msg.includes('neuronio') || msg.includes('cooldown'))) ||
+      (/\b429\b/.test(msg) && (msg.includes('cloudflare') || msg.includes('stt')))
+    ) {
       return {
         hasFailure: true,
-        error: lastErr.message,
-        probableCause: 'Cota de requisições do modelo excedida (Rate Limit HTTP 429).',
-        suggestion: 'Aguardar o período de cooldown de 60 segundos ou acionar o motor de fallback alternativo.',
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Limite de neurônios ou cota diária do Cloudflare STT atingida (HTTP 429 / Cooldown).',
+        suggestion: 'O sistema redirecionará automaticamente para o motor Groq Whisper ou aguardará o fim do cooldown, senhor.',
       };
     }
 
-    if (msg.includes('searxng') || msg.includes('8080') || msg.includes('econnrefused')) {
+    // 2. Permissão de Microfone
+    if (msg.includes('microfone') || msg.includes('notallowederror') || msg.includes('permission denied')) {
       return {
         hasFailure: true,
-        error: lastErr.message,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Acesso ao dispositivo de microfone bloqueado ou permissão negada pelo sistema operacional.',
+        suggestion: 'Autorize o acesso ao microfone nas configurações de privacidade do Windows e do aplicativo, senhor.',
+      };
+    }
+
+    // 3. Provedor Apinex (HTTP 4xx / 5xx ou nenhum modelo respondeu)
+    if (
+      msg.includes('apinex') &&
+      (/\b(4\d\d|5\d\d)\b/.test(msg) || msg.includes('status') || msg.includes('nenhum modelo respondeu') || msg.includes('corpo nulo') || msg.includes('exceção com modelo'))
+    ) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Instabilidade ou erro HTTP nos modelos gratuitos do provedor Apinex.',
+        suggestion: 'O Jarvis alternará entre os modelos disponíveis ou acionará o fallback alternativo, senhor.',
+      };
+    }
+
+    // 4. Provedor Groq STT
+    if (msg.includes('groq') && (msg.includes('não configurada') || msg.includes('nao configurada') || msg.includes('rate limit') || msg.includes('ausente'))) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Falha ou ausência de configuração no provedor Groq Whisper.',
+        suggestion: 'Verifique a chave GROQ_API_KEY no arquivo .env para manter a redundância de transcrição ativa, senhor.',
+      };
+    }
+
+    // 5. Google Gemini (401, 403, API key inválida)
+    if (
+      (msg.includes('gemini') || msg.includes('google')) &&
+      (/\b(401|403)\b/.test(msg) || msg.includes('api key') || msg.includes('api_key') || msg.includes('permission_denied') || msg.includes('invalid_argument'))
+    ) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Falha de autenticação ou chave de API inválida no Google Gemini (HTTP 401/403).',
+        suggestion: 'Verifique e atualize a chave GEMINI_API_KEY no arquivo .env, senhor.',
+      };
+    }
+
+    // 6. SearXNG local (apenas se contiver 8080 ou searxng)
+    if ((msg.includes('searxng') || msg.includes('8080')) && (msg.includes('econnrefused') || msg.includes('falhou') || msg.includes('indisponível') || msg.includes('exceção'))) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
         probableCause: 'Serviço local SearXNG indisponível ou porta 8080 fechada.',
-        suggestion: 'Verifique se o container docker ou processo do SearXNG está ativo no endereço localhost:8080.',
+        suggestion: 'Verifique se o container docker ou processo do SearXNG está ativo no endereço localhost:8080, senhor.',
       };
     }
 
-    if (msg.includes('elevenlabs') || msg.includes('websocket') || msg.includes('ws timeout')) {
+    // 7. Falha geral de conectividade / rede (ENOTFOUND, ETIMEDOUT, ECONNRESET, ECONNREFUSED)
+    if (
+      msg.includes('enotfound') ||
+      msg.includes('etimedout') ||
+      msg.includes('econnreset') ||
+      msg.includes('econnrefused') ||
+      msg.includes('fetch failed') ||
+      msg.includes('network error')
+    ) {
       return {
         hasFailure: true,
-        error: lastErr.message,
-        probableCause: 'Falha ou latência excessiva na conexão WebSocket com o ElevenLabs.',
-        suggestion: 'Verifique a chave ELEVENLABS_API_KEY ou conectividade de rede com a API de voz.',
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Falha de conectividade ou resolução de rede (conexão recusada ou expirada).',
+        suggestion: 'Verifique a conexão de internet do computador ou configurações de proxy e firewall, senhor.',
       };
     }
 
+    // 8. Síntese de voz ElevenLabs WebSocket
+    if (msg.includes('elevenlabs') || msg.includes('websocket') || msg.includes('ws timeout') || msg.includes('audioplayer')) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Falha ou latência excessiva na conexão de áudio com o ElevenLabs.',
+        suggestion: 'Verifique a chave ELEVENLABS_API_KEY ou conectividade de rede com a API de voz, senhor.',
+      };
+    }
+
+    // 9. Persistência de Notas
     if (msg.includes('notescreate') || msg.includes('save_note') || msg.includes('bloco de notas')) {
       return {
         hasFailure: true,
-        error: lastErr.message,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
         probableCause: 'Erro ao persistir nota no arquivo de notas do usuário.',
-        suggestion: 'Certifique-se de que o diretório de dados possui permissões de escrita adequadas.',
+        suggestion: 'Certifique-se de que o diretório de dados possui permissões de escrita adequadas, senhor.',
       };
     }
 
+    // 10. Rate limit genérico (\b429\b)
+    if (/\b429\b/.test(msg) || msg.includes('quota') || msg.includes('rate limit')) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Cota de requisições do modelo excedida (Rate Limit HTTP 429).',
+        suggestion: 'Aguardar o período de cooldown de 60 segundos ou acionar o motor de fallback alternativo, senhor.',
+      };
+    }
+
+    // Fallback genérico citando módulo e mensagem
     return {
       hasFailure: true,
-      error: lastErr.message,
-      probableCause: `Falha operacional no módulo [${lastErr.module}].`,
-      suggestion: 'Consulte os detalhes da mensagem no log do sistema para mais informações técnicas.',
+      error: lastEntry.message,
+      level: lastEntry.level as any,
+      probableCause: `Alerta ou falha operacional no módulo [${lastEntry.module}]: ${lastEntry.message.slice(0, 120)}`,
+      suggestion: 'Consulte os detalhes da mensagem no log do sistema para mais informações técnicas, senhor.',
     };
   }
 
