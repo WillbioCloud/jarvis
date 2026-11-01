@@ -320,6 +320,11 @@ async function runStage4Tests() {
   assert(!diagEacces.probableCause.includes('microfone'), 'EACCES de arquivo NÃO é diagnosticado como microfone');
   assert(diagEacces.probableCause.includes('sistema de arquivos') || diagEacces.probableCause.includes('arquivos'), 'EACCES diagnosticado como permissão de arquivo');
 
+  logger.clearBuffer();
+  logger.appendEntry('error', 'FS', "Failed to delete file: permission denied");
+  const diagPlainPerm = logger.diagnoseLastFailure();
+  assert(!diagPlainPerm.probableCause.includes('microfone'), 'permission denied sem menção a mic/microfone NÃO vira microfone');
+
   // Item 5: 3 ou mais falhas consecutivas de STT ambient geram "escuta em segundo plano surda" com motivo real
   // Caso A: 3 falhas com cooldown Cloudflare
   logger.clearBuffer();
