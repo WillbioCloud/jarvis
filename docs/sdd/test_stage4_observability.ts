@@ -313,6 +313,45 @@ async function runStage4Tests() {
   const diagMic = logger.diagnoseLastFailure();
   assert(diagMic.probableCause.includes('microfone') || diagMic.probableCause.includes('permissão'), 'Identificou bloqueio de permissão do microfone');
 
+  // Item 6: EACCES / permission denied de arquivo NÃO vira microfone
+  logger.clearBuffer();
+  logger.appendEntry('error', 'FS', "Error: EACCES: permission denied, open 'C:\\Windows\\System32\\drivers\\etc\\hosts'");
+  const diagEacces = logger.diagnoseLastFailure();
+  assert(!diagEacces.probableCause.includes('microfone'), 'EACCES de arquivo NÃO é diagnosticado como microfone');
+  assert(diagEacces.probableCause.includes('sistema de arquivos') || diagEacces.probableCause.includes('arquivos'), 'EACCES diagnosticado como permissão de arquivo');
+
+  // Item 5: 3 ou mais falhas consecutivas de STT ambient geram "escuta em segundo plano surda" com motivo real
+  // Caso A: 3 falhas com cooldown Cloudflare
+  logger.clearBuffer();
+  logger.appendEntry('warn', 'STT', '[Cloudflare STT] Limite diário de 10k neurônios atingido (HTTP 429). Em cooldown por 60min -> Redirecionando para Groq.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  const diagAmbientCf = logger.diagnoseLastFailure();
+  assert(diagAmbientCf.hasFailure, 'Identificou falha na escuta em segundo plano');
+  assert(diagAmbientCf.probableCause.includes('escuta em segundo plano surda: STT indisponível'), 'Causa cita escuta em segundo plano surda');
+  assert(diagAmbientCf.probableCause.includes('cooldown Cloudflare'), 'Motivo identifica cooldown Cloudflare');
+
+  // Caso B: 3 falhas com chave ausente
+  logger.clearBuffer();
+  logger.appendEntry('warn', 'STT', '[STT Groq] Chave GROQ_API_KEY não configurada no .env.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  const diagAmbientKey = logger.diagnoseLastFailure();
+  assert(diagAmbientKey.probableCause.includes('escuta em segundo plano surda: STT indisponível'), 'Causa cita escuta em segundo plano surda por chave ausente');
+  assert(diagAmbientKey.probableCause.includes('chave ausente'), 'Motivo identifica chave ausente');
+
+  // Caso C: 3 falhas com 429 Groq
+  logger.clearBuffer();
+  logger.appendEntry('warn', 'STT', '[Groq STT] Falhou (HTTP 429): Rate limit exceeded');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  logger.appendEntry('warn', 'STT', '[Whisper STT | ambient] ambos os provedores falharam.');
+  const diagAmbientGroq = logger.diagnoseLastFailure();
+  assert(diagAmbientGroq.probableCause.includes('escuta em segundo plano surda: STT indisponível'), 'Causa cita escuta em segundo plano surda por 429 Groq');
+  assert(diagAmbientGroq.probableCause.includes('429 Groq'), 'Motivo identifica 429 Groq');
+
   // Falha 10: ElevenLabs WebSocket
   logger.clearBuffer();
   logger.appendEntry('error', 'TTS_ELEVENLABS', 'WebSocket connection failed: ws timeout reached');

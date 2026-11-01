@@ -413,6 +413,12 @@ export class LoggerService {
     };
   }
 
+  private ambientStatus?: { ok: boolean; consecutiveFailures: number; reason?: string };
+
+  public setAmbientSttStatus(status: { ok: boolean; consecutiveFailures: number; reason?: string }) {
+    this.ambientStatus = status;
+  }
+
   /**
    * Diagnóstico com hipótese e recomendação humana a partir da última falha (error ou warn) nos últimos 15 min
    */
@@ -425,6 +431,58 @@ export class LoggerService {
   } {
     const summary = this.getSummary();
     const lastEntry = summary.latestFailure;
+
+    if (!lastEntry && (!this.ambientStatus || this.ambientStatus.consecutiveFailures < 3)) {
+      return {
+        hasFailure: false,
+        probableCause: 'Nenhum erro ou alerta registrado nos últimos 15 minutos.',
+        suggestion: 'Todos os subsistemas reportam operação normal, senhor.',
+      };
+    }
+
+    const now = Date.now();
+    const last15Min = now - 15 * 60 * 1000;
+    const recentLogs = this.ringBuffer.filter((e) => e.epoch >= last15Min);
+
+    // Verificação de falhas consecutivas do STT ambient (3 ou mais)
+    let ambientFailures = 0;
+    for (let i = recentLogs.length - 1; i >= 0; i--) {
+      const e = recentLogs[i];
+      if (
+        e.message.includes('[Whisper STT | ambient] ambos os provedores falharam') ||
+        e.message.includes('[WakeWord] Falha na verificação ambient')
+      ) {
+        ambientFailures++;
+      } else if (
+        e.message.includes('[STT Ambient] Provedor Cloudflare respondeu') ||
+        e.message.includes('[STT Ambient] Provedor Groq respondeu') ||
+        e.message.includes('[WakeWord] verificação ambient: success=true')
+      ) {
+        break;
+      }
+    }
+
+    const consecutiveFailures = Math.max(ambientFailures, this.ambientStatus?.consecutiveFailures || 0);
+
+    if (consecutiveFailures >= 3) {
+      const allText = recentLogs.map((e) => e.message).join(' ').toLowerCase();
+      let motivo = this.ambientStatus?.reason || 'chave ausente ou cota esgotada';
+      if (allText.includes('cooldown') || allText.includes('10k neurônios') || (allText.includes('cloudflare') && allText.includes('429'))) {
+        motivo = 'cooldown Cloudflare';
+      } else if (allText.includes('groq') && (allText.includes('429') || allText.includes('rate limit'))) {
+        motivo = '429 Groq';
+      } else if (allText.includes('não configurada') || allText.includes('nao configurada') || allText.includes('chave ausente') || allText.includes('credenciais ausentes')) {
+        motivo = 'chave ausente';
+      }
+
+      return {
+        hasFailure: true,
+        level: 'warn',
+        error: `[WakeWord STT] ${consecutiveFailures} falhas consecutivas na verificação de wake word em segundo plano`,
+        probableCause: `escuta em segundo plano surda: STT indisponível (${motivo}).`,
+        suggestion: `Restabeleça as credenciais de STT ou aguarde o cooldown para reativar o despertar vocal em segundo plano, senhor. Motivo identificado: ${motivo}.`,
+      };
+    }
 
     if (!lastEntry) {
       return {
@@ -451,13 +509,26 @@ export class LoggerService {
     }
 
     // 2. Permissão de Microfone
-    if (msg.includes('microfone') || msg.includes('notallowederror') || msg.includes('permission denied')) {
+    // "permission denied" só vira microfone se o texto também citar microfone/mic/NotAllowedError (EACCES de arquivo não é microfone)
+    const hasMicMention = msg.includes('microfone') || msg.includes('mic') || msg.includes('notallowederror');
+    if (hasMicMention && (msg.includes('permission denied') || msg.includes('notallowederror') || msg.includes('permissão') || msg.includes('permissao') || msg.includes('bloqueado'))) {
       return {
         hasFailure: true,
         error: lastEntry.message,
         level: lastEntry.level as any,
         probableCause: 'Acesso ao dispositivo de microfone bloqueado ou permissão negada pelo sistema operacional.',
         suggestion: 'Autorize o acesso ao microfone nas configurações de privacidade do Windows e do aplicativo, senhor.',
+      };
+    }
+
+    // 2.1 Permissão negada no sistema de arquivos (EACCES / EPERM / permission denied sem mic)
+    if (msg.includes('eacces') || msg.includes('eperm') || (msg.includes('permission denied') && !hasMicMention)) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Permissão de acesso negada ao sistema de arquivos (EACCES/EPERM).',
+        suggestion: 'Verifique as permissões de leitura e gravação no arquivo ou diretório solicitado, senhor.',
       };
     }
 

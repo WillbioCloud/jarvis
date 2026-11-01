@@ -375,8 +375,15 @@ export class WakeWordService {
       const wavBuffer = downsampleAndEncodeWav(sliceToTranscribe, inputRate);
       if (wavBuffer && wavBuffer.byteLength > 10000) {
         if (window.electronAPI?.transcribeAudio) {
+          const tStart = performance.now();
           const res = await window.electronAPI.transcribeAudio(wavBuffer, 'ambient');
-          if (res.success && res.text) {
+          const elapsedMs = Math.round(performance.now() - tStart);
+          const chars = res?.text ? res.text.length : 0;
+          console.log(`[WakeWord] verificação ambient: success=${res?.success ?? false} chars=${chars} ms=${elapsedMs}`);
+          if (!res?.success) {
+            console.warn(`[WakeWord] Falha na verificação ambient: ${res?.error || 'Erro desconhecido'}`);
+          }
+          if (res?.success && res.text) {
             const isWake = this.evaluateWakeWord(res.text);
             if (isWake) {
               this.pcmRingBuffers = [];

@@ -520,6 +520,18 @@ function registerShortcuts() {
 }
 
 let cloudflareSttCooldownUntil = 0;
+let lastAmbientSttResult: {
+  timestamp: string;
+  ok: boolean;
+  provider: 'cloudflare' | 'groq' | 'none';
+  consecutiveFailures: number;
+  reason?: string;
+} = {
+  timestamp: new Date().toISOString(),
+  ok: true,
+  provider: 'none',
+  consecutiveFailures: 0,
+};
 
 function setupIPC() {
   registerToolsIPC(ipcMain);
@@ -594,6 +606,7 @@ function setupIPC() {
           configured: groqStt || cfStt,
           inCooldown: cooldownRemainingMs > 0,
           cooldownRemainingMs,
+          ambientLastResult: lastAmbientSttResult,
         },
         search: {
           searxng: {
@@ -1051,19 +1064,75 @@ function setupIPC() {
       }
 
       let text = '';
+      let respondingProvider: 'cloudflare' | 'groq' | 'none' = 'none';
 
       if (mode === 'ambient') {
         // MODO SENTINELA 2º PLANO: 1º Cloudflare (usa os 10k neurônios diários) -> 2º Groq (fallback automático se 429)
         text = await tryCloudflareStt(arrayBuffer);
-        if (!text) {
+        if (text) {
+          respondingProvider = 'cloudflare';
+          console.log('[STT Ambient] Provedor Cloudflare respondeu com sucesso.');
+        } else {
+          console.warn('[STT Ambient] Provedor Cloudflare falhou ou indisponível.');
           text = await tryGroqStt(arrayBuffer);
+          if (text) {
+            respondingProvider = 'groq';
+            console.log('[STT Ambient] Provedor Groq respondeu com sucesso.');
+          } else {
+            console.warn('[STT Ambient] Provedor Groq falhou.');
+          }
         }
       } else {
         // MODO ESCUTA ATIVA (ORBE / HUD): 1º Groq (ultra-rápido ~200ms) -> 2º Cloudflare (fallback)
         text = await tryGroqStt(arrayBuffer);
-        if (!text) {
+        if (text) {
+          respondingProvider = 'groq';
+          console.log('[STT Active] Provedor Groq respondeu com sucesso.');
+        } else {
+          console.warn('[STT Active] Provedor Groq falhou ou indisponível.');
           text = await tryCloudflareStt(arrayBuffer);
+          if (text) {
+            respondingProvider = 'cloudflare';
+            console.log('[STT Active] Provedor Cloudflare respondeu com sucesso.');
+          } else {
+            console.warn('[STT Active] Provedor Cloudflare falhou.');
+          }
         }
+      }
+
+      if (!text) {
+        console.warn(`[Whisper STT | ${mode}] ambos os provedores falharam.`);
+        if (mode === 'ambient') {
+          let reason = 'falha de rede ou timeout';
+          if (Date.now() < cloudflareSttCooldownUntil && !process.env.GROQ_API_KEY) {
+            reason = 'cooldown Cloudflare e chave ausente Groq';
+          } else if (Date.now() < cloudflareSttCooldownUntil) {
+            reason = 'cooldown Cloudflare';
+          } else if (!process.env.CLOUDFLARE_API_TOKEN && !process.env.GROQ_API_KEY) {
+            reason = 'chave ausente';
+          } else if (process.env.GROQ_API_KEY) {
+            reason = '429 Groq ou erro de modelo';
+          }
+          lastAmbientSttResult = {
+            timestamp: new Date().toISOString(),
+            ok: false,
+            provider: 'none',
+            consecutiveFailures: lastAmbientSttResult.consecutiveFailures + 1,
+            reason,
+          };
+          logger.setAmbientSttStatus(lastAmbientSttResult);
+        }
+        return { success: false, error: 'ambos os provedores falharam' };
+      }
+
+      if (mode === 'ambient') {
+        lastAmbientSttResult = {
+          timestamp: new Date().toISOString(),
+          ok: true,
+          provider: respondingProvider,
+          consecutiveFailures: 0,
+        };
+        logger.setAmbientSttStatus(lastAmbientSttResult);
       }
 
       // Filtro rigoroso anti-alucinação de silêncio e ruído do Whisper

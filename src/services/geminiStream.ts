@@ -1660,6 +1660,10 @@ export class JarvisStreamService {
         } else if (status.subsystems?.stt?.inCooldown) {
           outList.push(`STT Cloudflare em cooldown (${Math.round((status.subsystems.stt.cooldownRemainingMs || 0) / 60000)}m restantes)`);
         }
+        const ambientStt = status.ambientStt || status.subsystems?.stt?.ambientLastResult;
+        if (ambientStt && ambientStt.consecutiveFailures >= 3) {
+          outList.push(`escuta em segundo plano surda (${ambientStt.consecutiveFailures} falhas seguidas: ${ambientStt.reason || 'STT indisponível'})`);
+        }
         if (!status.subsystems?.tts?.configured) {
           outList.push('Síntese vocal (TTS) ElevenLabs não configurada');
         }
