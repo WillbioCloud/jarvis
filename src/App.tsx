@@ -508,7 +508,7 @@ export default function App() {
   useEffect(() => {
     wakeWordService.init({
       onWakeDetected: (commandRemainder) => {
-        console.log('[Jarvis Wake] Palavra-chave detectada! Ordem:', commandRemainder);
+        console.log(`[Jarvis Wake] Palavra-chave detectada! Ordem: ${commandRemainder ? `${commandRemainder.length} chars` : '0 chars'}`);
         const wasSpeaking = assistantStateRef.current === 'speaking';
         if (wasSpeaking) {
           jarvisStreamService.registerInterruption();
@@ -548,7 +548,7 @@ export default function App() {
         }, 900);
       },
       onAmbientDoubtDetected: (doubtText) => {
-        console.log('[Ambiente] Dúvida detectada:', doubtText);
+        console.log(`[Ambiente] Dúvida detectada (${doubtText ? doubtText.length : 0} chars)`);
         // Só oferece se não estiver em escuta ativa nem falando
         if (isVoiceRecording || assistantStateRef.current === 'speaking' || assistantStateRef.current === 'listening') return;
 

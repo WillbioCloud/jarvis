@@ -181,7 +181,7 @@ export class WakeWordService {
     if (!doubtPattern.test(text)) return false;
 
     this.lastProactiveOfferAt = Date.now();
-    console.log('[WakeWord] Dúvida ambiente detectada:', text);
+    console.log(`[WakeWord] Dúvida ambiente detectada (${text.length} chars)`);
     this.callbacks?.onAmbientDoubtDetected?.(text);
     return true;
   }
