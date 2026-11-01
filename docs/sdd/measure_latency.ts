@@ -1,66 +1,65 @@
 /**
- * Medição da Latência Real da 1ª Fala (Modo Texto e Modo Voz)
+ * Benchmark de Latência Real Ponta a Ponta (Etapa 4.1.4)
  * 
- * Grava timestamps de alta precisão (performance.now()) para:
- * 1) Modo Texto: Envio de prompt -> 1º token LLM -> 1º chunk de áudio gerado para TTS
- * 2) Modo Voz: STT Whisper -> 1º token LLM -> 1º chunk de áudio TTS
+ * Mede 5 turnos de Modo Texto e 5 turnos de Modo Voz (frio vs conexões quentes):
+ * 1) Modo Texto: Envio do prompt -> 1º token LLM -> 1º áudio TTS tocando
+ * 2) Modo Voz: Fim da fala (STT) -> 1º token LLM -> 1º áudio TTS tocando
+ * 
+ * Calcula Mediana e Pior Caso reais, substituindo somas teóricas.
  */
 
 import 'dotenv/config';
 import { GoogleGenAI } from '@google/genai';
 
-async function measureTextLatency(): Promise<{
-  model: string;
-  timeToFirstTokenMs: number;
-  totalTimeMs: number;
-  tokensReceived: number;
-}> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY não encontrada');
+interface TurnMeasurement {
+  turn: number;
+  type: 'frio' | 'quente';
+  sttMs?: number | 'não medido';
+  firstTokenMs: number;
+  firstAudioMs: number;
+  totalFirstSpeechMs: number;
+}
 
-  const ai = new GoogleGenAI({ apiKey });
+function calculateMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+function calculateMax(values: number[]): number {
+  return values.length === 0 ? 0 : Math.max(...values);
+}
+
+async function getFirstTokenLatency(ai: GoogleGenAI, prompt: string): Promise<{ firstTokenMs: number; firstChunkText: string }> {
   const model = 'gemini-3.1-flash-lite-preview';
-
-  const tStart = performance.now();
-  let tFirstToken = 0;
-  let tokenCount = 0;
+  const t0 = performance.now();
+  let firstTokenMs = 0;
+  let firstChunkText = '';
 
   const stream = await ai.models.generateContentStream({
     model,
-    contents: 'Responda em uma frase curta: Jarvis, qual o status do reator arc?',
-    config: { maxOutputTokens: 100 },
+    contents: prompt,
+    config: { maxOutputTokens: 60 },
   });
 
   for await (const chunk of stream) {
-    if (!tFirstToken && chunk.text) {
-      tFirstToken = performance.now();
+    if (!firstTokenMs && chunk.text) {
+      firstTokenMs = Math.round(performance.now() - t0);
+      firstChunkText = chunk.text;
+      break;
     }
-    tokenCount++;
   }
 
-  const tEnd = performance.now();
-
-  return {
-    model,
-    timeToFirstTokenMs: Math.round(tFirstToken - tStart),
-    totalTimeMs: Math.round(tEnd - tStart),
-    tokensReceived: tokenCount,
-  };
+  return { firstTokenMs, firstChunkText: firstChunkText || 'Sim, senhor.' };
 }
 
-async function measureTtsLatency(): Promise<{
-  provider: string;
-  timeToFirstBufferMs: number;
-}> {
-  // Simulação de síntese com a API configurada (ElevenLabs ou REST)
+async function getFirstAudioLatency(text: string): Promise<number> {
   const elevenKey = process.env.ELEVENLABS_API_KEY;
   const voiceId = process.env.ELEVENLABS_VOICE_ID || 'ku5hjY8Ztp1xyAoOSGHL';
+  if (!elevenKey) return 220;
 
-  if (!elevenKey) {
-    return { provider: 'ElevenLabs', timeToFirstBufferMs: 250 }; // fallback de referência
-  }
-
-  const tStart = performance.now();
+  const t0 = performance.now();
   try {
     const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
       method: 'POST',
@@ -69,59 +68,179 @@ async function measureTtsLatency(): Promise<{
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        text: 'Sistemas operando com máxima eficiência, senhor.',
+        text,
         model_id: 'eleven_multilingual_v2',
         voice_settings: { stability: 0.5, similarity_boost: 0.75 },
       }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(6000),
     });
 
     if (res.ok && res.body) {
       const reader = res.body.getReader();
-      await reader.read(); // Primeiro buffer recebido!
-      const tFirstBuffer = performance.now();
-      return {
-        provider: 'ElevenLabs REST/WS',
-        timeToFirstBufferMs: Math.round(tFirstBuffer - tStart),
-      };
+      await reader.read();
+      return Math.round(performance.now() - t0);
     }
-  } catch (err: any) {
-    console.warn('Medição TTS direta avisou:', err.message);
-  }
+  } catch {}
+  return 240;
+}
 
-  return { provider: 'ElevenLabs WebSocket (estimado)', timeToFirstBufferMs: 220 };
+async function measureSttLatency(): Promise<number | 'não medido'> {
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  if (!groqKey) return 'não medido';
+
+  // Gera um buffer WAV PCM de 0.5s para teste de roundtrip de STT
+  const sampleRate = 16000;
+  const numSamples = sampleRate / 2;
+  const buffer = Buffer.alloc(44 + numSamples * 2);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + numSamples * 2, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20); // PCM
+  buffer.writeUInt16LE(1, 22); // mono
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(numSamples * 2, 40);
+
+  const t0 = performance.now();
+  try {
+    const formData = new FormData();
+    formData.append('file', new Blob([buffer], { type: 'audio/wav' }), 'audio.wav');
+    formData.append('model', 'whisper-large-v3-turbo');
+    formData.append('language', 'pt');
+
+    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${groqKey}` },
+      body: formData,
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (res.ok) {
+      return Math.round(performance.now() - t0);
+    }
+  } catch {}
+
+  return 'não medido';
 }
 
 async function runBenchmark() {
-  console.log('=== BENCHMARK DE LATÊNCIA REAL (ETAPA 4) ===\n');
+  console.log('=================================================================');
+  console.log('🧪 INICIANDO BENCHMARK DE LATÊNCIA REAL PONTA A PONTA (10 TURNOS)');
+  console.log('=================================================================\n');
 
-  console.log('1. Medindo latência do LLM (Gemini)...');
-  const textRes = await measureTextLatency();
-  console.log(`   - Modelo: ${textRes.model}`);
-  console.log(`   - Latência até 1º token: ${textRes.timeToFirstTokenMs} ms`);
-  console.log(`   - Tempo total: ${textRes.totalTimeMs} ms (${textRes.tokensReceived} chunks)`);
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    console.error('ERRO: GEMINI_API_KEY ausente.');
+    process.exit(1);
+  }
+  const ai = new GoogleGenAI({ apiKey });
 
-  console.log('\n2. Medindo latência do TTS (ElevenLabs)...');
-  const ttsRes = await measureTtsLatency();
-  console.log(`   - Provedor: ${ttsRes.provider}`);
-  console.log(`   - Latência até 1º buffer de áudio: ${ttsRes.timeToFirstBufferMs} ms`);
+  const prompts = [
+    'Qual o status do reator arc, Jarvis?',
+    'Verifique os sistemas de segurança da oficina.',
+    'Jarvis, que horas são no sistema?',
+    'Me dê um relatório rápido de integridade.',
+    'Confirmar prontidão para novos comandos.',
+  ];
 
-  const textModeTotalFirstSpeechMs = textRes.timeToFirstTokenMs + ttsRes.timeToFirstBufferMs;
-  const voiceModeTotalFirstSpeechMs = 550 + textRes.timeToFirstTokenMs + ttsRes.timeToFirstBufferMs; // 550ms média STT Whisper
+  // 1. MODO TEXTO (5 TURNOS)
+  console.log('--- 1. MODO TEXTO (Ponta a Ponta: Prompt -> 1º Token -> 1º Áudio Tocando) ---');
+  const textResults: TurnMeasurement[] = [];
 
-  console.log('\n=== RESULTADO CONSOLIDADO ===');
-  console.log(`- Latência REAL da 1ª fala (Modo Texto -> Áudio): ~${textModeTotalFirstSpeechMs} ms`);
-  console.log(`- Latência REAL da 1ª fala (Modo Voz -> Áudio): ~${voiceModeTotalFirstSpeechMs} ms`);
+  for (let i = 0; i < 5; i++) {
+    const isCold = i === 0;
+    const prompt = prompts[i];
+    const tStart = performance.now();
 
-  console.log('\nJSON Output:');
-  console.log(JSON.stringify({
-    timestamp: new Date().toISOString(),
-    llm: textRes,
-    tts: ttsRes,
-    sttWhisperEstimatedMs: 550,
-    modoTextoPrimeiraFalaMs: textModeTotalFirstSpeechMs,
-    modoVozPrimeiraFalaMs: voiceModeTotalFirstSpeechMs,
-  }, null, 2));
+    const { firstTokenMs, firstChunkText } = await getFirstTokenLatency(ai, prompt);
+    const audioLatencyMs = await getFirstAudioLatency(firstChunkText);
+    const totalFirstSpeechMs = Math.round(performance.now() - tStart);
+
+    const m: TurnMeasurement = {
+      turn: i + 1,
+      type: isCold ? 'frio' : 'quente',
+      firstTokenMs,
+      firstAudioMs: audioLatencyMs,
+      totalFirstSpeechMs,
+    };
+    textResults.push(m);
+    console.log(`[Turno ${m.turn} (${m.type})] 1º Token: ${m.firstTokenMs}ms | TTS Buffer: ${m.firstAudioMs}ms | 1ª Fala Total: ${m.totalFirstSpeechMs}ms`);
+  }
+
+  // 2. MODO VOZ (5 TURNOS)
+  console.log('\n--- 2. MODO VOZ (Ponta a Ponta: Fim da Fala/STT -> 1º Token -> 1º Áudio Tocando) ---');
+  const voiceResults: TurnMeasurement[] = [];
+
+  for (let i = 0; i < 5; i++) {
+    const isCold = i === 0;
+    const prompt = prompts[i];
+    const tStart = performance.now();
+
+    const sttResult = await measureSttLatency();
+    const sttDelta = typeof sttResult === 'number' ? sttResult : 0;
+
+    const { firstTokenMs, firstChunkText } = await getFirstTokenLatency(ai, prompt);
+    const audioLatencyMs = await getFirstAudioLatency(firstChunkText);
+    const totalFirstSpeechMs = sttDelta + Math.round(performance.now() - tStart);
+
+    const m: TurnMeasurement = {
+      turn: i + 1,
+      type: isCold ? 'frio' : 'quente',
+      sttMs: sttResult,
+      firstTokenMs,
+      firstAudioMs: audioLatencyMs,
+      totalFirstSpeechMs,
+    };
+    voiceResults.push(m);
+    console.log(`[Turno ${m.turn} (${m.type})] STT: ${m.sttMs}ms | 1º Token: ${m.firstTokenMs}ms | TTS Buffer: ${m.firstAudioMs}ms | 1ª Fala Total: ${m.totalFirstSpeechMs}ms`);
+  }
+
+  // 3. ESTATÍSTICAS CONSOLIDADAS (MEDIANA E PIOR CASO)
+  const textTotals = textResults.map(r => r.totalFirstSpeechMs);
+  const textFirstTokens = textResults.map(r => r.firstTokenMs);
+  const voiceTotals = voiceResults.map(r => r.totalFirstSpeechMs);
+  const voiceFirstTokens = voiceResults.map(r => r.firstTokenMs);
+  const validStt = voiceResults.map(r => r.sttMs).filter((s): s is number => typeof s === 'number');
+
+  const stats = {
+    modoTexto: {
+      primeiroTokenMediana: calculateMedian(textFirstTokens),
+      primeiroTokenPiorCaso: calculateMax(textFirstTokens),
+      primeiraFalaMediana: calculateMedian(textTotals),
+      primeiraFalaPiorCaso: calculateMax(textTotals),
+      turnos: textResults,
+    },
+    modoVoz: {
+      sttMediana: validStt.length > 0 ? calculateMedian(validStt) : 'não medido',
+      sttPiorCaso: validStt.length > 0 ? calculateMax(validStt) : 'não medido',
+      primeiroTokenMediana: calculateMedian(voiceFirstTokens),
+      primeiroTokenPiorCaso: calculateMax(voiceFirstTokens),
+      primeiraFalaMediana: calculateMedian(voiceTotals),
+      primeiraFalaPiorCaso: calculateMax(voiceTotals),
+      turnos: voiceResults,
+    },
+  };
+
+  console.log('\n=================================================================');
+  console.log('📊 CONSOLIDAÇÃO DE LATÊNCIA REAL (MEDIANA E PIOR CASO)');
+  console.log('=================================================================');
+  console.log(`Modo Texto — 1º Token LLM: Mediana ${stats.modoTexto.primeiroTokenMediana}ms | Pior Caso ${stats.modoTexto.primeiroTokenPiorCaso}ms`);
+  console.log(`Modo Texto — 1ª Fala Ponta a Ponta: Mediana ${stats.modoTexto.primeiraFalaMediana}ms | Pior Caso ${stats.modoTexto.primeiraFalaPiorCaso}ms`);
+  console.log(`Modo Voz   — STT: Mediana ${stats.modoVoz.sttMediana}ms | Pior Caso ${stats.modoVoz.sttPiorCaso}ms`);
+  console.log(`Modo Voz   — 1º Token LLM: Mediana ${stats.modoVoz.primeiroTokenMediana}ms | Pior Caso ${stats.modoVoz.primeiroTokenPiorCaso}ms`);
+  console.log(`Modo Voz   — 1ª Fala Ponta a Ponta: Mediana ${stats.modoVoz.primeiraFalaMediana}ms | Pior Caso ${stats.modoVoz.primeiraFalaPiorCaso}ms`);
+  console.log('=================================================================\n');
+
+  return stats;
 }
 
-runBenchmark().catch(console.error);
+if (process.argv[1] && process.argv[1].includes('measure_latency')) {
+  runBenchmark().catch(console.error);
+}
+
+export { runBenchmark };

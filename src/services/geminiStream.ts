@@ -3363,6 +3363,28 @@ export class JarvisStreamService {
    * Pipeline de texto: Gemini Flash + ElevenLabs PCM WebSocket
    */
   public async streamQuery(prompt: string, callbacks: StreamCallbacks) {
+    const tStart = performance.now();
+    let tFirstToken: number | null = null;
+    let tFirstAudio: number | null = null;
+
+    const cb: StreamCallbacks = {
+      ...callbacks,
+      onToken: (chunk, full) => {
+        if (tFirstToken === null && chunk) {
+          tFirstToken = performance.now();
+          console.log(`[PERF] 1º Token LLM: ${(tFirstToken - tStart).toFixed(1)}ms (Modo Texto)`);
+        }
+        callbacks.onToken?.(chunk, full);
+      },
+      onAudioStart: () => {
+        if (tFirstAudio === null) {
+          tFirstAudio = performance.now();
+          console.log(`[PERF] 1º Áudio Tocando: ${(tFirstAudio - tStart).toFixed(1)}ms (Modo Texto, ponta a ponta)`);
+        }
+        callbacks.onAudioStart?.();
+      },
+    };
+
     this.stopCurrent();
     const myTurn = this.turnId;
     const isCurrent = () => myTurn === this.turnId;
@@ -3372,7 +3394,7 @@ export class JarvisStreamService {
     await this.loadKeys();
 
     if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey) {
-      callbacks.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare).');
+      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare).');
       return;
     }
 
@@ -3382,7 +3404,7 @@ export class JarvisStreamService {
     await this.loadRemindersContext(prompt);
 
     this.audioPlayer.beginStream();
-    const wsPromise = this.connectElevenLabsWs(callbacks, isCurrent);
+    const wsPromise = this.connectElevenLabsWs(cb, isCurrent);
 
     const isSystemMessage = prompt.trim().startsWith('[SISTEMA:');
     const localTool = isSystemMessage ? null : await this.detectLocalToolIntent(prompt);
@@ -3831,6 +3853,11 @@ export class JarvisStreamService {
    * Pipeline de Voz: Áudio do Microfone -> Cloudflare Whisper (STT) -> Llama 3.1 / Gemini -> ElevenLabs PCM Streaming
    */
   public async streamAudioQuery(audioBlob: Blob | null, callbacks: StreamCallbacks) {
+    const tAudioStart = performance.now();
+    let tSttDone: number | null = null;
+    let tFirstToken: number | null = null;
+    let tFirstAudio: number | null = null;
+
     this.stopCurrent();
     const myTurn = this.turnId;
     const isCurrent = () => myTurn === this.turnId;
@@ -3840,8 +3867,20 @@ export class JarvisStreamService {
     let committedLocal = false;
     const cb: StreamCallbacks = {
       ...callbacks,
+      onToken: (chunk, full) => {
+        if (tFirstToken === null && chunk) {
+          tFirstToken = performance.now();
+          const llmTime = tSttDone ? (tFirstToken - tSttDone).toFixed(1) : '0';
+          console.log(`[PERF] 1º Token LLM: ${(tFirstToken - tAudioStart).toFixed(1)}ms (STT: ${(tSttDone ? tSttDone - tAudioStart : 0).toFixed(1)}ms, LLM: ${llmTime}ms) (Modo Voz)`);
+        }
+        callbacks.onToken?.(chunk, full);
+      },
       onAudioStart: () => {
         if (!isCurrent()) return;
+        if (tFirstAudio === null) {
+          tFirstAudio = performance.now();
+          console.log(`[PERF] 1º Áudio Tocando: ${(tFirstAudio - tAudioStart).toFixed(1)}ms (Modo Voz, ponta a ponta)`);
+        }
         committedLocal = true;
         this.committed = true;
         this.segments = [];
@@ -3868,6 +3907,9 @@ export class JarvisStreamService {
       }
     }
     await Promise.all([...this.sttInflight]); // espera STTs anteriores ainda em voo
+    tSttDone = performance.now();
+    console.log(`[PERF] STT Transcrição: ${(tSttDone - tAudioStart).toFixed(1)}ms (Modo Voz)`);
+
     if (!isCurrent()) {
       console.log(`[Turn ${myTurn}] obsoleto após STT, descartado`);
       return;

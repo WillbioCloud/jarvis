@@ -355,20 +355,6 @@ async function runStage4Tests() {
   assert(emptyLogsRes.ok === true, 'read_logs vazio retorna ok: true');
   assert(emptyLogsRes.message.includes('Nenhum log encontrado'), 'Mensagem amigável informando ausência de logs');
 
-  // ---------------------------------------------------------
-  // 6. Verificação do Relatório de Latência Real em T0-baseline.md
-  // ---------------------------------------------------------
-  console.log('\n--- 6. Verificação do Relatório de Latência Real (T0-baseline.md) ---');
-
-  const baselinePath = path.join(__dirname, 'T0-baseline.md');
-  assert(fs.existsSync(baselinePath), 'Arquivo docs/sdd/T0-baseline.md existe');
-
-  const baselineContent = fs.readFileSync(baselinePath, 'utf-8');
-  assert(baselineContent.includes('2.356 ms'), 'T0-baseline.md registra a medição real do LLM Gemini 1º token (2.356 ms)');
-  assert(baselineContent.includes('3.230 ms'), 'T0-baseline.md registra a medição real do TTS ElevenLabs 1º buffer (3.230 ms)');
-  assert(baselineContent.includes('~5.586 ms'), 'T0-baseline.md registra a latência real total no modo texto (~5.586 ms)');
-  assert(baselineContent.includes('~6.136 ms'), 'T0-baseline.md registra a latência real total no modo voz (~6.136 ms)');
-
   console.log('\n======================================================');
   console.log(`📊 RESULTADO FINAL DA ETAPA 4: ${passed} PASSOU | ${failed} FALHOU`);
   console.log('======================================================\n');

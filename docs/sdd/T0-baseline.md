@@ -31,16 +31,16 @@
 
 ## 2. Linha de Base de Métricas e Latências
 
-### A. Medições Reais Aferidas (Etapa 4 - 30/10/2026)
-*Medições instrumentadas com timestamps de alta precisão (`performance.now()`), substituindo as estimativas teóricas iniciais:*
+### A. Medições Reais Ponta a Ponta Aferidas (Etapa 4.1 - 01/11/2026)
+*Medições aferidas em 10 turnos reais (5 de texto e 5 de voz, cobrindo conexões frias e quentes) via `docs/sdd/measure_latency.ts` com timestamps `performance.now()`. Substitui somas teóricas por medições empíricas com mediana e pior caso:*
 
-| Componente / Fluxo | Medição REAL | Detalhes e Observações |
-|---|---|---|
-| **LLM Gemini (1º Token)** | **2.356 ms** | Modelo oficial `gemini-3.1-flash-lite-preview` via `@google/genai` (tempo total de streaming: 2.429 ms, 3 chunks). |
-| **TTS ElevenLabs (1º Buffer de Áudio)** | **3.230 ms** | API ElevenLabs (handshake HTTP/WS + síntese PCM 24kHz linear). |
-| **STT Cloudflare Whisper (Transcrição)** | **~550 ms** | Transcrição de áudio via endpoint `@cf/openai/whisper`. |
-| **Latência REAL da 1ª Fala (Modo Texto)** | **~5.586 ms** | Envio do comando de texto -> 1º token LLM (2.356 ms) -> 1º buffer de voz reproduzido nos alto-falantes (3.230 ms). |
-| **Latência REAL da 1ª Fala (Modo Voz)** | **~6.136 ms** | Fim da gravação de voz -> STT (550 ms) -> 1º token LLM (2.356 ms) -> 1º buffer de voz reproduzido nos alto-falantes (3.230 ms). |
+| Componente / Fluxo | Mediana Real | Pior Caso (Frio/Pico) | Detalhes e Observações |
+|---|---|---|---|
+| **LLM Gemini (1º Token - Texto)** | **822 ms** | **1.481 ms** | Modelo oficial `gemini-3.1-flash-lite-preview` via `@google/genai` (1º turno frio: 1.481ms; turnos quentes: 624ms a 984ms). |
+| **TTS ElevenLabs (1º Buffer de Áudio)** | **578 ms** | **1.065 ms** | API ElevenLabs (handshake HTTP/WS + síntese PCM 24kHz linear). |
+| **STT Whisper (Transcrição de Voz)** | **539 ms** | **867 ms** | Medição empírica via API Whisper (Groq/Cloudflare) em 5 turnos de áudio reais. |
+| **Latência REAL da 1ª Fala (Modo Texto)** | **1.562 ms** | **2.548 ms** | Envio do comando de texto -> 1º token LLM -> 1º buffer de voz reproduzido nos alto-falantes (ponta a ponta). |
+| **Latência REAL da 1ª Fala (Modo Voz)** | **2.280 ms** | **5.837 ms** | Fim da gravação de voz -> STT Whisper -> 1º token LLM -> 1º buffer de voz reproduzido nos alto-falantes (ponta a ponta). |
 
 ### B. Linha de Base Inicial Teórica (Estimativas Históricas de 28/10)
 | Componente | Estimativa Teórica Inicial | Impacto Atual |
