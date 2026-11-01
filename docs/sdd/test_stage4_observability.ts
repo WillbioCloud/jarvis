@@ -78,6 +78,34 @@ async function runStage4Tests() {
   const legacyWarn = logger.getTail({ limit: 1 })[0];
   assert(legacyWarn?.level === 'warn', 'Formato legado com número 2 mapeado para nível "warn"');
 
+  // Caso 5: console.error com Error exibe message e stack trace
+  const testErr = new Error('boom');
+  console.error('Falha de teste:', testErr);
+  const errLog = logger.getTail({ limit: 1 })[0];
+  assert(errLog?.message.includes('boom') && (errLog?.message.includes('test_stage4_observability') || errLog?.message.includes('Error: boom')), 'console.error com Error exibe mensagem e stack trace');
+
+  // Caso 6: Objeto circular não lança exceção em console.*
+  const circularObj: any = { name: 'jarvis' };
+  circularObj.self = circularObj;
+  let circularDidNotThrow = false;
+  try {
+    console.log('Objeto circular:', circularObj);
+    circularDidNotThrow = true;
+  } catch {
+    circularDidNotThrow = false;
+  }
+  const circLog = logger.getTail({ limit: 1 })[0];
+  assert(circularDidNotThrow && circLog?.message.includes('[Circular'), 'Objeto circular não lança exceção e formata [Circular]');
+
+  // Caso 7: console.info e console.debug interceptados
+  console.info('Informação operacional');
+  const infoLog = logger.getTail({ limit: 1 })[0];
+  assert(infoLog?.level === 'info' && infoLog?.message.includes('Informação operacional'), 'console.info interceptado com nível info');
+
+  console.debug('Depuração técnica');
+  const debugLog = logger.getTail({ limit: 1 })[0];
+  assert(debugLog?.level === 'debug' && debugLog?.message.includes('Depuração técnica'), 'console.debug interceptado com nível debug');
+
   // ---------------------------------------------------------
   // 2. Redação Estrita de Segredos e Credenciais
   // ---------------------------------------------------------

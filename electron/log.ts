@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import util from 'util';
 import { app } from 'electron';
 
 export interface LogEntry {
@@ -191,21 +192,61 @@ export class LoggerService {
    * Intercepta métodos de console do processo principal
    */
   private interceptConsole() {
-    const formatArgs = (args: any[]) => args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ');
+    const safeFormatArgs = (args: any[]): string => {
+      try {
+        return util.format(...args);
+      } catch (err: any) {
+        try {
+          return String(err?.message || err);
+        } catch {
+          return '[Unformattable error]';
+        }
+      }
+    };
 
     console.log = (...args: any[]) => {
-      this.originalConsole.log(...args);
-      this.appendEntry('info', 'MAIN', formatArgs(args));
+      try {
+        this.originalConsole.log(...args);
+      } catch {}
+      try {
+        this.appendEntry('info', 'MAIN', safeFormatArgs(args));
+      } catch {}
+    };
+
+    console.info = (...args: any[]) => {
+      try {
+        this.originalConsole.info(...args);
+      } catch {}
+      try {
+        this.appendEntry('info', 'MAIN', safeFormatArgs(args));
+      } catch {}
     };
 
     console.warn = (...args: any[]) => {
-      this.originalConsole.warn(...args);
-      this.appendEntry('warn', 'MAIN', formatArgs(args));
+      try {
+        this.originalConsole.warn(...args);
+      } catch {}
+      try {
+        this.appendEntry('warn', 'MAIN', safeFormatArgs(args));
+      } catch {}
     };
 
     console.error = (...args: any[]) => {
-      this.originalConsole.error(...args);
-      this.appendEntry('error', 'MAIN', formatArgs(args));
+      try {
+        this.originalConsole.error(...args);
+      } catch {}
+      try {
+        this.appendEntry('error', 'MAIN', safeFormatArgs(args));
+      } catch {}
+    };
+
+    console.debug = (...args: any[]) => {
+      try {
+        this.originalConsole.debug(...args);
+      } catch {}
+      try {
+        this.appendEntry('debug', 'MAIN', safeFormatArgs(args));
+      } catch {}
     };
   }
 
