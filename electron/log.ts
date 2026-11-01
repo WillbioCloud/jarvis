@@ -151,7 +151,14 @@ export class LoggerService {
     // 2. Redação por regex de padrões de tokens e chaves conhecidas
     sanitized = sanitized.replace(/(?:Bearer\s+)[a-zA-Z0-9_\-\.]{15,}/gi, 'Bearer [REDACTED_TOKEN]');
     sanitized = sanitized.replace(/(?:sk-[a-zA-Z0-9_\-]{15,})/gi, 'sk-[REDACTED]');
+    sanitized = sanitized.replace(/\bsk_[a-zA-Z0-9_\-]{15,}\b/gi, 'sk_[REDACTED]');
     sanitized = sanitized.replace(/(?:cfut_[a-zA-Z0-9_\-]{15,})/gi, 'cfut_[REDACTED]');
+    sanitized = sanitized.replace(/\bAIza[0-9A-Za-z_\-]{30,}\b/g, 'AIza[REDACTED]');
+    sanitized = sanitized.replace(/\bgsk_[a-zA-Z0-9_\-]{15,}\b/gi, 'gsk_[REDACTED]');
+    sanitized = sanitized.replace(/\btvly-[a-zA-Z0-9_\-]{15,}\b/gi, 'tvly-[REDACTED]');
+    sanitized = sanitized.replace(/\bhf_[a-zA-Z0-9_\-]{15,}\b/gi, 'hf_[REDACTED]');
+    sanitized = sanitized.replace(/([?&]key=)[^&\s"'>]+/gi, '$1[REDACTED]');
+    sanitized = sanitized.replace(/((?:x-api-key|xi-api-key)["']?\s*[:=]\s*["']?)[a-zA-Z0-9_\-\.]{8,}(["']?)/gi, '$1[REDACTED]$2');
     sanitized = sanitized.replace(/(?:api[_-]?key[:=]\s*["']?)[a-zA-Z0-9_\-\.]{12,}["']?/gi, 'api_key="[REDACTED]"');
     sanitized = sanitized.replace(/(?:AQ\.[a-zA-Z0-9_\-]{20,})/gi, 'AQ.[REDACTED]');
 

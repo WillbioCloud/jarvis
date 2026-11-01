@@ -144,6 +144,60 @@ async function runStage4Tests() {
   assert(!redactedParam.includes('secretKey123456789'), 'Parâmetro api_key removido');
   assert(redactedParam.includes('api_key="[REDACTED]"'), 'Parâmetro api_key substituído por [REDACTED]');
 
+  // Testes específicos do Item 7 (Redação estrita de padrões conhecidos)
+  // 1. AIza[0-9A-Za-z_-]{30,}
+  const geminiPatternMsg = 'Tentativa de conexão com AIzaSyD9876543210ZYXWVUTSRQPONMLKJIHGFEDCBA falhou';
+  const redactedGemini = logger.redact(geminiPatternMsg);
+  assert(!redactedGemini.includes('AIzaSyD9876543210ZYXWVUTSRQPONMLKJIHGFEDCBA'), 'Chave com padrão AIza removida');
+  assert(redactedGemini.includes('AIza[REDACTED]'), 'Padrão AIza substituído por AIza[REDACTED]');
+
+  // 2. gsk_ (Groq)
+  const groqPatternMsg = 'Groq STT inicializado com gsk_abcdef12345678901234567890 no cliente';
+  const redactedGroq = logger.redact(groqPatternMsg);
+  assert(!redactedGroq.includes('gsk_abcdef12345678901234567890'), 'Chave gsk_ Groq removida');
+  assert(redactedGroq.includes('gsk_[REDACTED]'), 'Padrão gsk_ substituído por gsk_[REDACTED]');
+
+  // 3. tvly- (Tavily)
+  const tavilyPatternMsg = 'Busca web executada usando tvly-abcdef1234567890123456';
+  const redactedTavily = logger.redact(tavilyPatternMsg);
+  assert(!redactedTavily.includes('tvly-abcdef1234567890123456'), 'Chave tvly- Tavily removida');
+  assert(redactedTavily.includes('tvly-[REDACTED]'), 'Padrão tvly- substituído por tvly-[REDACTED]');
+
+  // 4. hf_ (Hugging Face)
+  const hfPatternMsg = 'Invocando modelo local via hf_abcdef123456789012345678';
+  const redactedHf = logger.redact(hfPatternMsg);
+  assert(!redactedHf.includes('hf_abcdef123456789012345678'), 'Token hf_ Hugging Face removido');
+  assert(redactedHf.includes('hf_[REDACTED]'), 'Padrão hf_ substituído por hf_[REDACTED]');
+
+  // 5. sk_ (ElevenLabs - underscore)
+  const elevenPatternMsg = 'WebSocket ElevenLabs aberto com sk_abcdef12345678901234567890';
+  const redactedEleven = logger.redact(elevenPatternMsg);
+  assert(!redactedEleven.includes('sk_abcdef12345678901234567890'), 'Chave sk_ ElevenLabs removida');
+  assert(redactedEleven.includes('sk_[REDACTED]'), 'Padrão sk_ substituído por sk_[REDACTED]');
+
+  // 6. [?&]key=... (Query param URL)
+  const queryKeyMsg = 'GET https://generativelanguage.googleapis.com/v1beta/models?key=SecretQueryKey12345&alt=json';
+  const redactedQueryKey = logger.redact(queryKeyMsg);
+  assert(!redactedQueryKey.includes('SecretQueryKey12345'), 'Parâmetro ?key= na URL removido');
+  assert(redactedQueryKey.includes('?key=[REDACTED]&alt=json'), 'Parâmetro ?key= substituído por [REDACTED]');
+
+  const queryKeyAmpMsg = 'GET https://api.service.com/query?lang=pt&key=AnotherSecretKey98765';
+  const redactedQueryKeyAmp = logger.redact(queryKeyAmpMsg);
+  assert(!redactedQueryKeyAmp.includes('AnotherSecretKey98765'), 'Parâmetro &key= na URL removido');
+  assert(redactedQueryKeyAmp.includes('&key=[REDACTED]'), 'Parâmetro &key= substituído por [REDACTED]');
+
+  // 7. Header x-api-key
+  const xApiKeyMsg = 'Headers: x-api-key: mySecretXApiKey12345';
+  const redactedXApiKey = logger.redact(xApiKeyMsg);
+  assert(!redactedXApiKey.includes('mySecretXApiKey12345'), 'Cabeçalho x-api-key removido');
+  assert(redactedXApiKey.includes('x-api-key: [REDACTED]'), 'Cabeçalho x-api-key substituído');
+
+  // 8. Header xi-api-key
+  const xiApiKeyMsg = 'Headers: {"xi-api-key": "elevenSecretKey98765"}';
+  const redactedXiApiKey = logger.redact(xiApiKeyMsg);
+  assert(!redactedXiApiKey.includes('elevenSecretKey98765'), 'Cabeçalho xi-api-key removido');
+  assert(redactedXiApiKey.includes('xi-api-key": "[REDACTED]"'), 'Cabeçalho xi-api-key substituído');
+
   // Teste de ausência de falsos positivos
   const normalMsg = 'O usuário comeu turkey e digitou no keyboard.';
   const normalRedacted = logger.redact(normalMsg);
