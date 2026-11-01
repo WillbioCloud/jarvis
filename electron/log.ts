@@ -40,6 +40,11 @@ export class LoggerService {
   private secretsToRedact: Set<string> = new Set();
   private isInitialized = false;
 
+  private pendingLines: string[] = [];
+  private currentFileSizeBytes = 0;
+  private isFlushing = false;
+  private flushTimer: NodeJS.Timeout | null = null;
+
   private originalConsole = {
     log: console.log,
     warn: console.warn,
@@ -102,8 +107,29 @@ export class LoggerService {
         fs.mkdirSync(logsDir, { recursive: true });
       }
       this.logFilePath = path.join(logsDir, 'jarvis.log');
+
+      if (fs.existsSync(this.logFilePath)) {
+        this.currentFileSizeBytes = fs.statSync(this.logFilePath).size;
+      } else {
+        this.currentFileSizeBytes = 0;
+      }
     } catch (e) {
       this.logFilePath = path.join(os.tmpdir(), 'jarvis.log');
+      this.currentFileSizeBytes = 0;
+    }
+
+    if (this.flushTimer) clearInterval(this.flushTimer);
+    this.flushTimer = setInterval(() => {
+      this.flush().catch(() => {});
+    }, 500);
+    if (this.flushTimer && typeof this.flushTimer.unref === 'function') {
+      this.flushTimer.unref();
+    }
+
+    if (typeof app?.on === 'function') {
+      app.on('will-quit', () => {
+        this.flushSync();
+      });
     }
 
     this.interceptConsole();
@@ -160,31 +186,76 @@ export class LoggerService {
       this.ringBuffer.shift();
     }
 
-    this.writeToDisk(entry);
+    this.queueLine(entry);
     return entry;
   }
 
   /**
-   * Grava a entrada no arquivo rotativo
+   * Enfileira linha no buffer em memória para escrita assíncrona periódica
    */
-  private writeToDisk(entry: LogEntry) {
+  private queueLine(entry: LogEntry) {
     if (!this.logFilePath) return;
+    const line = `[${entry.timestamp}] [${entry.level.toUpperCase()}] [${entry.module}] ${entry.message}${
+      entry.source ? ` (${entry.source}:${entry.line || 0})` : ''
+    }\n`;
+    this.pendingLines.push(line);
+  }
+
+  /**
+   * Grava as linhas acumuladas de forma assíncrona sem bloquear o event loop
+   */
+  public async flush(): Promise<void> {
+    if (this.pendingLines.length === 0 || !this.logFilePath || this.isFlushing) return;
+    this.isFlushing = true;
+    const batch = this.pendingLines;
+    this.pendingLines = [];
+    const text = batch.join('');
+    const byteLength = Buffer.byteLength(text, 'utf-8');
+
     try {
-      const line = `[${entry.timestamp}] [${entry.level.toUpperCase()}] [${entry.module}] ${entry.message}${
-        entry.source ? ` (${entry.source}:${entry.line || 0})` : ''
-      }\n`;
+      await fs.promises.appendFile(this.logFilePath, text, 'utf-8');
+      this.currentFileSizeBytes += byteLength;
 
-      fs.appendFileSync(this.logFilePath, line, 'utf-8');
-
-      // Rotação simples se o arquivo passar de 5MB
-      if (fs.existsSync(this.logFilePath)) {
-        const stat = fs.statSync(this.logFilePath);
-        if (stat.size > 5 * 1024 * 1024) {
-          const oldPath = `${this.logFilePath}.old`;
-          if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-          fs.renameSync(this.logFilePath, oldPath);
-        }
+      if (this.currentFileSizeBytes > 5 * 1024 * 1024) {
+        this.rotateSync();
       }
+    } catch {
+      if (this.pendingLines.length < 5000) {
+        this.pendingLines.unshift(...batch);
+      }
+    } finally {
+      this.isFlushing = false;
+    }
+  }
+
+  /**
+   * Gravação síncrona de emergência (acionada no will-quit ou testes)
+   */
+  public flushSync(): void {
+    if (this.pendingLines.length === 0 || !this.logFilePath) return;
+    const batch = this.pendingLines;
+    this.pendingLines = [];
+    const text = batch.join('');
+    const byteLength = Buffer.byteLength(text, 'utf-8');
+
+    try {
+      fs.appendFileSync(this.logFilePath, text, 'utf-8');
+      this.currentFileSizeBytes += byteLength;
+
+      if (this.currentFileSizeBytes > 5 * 1024 * 1024) {
+        this.rotateSync();
+      }
+    } catch {}
+  }
+
+  private rotateSync(): void {
+    try {
+      const oldPath = `${this.logFilePath}.old`;
+      if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+      if (fs.existsSync(this.logFilePath)) {
+        fs.renameSync(this.logFilePath, oldPath);
+      }
+      this.currentFileSizeBytes = 0;
     } catch {}
   }
 

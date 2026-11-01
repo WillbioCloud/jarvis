@@ -178,6 +178,14 @@ async function runStage4Tests() {
   const limit5 = logger.getTail({ limit: 5 });
   assert(limit5.length === 5, 'Filtro por limit: 5 retorna exatamente 5 entradas');
 
+  // Teste de escrita assíncrona/sem bloqueio e flush
+  logger.appendEntry('info', 'ASYNC_FLUSH', 'Mensagem para teste de flush assíncrono');
+  logger.flushSync();
+  const summaryForFlush = logger.getSummary();
+  assert(fs.existsSync(summaryForFlush.logFilePath), 'Arquivo de log em disco foi atualizado pelo flush');
+  const logFileContent = fs.readFileSync(summaryForFlush.logFilePath, 'utf-8');
+  assert(logFileContent.includes('Mensagem para teste de flush assíncrono'), 'Linha acumulada gravada com sucesso em disco após flush');
+
   // ---------------------------------------------------------
   // 4. Resumo e Diagnóstico de Falhas Recentes
   // ---------------------------------------------------------
