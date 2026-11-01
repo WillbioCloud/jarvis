@@ -27,6 +27,15 @@ console.log('[ENV] SERPER_API_KEY:', process.env.SERPER_API_KEY ? `OK (${process
 console.log('[ENV] GROQ_API_KEY:', process.env.GROQ_API_KEY ? `OK (${process.env.GROQ_API_KEY.length} chars)` : 'AUSENTE');
 console.log('[ENV] SPOTIFY_CLIENT_ID:', process.env.SPOTIFY_CLIENT_ID ? `OK (${process.env.SPOTIFY_CLIENT_ID.length} chars)` : 'AUSENTE');
 
+// Captura de falhas não tratadas no processo principal
+process.on('uncaughtException', (err: any) => {
+  console.error('[FATAL] uncaughtException no processo principal:', err?.stack || err);
+});
+
+process.on('unhandledRejection', (reason: any) => {
+  console.error('[FATAL] unhandledRejection no processo principal:', reason?.stack || reason);
+});
+
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
@@ -167,6 +176,10 @@ function createMainWindow(): BrowserWindow {
   // Encaminha logs e erros do renderer para o subsistema unificado de observabilidade
   win.webContents.on('console-message', (event: any, ...args: any[]) => {
     logger.handleConsoleMessage(event, ...args);
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[CRASH] Renderer process gone (reason: ${details.reason}, exitCode: ${details.exitCode})`);
   });
 
   win.once('ready-to-show', () => {
@@ -1202,6 +1215,10 @@ app.whenReady().then(() => {
       mainWindow.focus();
     }
   });
+});
+
+app.on('child-process-gone', (_event, details) => {
+  console.warn(`[CRASH] Child process gone (type: ${details.type}, name: ${details.name || 'unnamed'}, reason: ${details.reason}, exitCode: ${details.exitCode})`);
 });
 
 app.on('will-quit', () => {
