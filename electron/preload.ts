@@ -294,6 +294,12 @@ const electronAPI = {
     return () => ipcRenderer.removeListener('notes:panel-open', handler);
   },
 
+  onApinexQuotaExhausted: (callback: (data: any) => void) => {
+    const handler = (_event: any, data: any) => callback(data);
+    ipcRenderer.on('apinex:quota-exhausted', handler);
+    return () => ipcRenderer.removeListener('apinex:quota-exhausted', handler);
+  },
+
   openImagePanel: (): Promise<any> => ipcRenderer.invoke('window:open-image-panel'),
   closeImagePanel: (): Promise<any> => ipcRenderer.invoke('window:close-image-panel'),
   onImagePanelOpen: (cb: (open: boolean) => void) => {

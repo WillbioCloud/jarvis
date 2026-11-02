@@ -90,6 +90,7 @@ export interface ElectronAPI {
   openNotesPanel?: () => Promise<any>;
   closeNotesPanel?: () => Promise<any>;
   onNotesPanelOpen?: (cb: (open: boolean) => void) => () => void;
+  onApinexQuotaExhausted?: (callback: (data: any) => void) => () => void;
   openImagePanel?: () => Promise<any>;
   closeImagePanel?: () => Promise<any>;
   onImagePanelOpen?: (cb: (open: boolean) => void) => () => void;

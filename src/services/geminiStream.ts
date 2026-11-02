@@ -3160,6 +3160,12 @@ export class JarvisStreamService {
           }
         }
         if (streamError) {
+          if (/402|429|quota|cota|balance|insufficient/i.test(streamError)) {
+            console.warn('[Apinex Quota] Cota diária esgotada detectada no streamFromApinex.');
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('jarvis:apinex-quota-exhausted'));
+            }
+          }
           throw new Error(streamError);
         }
         return;
@@ -3316,6 +3322,12 @@ export class JarvisStreamService {
           }
         }
         if (streamError) {
+          if (/402|429|quota|cota|balance|insufficient/i.test(streamError)) {
+            console.warn('[Apinex Quota] Cota diária esgotada detectada no streamFromApinex.');
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('jarvis:apinex-quota-exhausted'));
+            }
+          }
           throw new Error(streamError);
         }
         return;

@@ -79,6 +79,7 @@ export default function App() {
   const [foundImages, setFoundImages] = useState<{ url: string }[]>([]);
   const [lastImageQuery, setLastImageQuery] = useState('');
   const [isImagePanelOpen, setIsImagePanelOpen] = useState(false);
+  const [isApinexQuotaExhausted, setIsApinexQuotaExhausted] = useState(false);
   const pendingImagesRef = useRef<string[]>([]);
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -138,6 +139,24 @@ export default function App() {
       unsubscribe();
       window.removeEventListener('jarvis:memory-updated', refreshMemoryState);
       if (cleanupIpc) cleanupIpc();
+    };
+  }, []);
+
+  // Monitoramento de esgotamento de cota da Apinex (Etapa 4.3.B1)
+  useEffect(() => {
+    const handleApinexQuota = () => {
+      console.log('[UI] Apinex sem cota hoje: exibindo aviso para resgate no site.');
+      setIsApinexQuotaExhausted(true);
+    };
+
+    window.addEventListener('jarvis:apinex-quota-exhausted', handleApinexQuota);
+    let cleanupIpc: (() => void) | undefined;
+    if (window.electronAPI?.onApinexQuotaExhausted) {
+      cleanupIpc = window.electronAPI.onApinexQuotaExhausted(handleApinexQuota);
+    }
+    return () => {
+      window.removeEventListener('jarvis:apinex-quota-exhausted', handleApinexQuota);
+      cleanupIpc?.();
     };
   }, []);
 
@@ -1295,6 +1314,38 @@ export default function App() {
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Confirmar Exclusão</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Aviso de Esgotamento de Cota Apinex (Etapa 4.3.B1) */}
+            {isApinexQuotaExhausted && (
+              <div className="no-drag mx-4 mt-2 p-2.5 rounded-xl bg-amber-950/80 border border-amber-500/50 shadow-lg flex items-center justify-between gap-3 animate-in fade-in shrink-0 z-10">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                    <Cpu className="w-3.5 h-3.5" />
+                  </div>
+                  <span className="text-xs font-medium text-amber-200">
+                    Apinex sem cota hoje: resgate no site
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => {
+                      const claimUrl = 'https://apinex.dev/dashboard/claim';
+                      window.electronAPI?.openBrowser?.(claimUrl);
+                    }}
+                    className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition cursor-pointer"
+                  >
+                    Resgatar
+                  </button>
+                  <button
+                    onClick={() => setIsApinexQuotaExhausted(false)}
+                    className="text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
+                    title="Fechar aviso"
+                  >
+                    ✕
                   </button>
                 </div>
               </div>

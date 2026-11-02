@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker } from 'electron';
+import { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import http from 'http';
@@ -915,6 +915,11 @@ function setupIPC() {
             const errText = await res.text();
             console.warn(`[Apinex] Modelo ${targetModel} retornou status ${res.status}: ${errText.slice(0, 100)}`);
             lastError = `Apinex ${targetModel} HTTP ${res.status}: ${errText.slice(0, 100)}`;
+            const isQuotaExhausted = res.status === 402 || res.status === 429 || /quota|cota|balance|insufficient|esgotad/i.test(errText);
+            if (isQuotaExhausted) {
+              console.warn('[Apinex Quota] Cota diária da Apinex esgotada. Notificando UI.');
+              event.sender.send('apinex:quota-exhausted', { status: res.status, error: errText.slice(0, 150) });
+            }
             continue; // Rotação automática para o próximo modelo gratuito
           }
 
@@ -969,6 +974,10 @@ function setupIPC() {
     }
 
     if (!success && !controller.signal.aborted) {
+      if (/402|429|quota|cota|balance|insufficient/i.test(lastError)) {
+        console.warn('[Apinex Quota] Falha final por esgotamento de cota da Apinex. Notificando UI.');
+        event.sender.send('apinex:quota-exhausted', { error: lastError });
+      }
       event.sender.send(channel, { error: lastError });
     }
   });
@@ -1308,6 +1317,32 @@ app.whenReady().then(() => {
   // Executa checagem de 30 dias na inicialização e a cada 4 horas em segundo plano
   check30DayMemoryLifecycle();
   setInterval(check30DayMemoryLifecycle, 4 * 60 * 60 * 1000);
+
+  // Etapa 4.3.B1: Notificação diária às 08:00 para resgatar tokens Apinex
+  let lastApinexClaimNotifDay = -1;
+  function checkDailyApinexClaim() {
+    const now = new Date();
+    const currentDay = now.getDate();
+    if (now.getHours() >= 8 && lastApinexClaimNotifDay !== currentDay) {
+      lastApinexClaimNotifDay = currentDay;
+      const claimUrl = process.env.APINEX_CLAIM_URL?.trim() || 'https://apinex.dev/dashboard/claim';
+      console.log(`[Apinex Notification] Disparando lembrete diário das 08:00 para resgate de tokens (${claimUrl}).`);
+      if (Notification.isSupported()) {
+        const notif = new Notification({
+          title: 'J.A.R.V.I.S. — Resgatar Tokens Apinex',
+          body: 'Senhor, lembrete diário para resgatar sua cota gratuita de tokens na plataforma Apinex.',
+          icon: getTrayIcon(),
+        });
+        notif.on('click', () => {
+          shell.openExternal(claimUrl);
+        });
+        notif.show();
+      }
+    }
+  }
+
+  checkDailyApinexClaim();
+  setInterval(checkDailyApinexClaim, 15 * 60 * 1000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
