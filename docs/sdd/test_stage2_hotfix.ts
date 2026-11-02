@@ -8,15 +8,18 @@ import fs from 'fs';
 import path from 'path';
 
 // Mock do ambiente Electron e window para execução headless em Node
+const stage2NotesStore: any[] = [];
 (global as any).window = {
   electronAPI: {
     notesCreate: async (note: any) => {
       if (note.title === 'SIMULATE_FAIL') {
         return { success: false, error: 'Erro simulado: permissão negada no disco.' };
       }
-      return { success: true, id: 'note-123' };
+      const created = { id: 'note-123', title: note.title, content: note.content, kind: note.kind };
+      stage2NotesStore.push(created);
+      return { success: true, id: 'note-123', note: created };
     },
-    notesList: async () => [],
+    notesList: async () => [...stage2NotesStore],
     getConfig: async () => ({}),
   },
   dispatchEvent: () => {},

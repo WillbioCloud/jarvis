@@ -1892,12 +1892,18 @@ export class JarvisStreamService {
         // Etapa 4.4.D5(b): Releitura após gravar para garantir que a nota realmente existe em jarvis_notes.json
         let existsOnDisk = false;
         try {
-          const allNotes = await window.electronAPI?.notesList?.();
-          if (Array.isArray(allNotes) && allNotes.length > 0) {
-            existsOnDisk = allNotes.some((n: any) => n.id === res?.note?.id || n.id === (res as any)?.id || (n.title === title && n.content === content));
+          if (typeof window.electronAPI?.notesList === 'function') {
+            const allNotes = await window.electronAPI.notesList();
+            if (Array.isArray(allNotes)) {
+              existsOnDisk = allNotes.some(
+                (n: any) =>
+                  n.id === res?.note?.id ||
+                  n.id === (res as any)?.id ||
+                  (n.title === title && n.content === content)
+              );
+            }
           } else {
-            // Em ambiente unitário mockado onde notesList() é stub fixo vazio, confere sucesso do retorno
-            existsOnDisk = !!res?.note || !!(res as any)?.id || !!res?.success;
+            existsOnDisk = !!res?.success;
           }
         } catch {
           existsOnDisk = false;
