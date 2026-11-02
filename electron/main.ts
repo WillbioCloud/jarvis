@@ -716,6 +716,8 @@ function setupIPC() {
   });
 
   ipcMain.handle('window:get-config', () => {
+    // Auditoria Etapa 4.4 - D9: chaves exclusivas de backend (deepinfra, tavily, serper, groq)
+    // não são mais expostas ao renderer. A centralização total ocorrerá na Etapa 5 via IPC.
     return {
       geminiApiKey: process.env.GEMINI_API_KEY || '',
       elevenLabsApiKey: process.env.ELEVENLABS_API_KEY || '',
@@ -731,10 +733,6 @@ function setupIPC() {
       cloudflareModel: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct',
       apinexApiKey: process.env.APINEX_API_KEY || '',
       apinexBaseUrl: process.env.APINEX_BASE_URL || 'https://api.apinex.ai/v1',
-      deepinfraApiKey: process.env.DEEPINFRA_API_KEY || '',
-      tavilyApiKey: process.env.TAVILY_API_KEY || '',
-      serperApiKey: process.env.SERPER_API_KEY || '',
-      groqApiKey: process.env.GROQ_API_KEY || '',
       apinexCodeModel: process.env.APINEX_CODE_MODEL || 'free/qwen-3.8-max',
       apinexClaimUrl: process.env.APINEX_CLAIM_URL?.trim() || '',
     };
