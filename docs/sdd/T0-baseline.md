@@ -34,13 +34,35 @@
 ### A. Medições Reais Ponta a Ponta do App Real (Baseline Oficial - 01/11/2026)
 *Medições instrumentadas com `performance.now()` nas rotas `streamQuery` e `streamAudioQuery` do app real (`geminiStream.ts`), extraídas diretamente das linhas `[PERF]` gravadas no arquivo de log oficial `jarvis.log` no Windows (5 turnos de texto e 5 de voz, com conexões frias e quentes):*
 
+> **Nota Metodológica:** Os dados do item B (Benchmark de Teto) vêm do harness de teste em Node (`measure_latency.ts`). No app real, a métrica `"1º Token LLM (Modo Voz)"` mede a latência total desde o término da gravação vocal até a emissão do 1º token gerado pelo modelo, englobando explicitamente o tempo de processamento do STT Whisper (Groq/Cloudflare) acrescido do tempo de resposta do LLM: `Tempo Total = Tempo(STT) + Tempo(LLM)`.
+
 | Componente / Fluxo (App Real) | Mediana Real | Pior Caso (Frio/Pico) | Detalhes e Observações |
 |---|---|---|---|
 | **STT Whisper (Voz no App)** | **446 ms** | **815 ms** | Pipeline do app real via proxy Groq/Cloudflare (áudio do microfone). |
 | **LLM (1º Token - Modo Texto)** | **1.592 ms** | **2.155 ms** | Executado no app real com PromptBuilder estruturado, tool detection e histórico. |
-| **LLM (1º Token - Modo Voz)** | **1.873 ms** | **3.222 ms** | Executado no app real após STT, com diretivas de interrupção e prompt completo. |
+| **LLM (1º Token - Modo Voz)** | **1.873 ms** | **3.222 ms** | Executado no app real após STT, incluindo STT (~450-800ms) + 1º token LLM (~1000-1400ms). |
 | **Latência REAL da 1ª Fala (Modo Texto)** | **2.163 ms** | **2.668 ms** | Envio do texto -> 1º token LLM -> 1º chunk de áudio ElevenLabs WebSocket tocando. |
 | **Latência REAL da 1ª Fala (Modo Voz)** | **2.342 ms** | **4.258 ms** | Fim da fala -> STT Whisper -> 1º token LLM -> 1º áudio ElevenLabs tocando. |
+
+#### Amostras Brutas de [PERF] Extraídas Diretamente do `jarvis.log` do Electron Real:
+
+**5 Turnos Reais em Modo Texto (`jarvis.log`):**
+```log
+[2026-11-01T21:47:34.768Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1592.1ms (Modo Texto)
+[2026-11-01T21:47:35.306Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2129.9ms (Modo Texto, ponta a ponta)
+[2026-11-01T21:47:37.883Z] [INFO] [MAIN] [PERF] 1º Token LLM: 2155.4ms (Modo Texto)
+[2026-11-01T21:47:38.397Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2668.5ms (Modo Texto, ponta a ponta)
+[2026-11-01T21:47:40.950Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1293.7ms (Modo Texto)
+```
+
+**5 Turnos Reais em Modo Voz (`jarvis.log`):**
+```log
+[2026-11-02T01:48:29.613Z] [INFO] [RENDERER] [PERF] STT Transcrição: 671.0ms (Modo Voz)
+[2026-11-02T01:48:30.878Z] [INFO] [RENDERER] [PERF] 1º Token LLM: 1935.9ms (STT: 671.0ms, LLM: 1264.9ms) (Modo Voz)
+[2026-11-02T01:48:31.597Z] [INFO] [RENDERER] [PERF] 1º Áudio Tocando: 2654.8ms (Modo Voz, ponta a ponta)
+[2026-11-02T01:48:41.468Z] [INFO] [RENDERER] [PERF] 1º Token LLM: 1950.7ms (STT: 455.3ms, LLM: 1495.4ms) (Modo Voz)
+[2026-11-02T01:48:41.979Z] [INFO] [RENDERER] [PERF] 1º Áudio Tocando: 2461.7ms (Modo Voz, ponta a ponta)
+```
 
 ### B. Benchmark de Teto de API (Isolado sem Overhead do App)
 *Medido via `docs/sdd/measure_latency.ts` (sem prompt completo do app, TTS REST direto, STT com WAV sintético só Groq):*
