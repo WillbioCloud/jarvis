@@ -160,6 +160,7 @@ export class WakeWordService {
   private useNativeSentinel = false;
   private mediaStream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
+  private sourceNode: MediaStreamAudioSourceNode | null = null;
   private analyser: AnalyserNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
   private pcmRingBuffers: Float32Array[] = [];
@@ -353,11 +354,21 @@ export class WakeWordService {
         });
       }
 
-      const source = this.audioContext.createMediaStreamSource(this.mediaStream);
+      // Desconecta nós de áudio anteriores para prevenir vazamento de memória Web Audio (D8)
+      if (this.sourceNode) {
+        try { this.sourceNode.disconnect(); } catch {}
+        this.sourceNode = null;
+      }
+      if (this.analyser) {
+        try { this.analyser.disconnect(); } catch {}
+        this.analyser = null;
+      }
+
+      this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
       this.analyser = this.audioContext.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.2;
-      source.connect(this.analyser);
+      this.sourceNode.connect(this.analyser);
 
       this.vad = new SentinelVADStateMachine({
         onSpeechValid: async (speechDurationMs) => {
@@ -398,7 +409,7 @@ export class WakeWordService {
         }
       };
 
-      source.connect(this.scriptNode);
+      this.sourceNode.connect(this.scriptNode);
       const silentGain = this.audioContext.createGain();
       silentGain.gain.value = 0;
       this.scriptNode.connect(silentGain);
@@ -520,6 +531,14 @@ export class WakeWordService {
       try { this.scriptNode.disconnect(); } catch {}
       this.scriptNode = null;
     }
+    if (this.sourceNode) {
+      try { this.sourceNode.disconnect(); } catch {}
+      this.sourceNode = null;
+    }
+    if (this.analyser) {
+      try { this.analyser.disconnect(); } catch {}
+      this.analyser = null;
+    }
     this.pcmRingBuffers = [];
     this.isRunning = false;
   }
@@ -589,6 +608,8 @@ export class WakeWordService {
       try { this.mediaStream?.getTracks().forEach(t => t.stop()); } catch {}
       this.mediaStream = null;
       if (this.scriptNode) { try { this.scriptNode.disconnect(); } catch {}; this.scriptNode = null; }
+      if (this.sourceNode) { try { this.sourceNode.disconnect(); } catch {}; this.sourceNode = null; }
+      if (this.analyser) { try { this.analyser.disconnect(); } catch {}; this.analyser = null; }
       if (this.audioContext && this.audioContext.state !== 'closed') {
         try { this.audioContext.close(); } catch {}
       }
@@ -624,6 +645,14 @@ export class WakeWordService {
       osc.stop(now + 0.3);
       setTimeout(() => ctx.close().catch(() => {}), 400);
     } catch {}
+  }
+
+  public getSourceNode(): MediaStreamAudioSourceNode | null {
+    return this.sourceNode;
+  }
+
+  public getAnalyserNode(): AnalyserNode | null {
+    return this.analyser;
   }
 }
 

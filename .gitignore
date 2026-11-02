@@ -3,3 +3,5 @@ dist/
 dist-electron/
 .env
 .env.local
+apps.json
+jarvis_*.json
