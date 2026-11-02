@@ -80,6 +80,7 @@ export default function App() {
   const [lastImageQuery, setLastImageQuery] = useState('');
   const [isImagePanelOpen, setIsImagePanelOpen] = useState(false);
   const [isApinexQuotaExhausted, setIsApinexQuotaExhausted] = useState(false);
+  const [apinexClaimUrl, setApinexClaimUrl] = useState<string>('');
   const pendingImagesRef = useRef<string[]>([]);
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -142,8 +143,12 @@ export default function App() {
     };
   }, []);
 
-  // Monitoramento de esgotamento de cota da Apinex (Etapa 4.3.B1)
+  // Monitoramento de esgotamento de cota da Apinex (Etapa 4.3.B1 / 4.4.D4)
   useEffect(() => {
+    window.electronAPI?.getConfig?.().then((cfg) => {
+      if (cfg?.apinexClaimUrl) setApinexClaimUrl(cfg.apinexClaimUrl);
+    });
+
     const handleApinexQuota = () => {
       console.log('[UI] Apinex sem cota hoje: exibindo aviso para resgate no site.');
       setIsApinexQuotaExhausted(true);
@@ -1331,15 +1336,16 @@ export default function App() {
                   </span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => {
-                      const claimUrl = 'https://apinex.dev/dashboard/claim';
-                      window.electronAPI?.openBrowser?.(claimUrl);
-                    }}
-                    className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition cursor-pointer"
-                  >
-                    Resgatar
-                  </button>
+                  {apinexClaimUrl && (
+                    <button
+                      onClick={() => {
+                        window.electronAPI?.openBrowser?.(apinexClaimUrl);
+                      }}
+                      className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition cursor-pointer"
+                    >
+                      Resgatar
+                    </button>
+                  )}
                   <button
                     onClick={() => setIsApinexQuotaExhausted(false)}
                     className="text-slate-400 hover:text-white text-xs px-1 cursor-pointer"

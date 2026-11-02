@@ -736,6 +736,7 @@ function setupIPC() {
       serperApiKey: process.env.SERPER_API_KEY || '',
       groqApiKey: process.env.GROQ_API_KEY || '',
       apinexCodeModel: process.env.APINEX_CODE_MODEL || 'free/qwen-3.8-max',
+      apinexClaimUrl: process.env.APINEX_CLAIM_URL?.trim() || '',
     };
   });
 
@@ -1350,31 +1351,36 @@ app.whenReady().then(() => {
   check30DayMemoryLifecycle();
   setInterval(check30DayMemoryLifecycle, 4 * 60 * 60 * 1000);
 
-  // Etapa 4.3.B1: Notificação diária às 08:00 para resgatar tokens Apinex
-  let lastApinexClaimNotifDay = -1;
-  function checkDailyApinexClaim() {
-    const now = new Date();
-    const currentDay = now.getDate();
-    if (now.getHours() >= 8 && lastApinexClaimNotifDay !== currentDay) {
-      lastApinexClaimNotifDay = currentDay;
-      const claimUrl = process.env.APINEX_CLAIM_URL?.trim() || 'https://apinex.dev/dashboard/claim';
-      console.log(`[Apinex Notification] Disparando lembrete diário das 08:00 para resgate de tokens (${claimUrl}).`);
-      if (Notification.isSupported()) {
-        const notif = new Notification({
-          title: 'J.A.R.V.I.S. — Resgatar Tokens Apinex',
-          body: 'Senhor, lembrete diário para resgatar sua cota gratuita de tokens na plataforma Apinex.',
-          icon: getTrayIcon(),
-        });
-        notif.on('click', () => {
-          shell.openExternal(claimUrl);
-        });
-        notif.show();
+  // Etapa 4.3.B1 / 4.4.D4: Notificação diária às 08:00 para resgatar tokens Apinex (apenas se APINEX_CLAIM_URL configurada)
+  const apinexClaimUrl = process.env.APINEX_CLAIM_URL?.trim();
+  if (!apinexClaimUrl) {
+    console.log('[Apinex Notification] APINEX_CLAIM_URL não configurada; notificação diária de resgate desativada.');
+  } else {
+    const validClaimUrl: string = apinexClaimUrl;
+    let lastApinexClaimNotifDay = -1;
+    function checkDailyApinexClaim() {
+      const now = new Date();
+      const currentDay = now.getDate();
+      if (now.getHours() >= 8 && lastApinexClaimNotifDay !== currentDay) {
+        lastApinexClaimNotifDay = currentDay;
+        console.log(`[Apinex Notification] Disparando lembrete diário das 08:00 para resgate de tokens (${validClaimUrl}).`);
+        if (Notification.isSupported()) {
+          const notif = new Notification({
+            title: 'J.A.R.V.I.S. — Resgatar Tokens Apinex',
+            body: 'Senhor, lembrete diário para resgatar sua cota gratuita de tokens na plataforma Apinex.',
+            icon: getTrayIcon(),
+          });
+          notif.on('click', () => {
+            shell.openExternal(validClaimUrl);
+          });
+          notif.show();
+        }
       }
     }
-  }
 
-  checkDailyApinexClaim();
-  setInterval(checkDailyApinexClaim, 15 * 60 * 1000);
+    checkDailyApinexClaim();
+    setInterval(checkDailyApinexClaim, 15 * 60 * 1000);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

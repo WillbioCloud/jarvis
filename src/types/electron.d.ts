@@ -18,6 +18,7 @@ export interface ElectronAPIConfig {
   tavilyApiKey?: string;
   serperApiKey?: string;
   groqApiKey?: string;
+  apinexClaimUrl?: string;
 }
 
 export interface ToolResult<T = unknown> {
