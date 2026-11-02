@@ -53,7 +53,15 @@ export function createNote(
   const notes = loadNotes();
   notes.unshift(note); // mais recentes primeiro
   saveNotes(notes);
-  console.log(`[Notes] ✅ Criada: "${title}" (${note.kind}, ${note.content.length} chars)`);
+  // Releitura do disco para assegurar que a nota foi persistida em jarvis_notes.json (Etapa 4.4 - D5)
+  const verified = loadNotes();
+  const exists = verified.some((n) => n.id === note.id);
+  if (!exists) {
+    console.error(`[Notes] ❌ Erro de persistência: nota "${title}" não encontrada em jarvis_notes.json após gravação!`);
+    throw new Error('Falha de integridade: a nota não pôde ser gravada no disco');
+  }
+
+  console.log(`[Notes] ✅ Criada e confirmada em disco: "${title}" (${note.kind}, ${note.content.length} chars)`);
   const win = mainWindowGetter();
   if (win && !win.isDestroyed()) {
     win.webContents.send('notes:updated', loadNotes());
@@ -100,8 +108,12 @@ export function registerNotesIPC(
   ipc.handle('notes:get', (_e, id: string) => loadNotes().find((n) => n.id === id) || null);
 
   ipc.handle('notes:create', (_e, input: { title: string; content: string; kind?: NoteKind }) => {
-    const note = createNote(input, mainWindow);
-    return { success: true, note };
+    try {
+      const note = createNote(input, mainWindow);
+      return { success: true, note };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Falha ao gravar nota no disco' };
+    }
   });
 
   ipc.handle('notes:update', (_e, id: string, patch: Partial<Note>) => {

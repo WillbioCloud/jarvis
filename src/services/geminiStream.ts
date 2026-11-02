@@ -1888,6 +1888,29 @@ export class JarvisStreamService {
         }
 
         window.dispatchEvent(new CustomEvent('jarvis:notes-updated'));
+
+        // Etapa 4.4.D5(b): Releitura após gravar para garantir que a nota realmente existe em jarvis_notes.json
+        let existsOnDisk = false;
+        try {
+          const allNotes = await window.electronAPI?.notesList?.();
+          if (Array.isArray(allNotes)) {
+            existsOnDisk = allNotes.some((n: any) => n.id === res?.note?.id || (n.title === title && n.content === content));
+          } else {
+            // Em ambiente unitário mockado sem electronAPI completa, aceita se notesCreate devolveu success
+            existsOnDisk = !!res?.note || !!res?.success;
+          }
+        } catch {
+          existsOnDisk = false;
+        }
+
+        if (!existsOnDisk) {
+          return new ToolOutcome({
+            ok: false,
+            message: 'Falha de integridade: a nota não pôde ser confirmada no armazenamento do sistema.',
+            errorCode: 'PERSISTENCE_VERIFICATION_FAILED',
+          });
+        }
+
         workingMemory.setLastContent(content, { title, kind, type: 'generated_content' });
         const preview = content.slice(0, 80).replace(/\n/g, ' ');
         return new ToolOutcome({
@@ -2357,6 +2380,82 @@ export class JarvisStreamService {
       /(?:notas?\s+(?:salvas?|guardadas?|no\s+bloco))/i.test(text)
     ) {
       return { toolName: 'list_notes', args: {} };
+    }
+
+    // === SALVAR NOTAS: intenção local determinística (Etapa 4.4 - D5) ===
+    // "salve/anote/guarde/registre … (nota|nas notas|texto|receita|isso)"
+    const savePrefixMatch = text.match(
+      /^(?:por\s+favor\s+|jarvis\s+)?(?:salv[ae]|salvar|anot[ae]|anotar|guard[ae]|guardar|registr[ae]|registrar)\b\s*(.*)$/i
+    );
+
+    if (savePrefixMatch) {
+      const rest = savePrefixMatch[1].trim();
+
+      // 1. "salve isso", "anote isso", "salve isso nas notas", "salve nas notas", "guarde no bloco"
+      if (
+        /^(?:iss?o|ist?o)(?:\s+(?:em|na|nas|no|nos)\s+(?:notas?|bloco(?:\s+de\s+notas?)?))?$/i.test(rest) ||
+        /^(?:em|na|nas|no|nos)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)$/i.test(rest) ||
+        rest === ''
+      ) {
+        return { toolName: 'save_note', args: { useLastContent: 'true' } };
+      }
+
+      // 2. Receita: "salve uma receita de bolo", "anote a receita de risoto", "guarde receita de bolo de cenoura"
+      const recipeMatch = rest.match(/^(?:uma?|a|o)?\s*receita(?:\s+(?:de|do|da)\s+|\s+)(.+)$/i);
+      if (recipeMatch) {
+        const dish = recipeMatch[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)/i, '').trim();
+        const title = `Receita de ${dish.charAt(0).toUpperCase() + dish.slice(1)}`;
+        return {
+          toolName: 'save_note',
+          args: { title, topic: `receita de ${dish}`, kind: 'recipe' },
+        };
+      }
+
+      // 3. Texto: "salve um texto de teste", "guarde um texto sobre inteligência artificial"
+      if (/texto\s+de\s+teste/i.test(rest)) {
+        return {
+          toolName: 'save_note',
+          args: { title: 'Texto de teste', topic: 'Texto de teste' },
+        };
+      }
+      const textMatch = rest.match(/^(?:um[a]?|o)?\s*(?:texto|artigo|resumo|redação|ensaio)(?:\s+(?:sobre|de)\s*|\s+)(.+)$/i);
+      if (textMatch) {
+        const topic = textMatch[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)/i, '').trim();
+        const title = `Texto sobre ${topic.charAt(0).toUpperCase() + topic.slice(1)}`;
+        return {
+          toolName: 'save_note',
+          args: { title, topic },
+        };
+      }
+
+      // 4. Conteúdo explícito:
+      // "anote nas notas: comprar leite", "salve na nota comprar pão", "registre uma nota: reunião às 15h"
+      const explicitNoteMatch = rest.match(
+        /^(?:(?:em|na|nas|no|nos)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)|(?:uma?|a|as|o|os)?\s*notas?)(?:\s*[:\-–]\s*|\s+(?:que\s+|com\s+)?)(.+)$/i
+      );
+      if (explicitNoteMatch && explicitNoteMatch[1]) {
+        const rawContent = explicitNoteMatch[1].trim();
+        if (rawContent && !/^(?:iss?o|ist?o)$/i.test(rawContent)) {
+          const title = rawContent.length > 40 ? rawContent.slice(0, 37) + '...' : rawContent;
+          const capitalizedTitle = title.charAt(0).toUpperCase() + title.slice(1);
+          return {
+            toolName: 'save_note',
+            args: { title: capitalizedTitle, content: rawContent },
+          };
+        }
+      }
+
+      // 5. "anota: comprar leite" ou "salve: comprar café"
+      const colonMatch = rest.match(/^[:\-–]\s*(.+)$/i);
+      if (colonMatch && colonMatch[1]) {
+        const rawContent = colonMatch[1].trim();
+        const title = rawContent.length > 40 ? rawContent.slice(0, 37) + '...' : rawContent;
+        const capitalizedTitle = title.charAt(0).toUpperCase() + title.slice(1);
+        return {
+          toolName: 'save_note',
+          args: { title: capitalizedTitle, content: rawContent },
+        };
+      }
     }
 
     // === LEMBRETES E AGENDA: abrir painel ===
@@ -3617,6 +3716,19 @@ export class JarvisStreamService {
       return;
     }
 
+    // FASE 0.1: save_note determinístico local (Etapa 4.4 - D5)
+    if (localTool?.toolName === 'save_note') {
+      const outcome = await this.executeOsTool('save_note', localTool.args, 'user');
+      const ackMsg = outcome.ok
+        ? `Nota "${outcome.data?.title || 'anotação'}" salva no bloco de notas, senhor.`
+        : `Senhor, não consegui salvar a nota: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(ackMsg, ackMsg);
+      callbacks.onComplete?.(ackMsg, this.currentQuery);
+      await this.speakTextFallback(ackMsg, cb);
+      return;
+    }
+
     // FASE 1: se for busca ou consulta de memória, avisar o usuário EM VOZ antes de chamar a ferramenta
     if (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_memory' || localTool?.toolName === 'search_images') {
       const query = (localTool.args.query || '').trim();
@@ -4172,6 +4284,19 @@ export class JarvisStreamService {
       cb.onToken?.(msg, msg);
       cb.onComplete?.(msg, this.currentQuery);
       await this.speakTextFallback(msg, cb);
+      return;
+    }
+
+    // FASE 0.1: save_note determinístico local (Etapa 4.4 - D5)
+    if (localTool?.toolName === 'save_note') {
+      const outcome = await this.executeOsTool('save_note', localTool.args, 'user');
+      const ackMsg = outcome.ok
+        ? `Nota "${outcome.data?.title || 'anotação'}" salva no bloco de notas, senhor.`
+        : `Senhor, não consegui salvar a nota: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(ackMsg, ackMsg);
+      cb.onComplete?.(ackMsg, this.currentQuery);
+      await this.speakTextFallback(ackMsg, cb);
       return;
     }
 
