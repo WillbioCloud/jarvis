@@ -1030,13 +1030,23 @@ function setupIPC() {
           task: 'transcribe',
           language: 'pt',
           vad_filter: true,
-          initial_prompt: 'Conversa em português brasileiro com o assistente Jarvis.',
+          initial_prompt: 'Conversa em português brasileiro.',
         }),
       });
 
       if (cfRes.ok) {
         const data: any = await cfRes.json();
-        const t = data?.result?.text?.trim() || '';
+        let t = data?.result?.text?.trim() || '';
+        // Rejeita saída que contenha o initial_prompt ou alucinações derivadas dele
+        if (
+          t &&
+          (t.toLowerCase().includes('conversa em portugues brasileiro') ||
+            t.toLowerCase().includes('conversa em português brasileiro') ||
+            t.toLowerCase().includes('assistente jarvis'))
+        ) {
+          console.warn('[Cloudflare STT] Transcrição continha alucinação do initial_prompt. Descartada.');
+          t = '';
+        }
         const durMs = Date.now() - tStart;
         if (t) {
           console.log(`[Cloudflare STT] Transcrição concluída: ${t.length} chars (${durMs}ms)`);

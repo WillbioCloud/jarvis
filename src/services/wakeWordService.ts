@@ -93,6 +93,60 @@ export class SentinelVADStateMachine {
   }
 }
 
+/**
+ * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas válidas.
+ * Aceita o nome só no início do enunciado (até 2 palavras antes), remove "jarbas" e "o"/"ou",
+ * e exige comando/resto curto (<= 12 palavras, <= 100 caracteres).
+ */
+export function evaluateWakeWordMatch(transcript: string): { match: boolean; remainder: string } {
+  const punctuationStripped = (transcript || '')
+    .replace(/[.,!?;:¿¡"'`´~^()\[\]{}<>—–\-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!punctuationStripped) return { match: false, remainder: '' };
+
+  const normalized = punctuationStripped
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  const words = normalized.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return { match: false, remainder: '' };
+
+  // Palavras-chave aceitas (sem "jarbas")
+  const wakeNames = new Set(['jarvis', 'jarves', 'jarve', 'jarviz', 'jervis', 'iarvis', 'yarvis']);
+  const wakeIdx = words.findIndex((w) => wakeNames.has(w));
+
+  // 1. O nome deve estar no início (no máximo 2 palavras antes)
+  if (wakeIdx === -1 || wakeIdx > 2) {
+    return { match: false, remainder: '' };
+  }
+
+  // 2. Se houver palavras antes do nome, devem ser saudações válidas (sem "o" nem "ou")
+  if (wakeIdx > 0) {
+    const prefix = words.slice(0, wakeIdx).join(' ');
+    const allowedPrefixes = ['e ai', 'ei', 'ok', 'ola', 'fala', 'opa', 'bom dia', 'boa tarde', 'boa noite'];
+    if (!allowedPrefixes.includes(prefix)) {
+      return { match: false, remainder: '' };
+    }
+  }
+
+  // 3. Resto da ordem deve ser curto (<= 12 palavras e <= 100 caracteres)
+  const remainderWords = words.slice(wakeIdx + 1);
+  if (remainderWords.length > 12) {
+    return { match: false, remainder: '' };
+  }
+
+  const origTokens = punctuationStripped.split(/\s+/).filter(Boolean);
+  const remainder = origTokens.slice(wakeIdx + 1).join(' ').trim();
+  if (remainder.length > 100) {
+    return { match: false, remainder: '' };
+  }
+
+  return { match: true, remainder };
+}
+
 export class WakeWordService {
   public isAssistantSpeaking = false;
   private recognition: any = null;
@@ -224,24 +278,10 @@ export class WakeWordService {
   /**
    * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas
    */
-  private evaluateWakeWord(transcript: string): boolean {
-    // Remove pontuação (Whisper adiciona "." ao final) para que "Jarvis." case com o regex
-    const punctuationStripped = transcript
-      .replace(/[.,!?;:¿¡"'`´~^()\[\]{}<>—–\-]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    const normalized = punctuationStripped
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase();
-
-    const wakeRegex = /(?:^|\s)(?:e\s+ai\s+|ei\s+|ok\s+|ola\s+|o\s+|ou\s+|fala\s+)?(jarvis|jarves|jarve|jarviz|jarbas|jervis|iarvis|yarvis)(?:\s+|$)(.*)/i;
-    const match = normalized.match(wakeRegex);
-
+  public evaluateWakeWord(transcript: string): boolean {
+    const { match, remainder } = evaluateWakeWordMatch(transcript);
     if (match) {
       console.log(`[WakeWord] Palavra-chave detectada (${transcript.length} chars)`);
-      const remainder = (match[2] || '').trim();
       this.playWakeChime();
 
       if (this.callbacks?.onWakeDetected) {

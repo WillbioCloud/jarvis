@@ -3796,7 +3796,7 @@ export class JarvisStreamService {
           task: 'transcribe',
           language: 'pt',
           vad_filter: true,
-          initial_prompt: 'Conversa em português brasileiro com o assistente Jarvis.',
+          initial_prompt: 'Conversa em português brasileiro.',
         }),
       });
 
@@ -3807,7 +3807,17 @@ export class JarvisStreamService {
       }
 
       const data: any = await res.json();
-      return data?.result?.text?.trim() || '';
+      let t = data?.result?.text?.trim() || '';
+      if (
+        t &&
+        (t.toLowerCase().includes('conversa em portugues brasileiro') ||
+          t.toLowerCase().includes('conversa em português brasileiro') ||
+          t.toLowerCase().includes('assistente jarvis'))
+      ) {
+        console.warn('[Jarvis STT] Transcrição continha alucinação do initial_prompt. Descartada.');
+        t = '';
+      }
+      return t;
     } catch (err) {
       console.error('[Jarvis STT] Exceção ao transcrever voz:', err);
       return '';
