@@ -49,6 +49,14 @@ if (typeof (global as any).window === 'undefined') {
           onended: null,
         };
       }
+      decodeAudioData(_buf: any) {
+        return Promise.resolve({
+          duration: 1.0,
+          length: 16000,
+          numberOfChannels: 1,
+          sampleRate: 16000,
+        });
+      }
       resume() { return Promise.resolve(); }
     },
     localStorage: mockStorage,

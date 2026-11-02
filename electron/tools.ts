@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { exec, spawn } from 'child_process';
+import { launchRegisteredApp } from './appRegistry';
 
 export interface ToolResult<T = unknown> {
   success: boolean;
@@ -427,137 +428,11 @@ export function setSpawnImplForTesting(fn?: any) {
 }
 
 /**
- * Inicia aplicativos do sistema a partir de um mapa exato de aliases seguros.
- * Comandos de shell (cmd/powershell) só podem ser abertos por solicitação direta do usuário (origin === 'user').
+ * Inicia aplicativos do sistema a partir do registro extensível em userData/apps.json (Etapa 4.4 - D7).
+ * Execução estrita sem shell (shell: false) e com confirmação nativa no processo principal para novos ou desabilitados.
  */
 export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string; pid?: number }>> {
-  return new Promise((resolve) => {
-    try {
-      const sanitized = (appName || '').trim().toLowerCase();
-      if (!sanitized) {
-        resolve({ success: false, error: 'Nome de aplicativo não informado.' });
-        return;
-      }
-
-      // Validação anti-injeção rigorosa (S2 / H8)
-      if (/[&|;><`$\r\n"']/.test(sanitized) || !/^[a-zA-Z0-9_\-\. ]+$/.test(sanitized)) {
-        resolve({
-          success: false,
-          error: 'Comando inválido ou caracteres perigosos detectados no nome do aplicativo.',
-        });
-        return;
-      }
-
-      // Mapa exato de aliases (sem includes parciais perigosos)
-      const appDef = EXACT_APP_MAP[sanitized];
-      if (!appDef) {
-        resolve({
-          success: false,
-          error: `Aplicativo '${appName}' não permitido ou não reconhecido por motivos de segurança, senhor.`,
-        });
-        return;
-      }
-
-      // Shells exigem solicitação direta do usuário
-      if (appDef.requiresUserOrigin && origin !== 'user') {
-        resolve({
-          success: false,
-          error: `O aplicativo '${appDef.displayName}' só pode ser aberto por solicitação direta do senhor, não por ação autônoma.`,
-        });
-        return;
-      }
-
-      const execCmd = appDef.cmd;
-      const displayName = appDef.displayName;
-
-      let resolved = false;
-      let spawned = false;
-      let timer: any = null;
-      let p: any = null;
-      try {
-        p = spawnImpl(execCmd, [], { detached: true, stdio: 'ignore', shell: true });
-      } catch (spawnErr: any) {
-        resolve({
-          success: false,
-          error: `Falha ao instanciar processo para '${displayName}': ${spawnErr?.message || spawnErr}`,
-        });
-        return;
-      }
-
-      // Etapa 3.2.7 e 3.3.5: launch_app valida spawn, exit code e timeout seguro de 1.5s
-      if (!p || typeof p.pid !== 'number' || p.pid <= 0) {
-        resolve({
-          success: false,
-          error: `Não foi possível iniciar o processo para '${displayName}'.`,
-        });
-        return;
-      }
-
-      if (typeof p.unref === 'function') {
-        try { p.unref(); } catch {}
-      }
-
-      p.on?.('spawn', () => {
-        spawned = true;
-      });
-
-      p.on?.('error', (err: any) => {
-        if (!resolved) {
-          resolved = true;
-          if (timer) clearTimeout(timer);
-          resolve({
-            success: false,
-            error: `Não foi possível iniciar '${displayName}': ${err?.message || 'aplicativo não encontrado'}.`,
-          });
-        }
-      });
-
-      p.on?.('exit', (code: number | null) => {
-        if (!resolved) {
-          resolved = true;
-          if (timer) clearTimeout(timer);
-          const isExplorer = sanitized === 'explorer' || sanitized === 'explorador' || sanitized === 'explorador de arquivos';
-          // No Windows, explorer desanexa ou retorna código 1 por design; aceita 0 e aceita 1 para explorer
-          if (code === 0 || (isExplorer && code === 1)) {
-            resolve({
-              success: true,
-              message: `Aplicativo '${displayName}' iniciado com sucesso.`,
-              data: { appName: displayName, pid: p.pid },
-            });
-          } else {
-            resolve({
-              success: false,
-              error: `O processo '${displayName}' encerrou com código de erro ${code}.`,
-            });
-          }
-        }
-      });
-
-      timer = setTimeout(() => {
-        if (!resolved) {
-          resolved = true;
-          const isExplorer = sanitized === 'explorer' || sanitized === 'explorador' || sanitized === 'explorador de arquivos';
-          if (p.exitCode !== undefined && p.exitCode !== null && p.exitCode !== 0 && !(isExplorer && p.exitCode === 1)) {
-            resolve({
-              success: false,
-              error: `O processo '${displayName}' falhou com código de saída ${p.exitCode}.`,
-            });
-            return;
-          }
-          resolve({
-            success: true,
-            message: `Aplicativo '${displayName}' iniciado com sucesso.`,
-            data: { appName: displayName, pid: p.pid },
-          });
-        }
-      }, 1500);
-    } catch (error: any) {
-      resolve({
-        success: false,
-        error: `Falha ao executar '${appName}': ${error?.message || error}`,
-      });
-    }
-  });
+  return launchRegisteredApp(appName, origin, spawnImpl);
 }
 
 /**
