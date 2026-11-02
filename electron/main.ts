@@ -538,19 +538,10 @@ function registerShortcuts() {
   console.log(' - Ctrl+Shift+V ou Alt+Espaço: Abrir Orbe de Partículas (Modo Voz)');
 }
 
+import { createInitialAmbientSttState, updateAmbientSttStatus, AmbientSttState } from './ambientSttTracker';
+
 let cloudflareSttCooldownUntil = 0;
-let lastAmbientSttResult: {
-  timestamp: string;
-  ok: boolean;
-  provider: 'cloudflare' | 'groq' | 'none';
-  consecutiveFailures: number;
-  reason?: string;
-} = {
-  timestamp: new Date().toISOString(),
-  ok: true,
-  provider: 'none',
-  consecutiveFailures: 0,
-};
+let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
   registerToolsIPC(ipcMain);
@@ -1206,12 +1197,7 @@ function setupIPC() {
       // Se qualquer provedor respondeu com sucesso (mesmo com texto vazio / silêncio)
       if (sttRes.ok) {
         if (mode === 'ambient') {
-          lastAmbientSttResult = {
-            timestamp: new Date().toISOString(),
-            ok: true,
-            provider: respondingProvider,
-            consecutiveFailures: 0,
-          };
+          lastAmbientSttResult = updateAmbientSttStatus(lastAmbientSttResult, sttRes, respondingProvider);
           logger.setAmbientSttStatus(lastAmbientSttResult);
         }
 
@@ -1258,13 +1244,7 @@ function setupIPC() {
       // Ambos os provedores falharam
       console.warn(`[Whisper STT | ${mode}] ambos os provedores falharam: reason=${sttRes.reason}`);
       if (mode === 'ambient') {
-        lastAmbientSttResult = {
-          timestamp: new Date().toISOString(),
-          ok: false,
-          provider: 'none',
-          consecutiveFailures: lastAmbientSttResult.consecutiveFailures + 1,
-          reason: sttRes.reason,
-        };
+        lastAmbientSttResult = updateAmbientSttStatus(lastAmbientSttResult, sttRes);
         logger.setAmbientSttStatus(lastAmbientSttResult);
       }
       return { success: false, error: sttRes.reason, text: '' };

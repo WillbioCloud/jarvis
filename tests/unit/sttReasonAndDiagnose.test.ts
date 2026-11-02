@@ -2,6 +2,7 @@
  * Testes Unitários: STT Estruturado, Diagnóstico sem Chute e Regex \bmic\b (Etapa 4.3 - A3)
  */
 import { LoggerService } from '../../electron/log';
+import { createInitialAmbientSttState, updateAmbientSttStatus } from '../../electron/ambientSttTracker';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -13,15 +14,30 @@ function assert(condition: boolean, message: string) {
 
 console.log('=== TESTES UNITÁRIOS: STT ESTRUTURADO E DIAGNÓSTICO REAL (A3) ===\n');
 
-// 1. Transcrição vazia (silêncio) é ok:true e não é tratada como falha
-console.log('--- 1. Transcrição vazia (silêncio) não é falha ---');
+// 1. Transcrição vazia (silêncio) é ok:true e não é tratada como falha no contador real
+console.log('--- 1. Transcrição vazia (silêncio) não é falha no contador real ---');
+let ambientState = createInitialAmbientSttState();
+assert(ambientState.ok === true, 'Estado inicial ok: true');
+assert(ambientState.consecutiveFailures === 0, 'Estado inicial com 0 falhas');
+
+// Simular 3 falhas consecutivas reais
+ambientState = updateAmbientSttStatus(ambientState, { ok: false, reason: 'cooldown' });
+ambientState = updateAmbientSttStatus(ambientState, { ok: false, reason: 'cooldown' });
+ambientState = updateAmbientSttStatus(ambientState, { ok: false, reason: 'cooldown' });
+assert(ambientState.consecutiveFailures === 3, 'Contador real acumulou 3 falhas consecutivas');
+assert(ambientState.ok === false, 'Estado marcado como ok: false durante falhas');
+assert(ambientState.reason === 'cooldown', 'Reason registrado como cooldown');
+
+// Chega transcrição vazia (silêncio captado pelo Whisper STT): ok: true, reason: 'vazio'
 const emptySttResult = {
   ok: true,
   text: '',
   reason: 'vazio' as const,
 };
-assert(emptySttResult.ok === true, 'Transcrição vazia de silêncio possui ok: true');
-assert(emptySttResult.reason === 'vazio', 'Reason indica "vazio"');
+ambientState = updateAmbientSttStatus(ambientState, emptySttResult, 'groq');
+assert(ambientState.ok === true, 'Transcrição vazia de silêncio possui ok: true no estado real');
+assert(ambientState.consecutiveFailures === 0, 'Transcrição vazia (silêncio) ZERA o contador de falhas consecutivas ambient');
+assert(ambientState.provider === 'groq', 'Provedor atualizado corretamente para groq');
 
 // 2. Contador de falhas consecutivas e diagnóstico com reason real (sem chute)
 console.log('\n--- 2. Diagnóstico de escuta surda usando reason real ---');
