@@ -1831,17 +1831,24 @@ export class JarvisStreamService {
           }
         }
 
-        // Etapa 4.3.A5: Se content ainda for vazio mas houver um título/tema pedido, gera o conteúdo via chamada não-streaming ao LLM e salva a nota completa
+        // Etapa 4.3.A5: Se content ainda for vazio mas houver um título/tema pedido (receita, texto, etc.), gera o conteúdo via chamada não-streaming ao LLM e salva a nota completa
         if (!content) {
           let requestedTheme = '';
-          if (title && title.toLowerCase() !== 'sem título') {
-            requestedTheme = title;
-          } else if (args.topic || args.theme || args.subject) {
+          if (args.topic || args.theme || args.subject) {
             requestedTheme = (args.topic || args.theme || args.subject).toString().trim();
           } else if (this.currentQuery) {
-            const queryMatch = this.currentQuery.match(/(?:salve|guarde|anote|crie uma? nota com|escreva)\s+(?:um[a]?\s+)?(.+)/i);
-            if (queryMatch) {
-              requestedTheme = queryMatch[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco)/i, '').trim();
+            const isGenerativeQuery = /(?:salve|guarde|crie|gere|escreva)\s+(?:um[a]?\s+)?(?:texto|receita|artigo|resumo|redação|ensaio|história)\b/i.test(this.currentQuery);
+            if (isGenerativeQuery) {
+              if (title && title.toLowerCase() !== 'sem título') {
+                requestedTheme = title;
+              } else {
+                const queryMatch = this.currentQuery.match(/(?:salve|guarde|crie|gere|escreva)\s+(?:um[a]?\s+)?(?:texto|receita|artigo|resumo|redação|ensaio|história)(?:\s+(?:sobre|de)\s*|\s*)(.+)?/i);
+                if (queryMatch && queryMatch[1]) {
+                  requestedTheme = queryMatch[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco)/i, '').trim();
+                }
+              }
+            } else if (/(?:salve|guarde)\s+(?:um[a]?\s+)?texto\s+de\s+teste/i.test(this.currentQuery)) {
+              requestedTheme = title || 'Texto de teste';
             }
           }
 

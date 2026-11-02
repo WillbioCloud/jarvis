@@ -10,6 +10,10 @@ export interface PersistedMessage {
 const STORAGE_KEY_MESSAGES = 'jarvis_persisted_messages_v1';
 const STORAGE_KEY_EPOCH = 'jarvis_conversation_epoch_v1';
 
+function hasLocalStorage(): boolean {
+  return typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function';
+}
+
 class ChatHistoryService {
   private epoch: number = Date.now();
   private listeners: Array<() => void> = [];
@@ -32,7 +36,7 @@ class ChatHistoryService {
   }
 
   private loadEpoch() {
-    if (typeof localStorage === 'undefined') return;
+    if (!hasLocalStorage()) return;
     try {
       const stored = localStorage.getItem(STORAGE_KEY_EPOCH);
       if (stored) {
@@ -76,7 +80,7 @@ class ChatHistoryService {
    * Carrega as mensagens salvas do armazenamento local
    */
   public loadMessages(): PersistedMessage[] {
-    if (typeof localStorage === 'undefined') return [];
+    if (!hasLocalStorage()) return [];
     try {
       const raw = localStorage.getItem(STORAGE_KEY_MESSAGES);
       if (raw) {
@@ -95,7 +99,7 @@ class ChatHistoryService {
    * Salva as mensagens de forma segura no armazenamento local
    */
   public saveMessages(messages: PersistedMessage[]) {
-    if (typeof localStorage === 'undefined') return;
+    if (!hasLocalStorage()) return [];
     try {
       // Limita a 200 mensagens para garantir carregamento instantâneo da interface sem lag
       const toSave = messages.slice(-200);
@@ -111,7 +115,7 @@ class ChatHistoryService {
    */
   public extend30Days(): { daysRemaining: number } {
     this.epoch = Date.now();
-    if (typeof localStorage !== 'undefined') {
+    if (hasLocalStorage()) {
       try {
         localStorage.setItem(STORAGE_KEY_EPOCH, String(this.epoch));
       } catch {}

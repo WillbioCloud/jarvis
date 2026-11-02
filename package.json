@@ -5,6 +5,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
+    "test": "npx tsx docs/sdd/test_stage1_security.ts && npx tsx docs/sdd/test_stage2_hotfix.ts && npx tsx docs/sdd/test_stage3_memory.ts && npx tsx docs/sdd/test_stage3_1_patch.ts && npx tsx docs/sdd/test_stage3_2_patch.ts && npx tsx docs/sdd/test_stage3_3_patch.ts && npx tsx docs/sdd/test_stage3_4_patch.ts && npx tsx docs/sdd/test_stage4_observability.ts",
     "build": "vite build && tsc -p tsconfig.electron.json",
     "electron:dev": "tsc -p tsconfig.electron.json && electron .",
     "dev:all": "concurrently -k \"npm run dev\" \"npm run electron:dev\""

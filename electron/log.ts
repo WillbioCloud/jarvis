@@ -32,10 +32,14 @@ export interface LogQueryFilter {
   limit?: number;
 }
 
+export interface LoggerOptions {
+  maxEntries?: number;
+}
+
 export class LoggerService {
   private static instance: LoggerService | null = null;
   private ringBuffer: LogEntry[] = [];
-  private readonly maxBufferSize = 2000;
+  private readonly maxBufferSize: number = 2000;
   private logFilePath: string = '';
   private secretsToRedact: Set<string> = new Set();
   private isInitialized = false;
@@ -53,13 +57,16 @@ export class LoggerService {
     debug: console.debug,
   };
 
-  private constructor() {
+  public constructor(options?: LoggerOptions) {
+    if (options?.maxEntries && options.maxEntries > 0) {
+      this.maxBufferSize = options.maxEntries;
+    }
     this.refreshSecretPatterns();
   }
 
-  public static getInstance(): LoggerService {
+  public static getInstance(options?: LoggerOptions): LoggerService {
     if (!LoggerService.instance) {
-      LoggerService.instance = new LoggerService();
+      LoggerService.instance = new LoggerService(options);
     }
     return LoggerService.instance;
   }
