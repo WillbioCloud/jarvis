@@ -744,6 +744,7 @@ function setupIPC() {
       tavilyApiKey: process.env.TAVILY_API_KEY || '',
       serperApiKey: process.env.SERPER_API_KEY || '',
       groqApiKey: process.env.GROQ_API_KEY || '',
+      apinexCodeModel: process.env.APINEX_CODE_MODEL || 'free/qwen-3.8-max',
     };
   });
 
@@ -895,24 +896,57 @@ function setupIPC() {
 
         try {
           console.log(`[Apinex] Tentando modelo: ${targetModel} (${baseUrl})...`);
-          const res = await fetch(`${baseUrl}/chat/completions`, {
-            method: 'POST',
-            signal: controller.signal,
-            headers: {
-              'Authorization': `Bearer ${apiKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              model: targetModel,
-              messages,
-              stream: true,
-              max_tokens: typeof maxTokens === 'number' ? maxTokens : 600,
-              temperature: 0.5,
-            }),
-          });
+
+          // Etapa 4.3.B2: Limite de 8s para o primeiro byte por modelo no main.ts
+          const modelController = new AbortController();
+          const onParentAbort = () => modelController.abort();
+          controller.signal.addEventListener('abort', onParentAbort);
+
+          let firstByteReceived = false;
+          const firstByteTimer = setTimeout(() => {
+            if (!firstByteReceived) {
+              console.warn(`[Apinex] Timeout de 8s para o primeiro byte no modelo ${targetModel}. Avançando para fallback.`);
+              modelController.abort();
+            }
+          }, 8000);
+
+          let res: Response;
+          try {
+            res = await fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              signal: modelController.signal,
+              headers: {
+                'Authorization': `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                model: targetModel,
+                messages,
+                stream: true,
+                max_tokens: typeof maxTokens === 'number' ? maxTokens : 600,
+                temperature: 0.5,
+              }),
+            });
+          } catch (fetchErr: any) {
+            clearTimeout(firstByteTimer);
+            controller.signal.removeEventListener('abort', onParentAbort);
+            if (modelController.signal.aborted && !controller.signal.aborted) {
+              lastError = `Apinex ${targetModel} atingiu timeout de 8s para o primeiro byte.`;
+              continue; // fallback para próximo modelo
+            }
+            throw fetchErr;
+          }
 
           if (!res.ok) {
+            clearTimeout(firstByteTimer);
+            controller.signal.removeEventListener('abort', onParentAbort);
             const errText = await res.text();
+            // Etapa 4.3.B2: se retornar 404 / não existir, logar e fallback
+            if (res.status === 404 || /model.*(?:not found|inexist|invalid)|not_found/i.test(errText)) {
+              console.warn(`[Apinex] Modelo ${targetModel} não existe ou retornou 404: ${errText.slice(0, 100)}. Avançando para fallback.`);
+              lastError = `Apinex ${targetModel} HTTP 404 (modelo inexistente)`;
+              continue;
+            }
             console.warn(`[Apinex] Modelo ${targetModel} retornou status ${res.status}: ${errText.slice(0, 100)}`);
             lastError = `Apinex ${targetModel} HTTP ${res.status}: ${errText.slice(0, 100)}`;
             const isQuotaExhausted = res.status === 402 || res.status === 429 || /quota|cota|balance|insufficient|esgotad/i.test(errText);
@@ -924,6 +958,8 @@ function setupIPC() {
           }
 
           if (!res.body) {
+            clearTimeout(firstByteTimer);
+            controller.signal.removeEventListener('abort', onParentAbort);
             console.warn(`[Apinex] Modelo ${targetModel} retornou corpo nulo.`);
             continue;
           }
@@ -933,31 +969,47 @@ function setupIPC() {
           let buffer = '';
           let receivedAnyText = false;
 
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (!trimmed || !trimmed.startsWith('data:')) continue;
-              const dataStr = trimmed.slice(5).trim();
-              if (dataStr === '[DONE]') {
-                event.sender.send(channel, { done: true });
-                success = true;
-                return;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (!firstByteReceived) {
+                firstByteReceived = true;
+                clearTimeout(firstByteTimer);
               }
-              try {
-                const parsed = JSON.parse(dataStr);
-                const text = parsed.choices?.[0]?.delta?.content || '';
-                if (text) {
-                  receivedAnyText = true;
-                  event.sender.send(channel, { text });
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() || '';
+
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || !trimmed.startsWith('data:')) continue;
+                const dataStr = trimmed.slice(5).trim();
+                if (dataStr === '[DONE]') {
+                  event.sender.send(channel, { done: true });
+                  success = true;
+                  return;
                 }
-              } catch {}
+                try {
+                  const parsed = JSON.parse(dataStr);
+                  const text = parsed.choices?.[0]?.delta?.content || '';
+                  if (text) {
+                    receivedAnyText = true;
+                    event.sender.send(channel, { text });
+                  }
+                } catch {}
+              }
             }
+          } catch (streamErr: any) {
+            if (modelController.signal.aborted && !controller.signal.aborted) {
+              console.warn(`[Apinex] Leitura do modelo ${targetModel} abortada por timeout de 8s.`);
+              lastError = `Apinex ${targetModel} timeout de 8s.`;
+              continue;
+            }
+            throw streamErr;
+          } finally {
+            clearTimeout(firstByteTimer);
+            controller.signal.removeEventListener('abort', onParentAbort);
           }
 
           if (receivedAnyText) {

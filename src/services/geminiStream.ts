@@ -376,6 +376,20 @@ export const ALLOWED_ACTION_TOOLS = new Set([
 ]);
 
 /**
+ * Detecta se a dúvida/solicitação do usuário é sobre código ou programação (Etapa 4.3.B2)
+ */
+export function isProgrammingIntent(prompt: string): boolean {
+  if (!prompt) return false;
+  const p = prompt.trim();
+  // Blocos de código markdown ou crases de código
+  if (/```[\s\S]*```/.test(p) || /`[^`]+`/.test(p)) return true;
+  // Palavras-chave técnicas e termos de programação
+  const progKeywords = /\b(?:c[oó]digo|script|fun[cç][aã]o|algoritmo|classe|endpoint|api|bug|debug|stack\s*trace|traceback|regex|sql|query|select|insert|update|delete|typescript|javascript|python|rust|c\+\+|c\#|java|golang|go|php|ruby|swift|kotlin|docker|kubernetes|git|html|css|tailwind|react|vue|node|npm|powershell|bash)\b/i;
+  const progQuestions = /(?:como (?:fa[cç]o|fazer|implementar|criar|codificar|programar|resolver|corrigir|otimizar)|qual o erro|por que (?:d[aá]|deu) erro|escreva (?:um|uma)? (?:c[oó]digo|script|fun[cç][aã]o|algoritmo)|implemente|refatore)/i;
+  return progKeywords.test(p) || progQuestions.test(p);
+}
+
+/**
  * Validação anti-placeholder: descarta tags com valores de exemplo fictícios
  */
 function isDummyValue(val?: any): boolean {
@@ -666,6 +680,7 @@ export class JarvisStreamService {
   private cloudflareModel = '@cf/meta/llama-3.1-8b-instruct';
   private apinexApiKey = '';
   private apinexBaseUrl = '';
+  private apinexCodeModel = 'free/qwen-3.8-max';
   private modelCooldownUntil: Record<string, number> = {};
   private searchCache = new Map<string, { result: string; timestamp: number }>();
   private static readonly SEARCH_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -988,6 +1003,7 @@ export class JarvisStreamService {
         if (config.cloudflareModel) this.cloudflareModel = config.cloudflareModel;
         if (config.apinexApiKey) this.apinexApiKey = config.apinexApiKey;
         if (config.apinexBaseUrl) this.apinexBaseUrl = config.apinexBaseUrl;
+        if (config.apinexCodeModel) this.apinexCodeModel = config.apinexCodeModel;
       } catch (e) {
         console.warn('Erro ao carregar credenciais via IPC:', e);
       }
@@ -2819,6 +2835,12 @@ export class JarvisStreamService {
     // === 8. ":" restantes entre alfanuméricos → vírgula ===
     out = out.replace(/([a-zA-ZÀ-ÿ0-9])\s*:\s*([a-zA-ZÀ-ÿ0-9])/g, '$1, $2');
 
+    // === 9. Blocos de Código Markdown (```...```) para TTS (Etapa 4.3.B2) ===
+    // O código completo é visualizado no HUD; na síntese de voz, resume elegantemente a solução
+    out = out.replace(/```[a-zA-Z0-9_\-]*\n[\s\S]*?```/g, ' O código correspondente foi exibido no painel, senhor. ');
+    out = out.replace(/```[\s\S]*?```/g, ' O código correspondente foi exibido no painel, senhor. ');
+    out = out.replace(/`([^`]+)`/g, '$1');
+
     return out;
   }
 
@@ -2826,7 +2848,8 @@ export class JarvisStreamService {
     ai: GoogleGenAI | null,
     contents: any[],
     fallbackTextPrompt?: string,
-    maxTokens = 2048
+    maxTokens = 2048,
+    preferredModel?: string
   ): AsyncGenerator<{ text: string }> {
     // Se a requisição contiver imagem multimodal, filtra modelos para os que suportam visão
     const hasImage = contents.some((c) =>
@@ -2836,9 +2859,9 @@ export class JarvisStreamService {
     // 0. Motor Prioritário de Texto: Apinex AI com 11 modelos gratuitos em cascata e prompt ultra-comprimido (<120 tokens entrada)
     const apinexCooldown = (this.modelCooldownUntil['apinex'] || 0) > Date.now();
     if (!hasImage && this.apinexApiKey && !apinexCooldown) {
-      console.log(`[Jarvis] Acionando motor prioritário Apinex AI (maxTokens=${maxTokens})...`);
+      console.log(`[Jarvis] Acionando motor prioritário Apinex AI (${preferredModel || 'padrão'}, maxTokens=${maxTokens})...`);
       try {
-        yield* this.streamFromApinex(contents, fallbackTextPrompt, maxTokens);
+        yield* this.streamFromApinex(contents, fallbackTextPrompt, maxTokens, preferredModel);
         return;
       } catch (apxErr: any) {
         const errStr = `${apxErr?.message || ''}`.toLowerCase();
@@ -3266,7 +3289,8 @@ export class JarvisStreamService {
   private async *streamFromApinex(
     contents: any[],
     fallbackTextPrompt?: string,
-    maxTokens = 600
+    maxTokens = 600,
+    model?: string
   ): AsyncGenerator<{ text: string }> {
     await this.loadKeys();
     if (!this.apinexApiKey) {
@@ -3275,7 +3299,7 @@ export class JarvisStreamService {
 
     const messages = this.compressContextForCloudflare(contents, fallbackTextPrompt);
 
-    console.log(`[Jarvis] Transmitindo via Apinex (maxTokens=${maxTokens}) com prompt ultra-comprimido...`);
+    console.log(`[Jarvis] Transmitindo via Apinex (modelo: ${model || 'auto'}, maxTokens=${maxTokens}) com prompt ultra-comprimido...`);
 
     // 1. Caminho primário: Bridge nativo Electron IPC com rotação automática dos 11 modelos gratuitos
     if (window.electronAPI?.streamApinex) {
@@ -3285,7 +3309,7 @@ export class JarvisStreamService {
       let notifyResolver: (() => void) | null = null;
 
       const cleanup = window.electronAPI.streamApinex(
-        { messages, maxTokens },
+        { messages, model, maxTokens },
         (chunk) => {
           if (chunk.error) {
             streamError = chunk.error;
@@ -3558,8 +3582,8 @@ export class JarvisStreamService {
     this.toolContext = '';
     await this.loadKeys();
 
-    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey) {
-      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare).');
+    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey && !this.apinexApiKey) {
+      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare / Apinex).');
       return;
     }
 
@@ -3661,14 +3685,23 @@ export class JarvisStreamService {
       ];
       const fallbackText = `${systemPrompt}\n\n[HISTÓRICO]\n${history.map(h => `${h.role === 'user' ? 'Senhor' : 'Jarvis'}: ${h.content}`).join('\n')}\n\nPergunta do usuário: "${prompt}"`;
 
-      const isLongContent = /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(prompt);
-      const requestMaxTokens = isLongContent ? 4096 : 2048;
+      const isProg = isProgrammingIntent(prompt);
+      const isLongContent = isProg || /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(prompt);
+      const requestMaxTokens = isProg ? Math.max(4096, 1500) : (isLongContent ? 4096 : 2048);
+      const preferredModel = isProg ? (this.apinexCodeModel || 'free/qwen-3.8-max') : undefined;
+
+      // Se for dúvida de programação, garante abertura e foco no modo HUD para visualização do código (Etapa 4.3.B2)
+      if (isProg && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('jarvis:set-mode', { detail: { mode: 'hud' } }));
+        try { await window.electronAPI?.setWindowMode?.('hud'); } catch {}
+      }
 
       const responseStream = this.getStreamResponse(
         ai,
         contents,
         fallbackText,
-        requestMaxTokens
+        requestMaxTokens,
+        preferredModel
       );
 
       let fullText = toolPrefixMessage;
@@ -3693,6 +3726,20 @@ export class JarvisStreamService {
         if (extracted.actions.length > 0) {
           pendingActions.push(...extracted.actions);
           sentenceBuffer = extracted.cleanText;
+        }
+
+        // 1.5) Se houver bloco de código markdown aberto (``` sem fechamento), retém no buffer antes do splitter TTS
+        const codeFencesCount = (sentenceBuffer.match(/```/g) || []).length;
+        if (codeFencesCount % 2 === 1) {
+          const firstFenceIdx = sentenceBuffer.indexOf('```');
+          if (firstFenceIdx > 0) {
+            const proseBefore = sentenceBuffer.slice(0, firstFenceIdx).trim();
+            if (proseBefore.length > 3) {
+              await this.sendTtsChunk(proseBefore, callbacks, isCurrent, wsPromise);
+            }
+            sentenceBuffer = sentenceBuffer.slice(firstFenceIdx);
+          }
+          continue; // Aguarda fechamento do bloco de código
         }
 
         // 2) Etapa 3.2.2: Se sentenceBuffer contiver tag aberta, envia a prosa anterior imediatamente ao TTS e retém só a tag
@@ -4102,8 +4149,8 @@ export class JarvisStreamService {
     const wsPromise = this.connectElevenLabsWs(cb, isCurrent); // SÓ AGORA abre o WebSocket
 
     await this.loadKeys();
-    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey) {
-      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare).');
+    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey && !this.apinexApiKey) {
+      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare / Apinex).');
       return;
     }
 
@@ -4196,14 +4243,22 @@ export class JarvisStreamService {
       ];
       const fallbackText = `${systemPrompt}\n\n[HISTÓRICO]\n${history.map(h => `${h.role === 'user' ? 'Senhor' : 'Jarvis'}: ${h.content}`).join('\n')}\n\nPergunta do usuário: "${merged}"`;
 
-      const isLongContent = /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(merged);
-      const requestMaxTokens = isLongContent ? 4096 : 2048;
+      const isProg = isProgrammingIntent(merged);
+      const isLongContent = isProg || /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(merged);
+      const requestMaxTokens = isProg ? Math.max(4096, 1500) : (isLongContent ? 4096 : 2048);
+      const preferredModel = isProg ? (this.apinexCodeModel || 'free/qwen-3.8-max') : undefined;
+
+      if (isProg && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('jarvis:set-mode', { detail: { mode: 'hud' } }));
+        try { await window.electronAPI?.setWindowMode?.('hud'); } catch {}
+      }
 
       const responseStream = this.getStreamResponse(
         ai,
         contents,
         fallbackText,
-        requestMaxTokens
+        requestMaxTokens,
+        preferredModel
       );
 
       let spokenAnswer = '';
@@ -4226,6 +4281,20 @@ export class JarvisStreamService {
         if (extracted.actions.length > 0) {
           pendingActions.push(...extracted.actions);
           sentenceBuffer = extracted.cleanText;
+        }
+
+        // 1.5) Se houver bloco de código markdown aberto (``` sem fechamento), retém no buffer antes do splitter TTS
+        const codeFencesCount = (sentenceBuffer.match(/```/g) || []).length;
+        if (codeFencesCount % 2 === 1) {
+          const firstFenceIdx = sentenceBuffer.indexOf('```');
+          if (firstFenceIdx > 0) {
+            const proseBefore = sentenceBuffer.slice(0, firstFenceIdx).trim();
+            if (proseBefore.length > 3) {
+              await this.sendTtsChunk(proseBefore, cb, isCurrent, wsPromise);
+            }
+            sentenceBuffer = sentenceBuffer.slice(firstFenceIdx);
+          }
+          continue; // Aguarda fechamento do bloco de código
         }
 
         // 2) Etapa 3.2.2: Se sentenceBuffer contiver tag aberta, envia a prosa anterior imediatamente ao TTS e retém só a tag
