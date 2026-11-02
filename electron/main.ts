@@ -996,6 +996,9 @@ function setupIPC() {
       formData.append('model', groqModel);
       formData.append('language', 'pt');
       formData.append('temperature', '0');
+      // Etapa 4.3.A6: Vocabulário contextual para maior precisão fonética (sem "Jarvis")
+      const promptContext = 'Google Chrome, Microsoft Edge, Calculadora, Bloco de Notas, Visual Studio Code, Explorador de arquivos, Gerenciador de tarefas, Spotify, lembrete, compromisso, agenda, notas rápidas, anotação, salvar, pesquisar.';
+      formData.append('prompt', promptContext);
 
       const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
         method: 'POST',
@@ -1009,17 +1012,15 @@ function setupIPC() {
         const groqData: any = await groqRes.json();
         const t = groqData?.text?.trim() || '';
         const durMs = Date.now() - tStart;
-        if (t) {
-          console.log(`[Groq STT] Transcrição concluída (${groqModel}): ${t.length} chars (${durMs}ms)`);
-        }
+        console.log(`[Groq STT] Transcrição concluída (modelo: ${groqModel}): ${t.length} chars (${durMs}ms)`);
         return { ok: true, text: t, reason: 'vazio' };
       } else if (groqRes.status === 429) {
         const errText = await groqRes.text().catch(() => '');
-        console.warn(`[Groq STT] HTTP 429 (Rate Limit): ${errText.slice(0, 120)}`);
+        console.warn(`[Groq STT] HTTP 429 (Rate Limit, modelo: ${groqModel}): ${errText.slice(0, 120)}`);
         return { ok: false, text: '', reason: 'http_429', httpStatus: 429 };
       } else {
         const errText = await groqRes.text().catch(() => '');
-        console.warn(`[Groq STT] Falhou (HTTP ${groqRes.status}): ${errText.slice(0, 120)}`);
+        console.warn(`[Groq STT] Falhou (HTTP ${groqRes.status}, modelo: ${groqModel}): ${errText.slice(0, 120)}`);
         return { ok: false, text: '', reason: 'http_xxx', httpStatus: groqRes.status };
       }
     } catch (groqErr: any) {
