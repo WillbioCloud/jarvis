@@ -11,6 +11,88 @@ export interface WakeWordCallbacks {
   onAmbientDoubtDetected?: (doubtTranscript: string) => void;   // ETAPA 5
 }
 
+export interface VADEventHandlers {
+  onSpeechValid: (durationMs: number) => void;
+  onDiscard: (durationMs: number, reason: 'curto' | 'longo') => void;
+}
+
+export class SentinelVADStateMachine {
+  private hasSpoken = false;
+  private speechStartTimestamp = 0;
+  private lastAboveThresholdTime = 0;
+  private silenceTimer: any = null;
+  public isAssistantSpeaking = false;
+
+  constructor(
+    private handlers: VADEventHandlers,
+    private options: {
+      threshold?: number;
+      assistantThreshold?: number;
+      hysteresisMs?: number;
+      minSpeechMs?: number;
+      maxSpeechMs?: number;
+      debounceMs?: number;
+    } = {}
+  ) {}
+
+  public processFrame(volume: number, now: number = Date.now()) {
+    const threshold = this.isAssistantSpeaking
+      ? (this.options.assistantThreshold ?? 38)
+      : (this.options.threshold ?? 18);
+    const hysteresisMs = this.options.hysteresisMs ?? 300;
+    const minSpeechMs = this.options.minSpeechMs ?? 250;
+    const maxSpeechMs = this.options.maxSpeechMs ?? 5500;
+    const debounceMs = this.options.debounceMs ?? 150;
+
+    if (volume >= threshold) {
+      this.lastAboveThresholdTime = now;
+      if (!this.hasSpoken) {
+        this.hasSpoken = true;
+        this.speechStartTimestamp = now;
+      }
+      if (this.silenceTimer) {
+        clearTimeout(this.silenceTimer);
+        this.silenceTimer = null;
+      }
+    } else if (this.hasSpoken) {
+      // Histerese de queda: só desce após ~300ms continuamente abaixo do limiar
+      // NUNCA zera hasSpoken no primeiro tick baixo!
+      if (now - this.lastAboveThresholdTime >= hysteresisMs) {
+        const speechDuration = Math.max(0, this.lastAboveThresholdTime - this.speechStartTimestamp);
+        if (speechDuration < minSpeechMs) {
+          this.handlers.onDiscard(speechDuration, 'curto');
+          this.hasSpoken = false;
+        } else if (speechDuration > maxSpeechMs) {
+          this.handlers.onDiscard(speechDuration, 'longo');
+          this.hasSpoken = false;
+        } else {
+          if (!this.silenceTimer) {
+            this.silenceTimer = setTimeout(() => {
+              this.handlers.onSpeechValid(speechDuration);
+              this.hasSpoken = false;
+              this.silenceTimer = null;
+            }, debounceMs);
+          }
+        }
+      }
+    }
+  }
+
+  public get hasSpokenInSentinel(): boolean {
+    return this.hasSpoken;
+  }
+
+  public reset() {
+    this.hasSpoken = false;
+    this.speechStartTimestamp = 0;
+    this.lastAboveThresholdTime = 0;
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+  }
+}
+
 export class WakeWordService {
   public isAssistantSpeaking = false;
   private recognition: any = null;
@@ -30,11 +112,10 @@ export class WakeWordService {
   private sentinelAnimId: number | null = null;
   private _sentinelTick = 0;
   private _silentFrames = 0;
+  private _lastVolume = 0;
   private isCheckingWakeWord = false;
-  private speechStartTimestamp = 0;
   private lastVerifyTimestamp = 0;
-  private silenceTimer: any = null;
-  private hasSpokenInSentinel = false;
+  private vad: SentinelVADStateMachine | null = null;
 
   public init(callbacks: WakeWordCallbacks) {
     this.callbacks = callbacks;
@@ -238,17 +319,42 @@ export class WakeWordService {
       this.analyser.smoothingTimeConstant = 0.2;
       source.connect(this.analyser);
 
+      this.vad = new SentinelVADStateMachine({
+        onSpeechValid: async (speechDurationMs) => {
+          if (this.isRunning && !this.isPaused && !this.isCheckingWakeWord) {
+            await this.verifySentinelWakeWord(speechDurationMs);
+          }
+        },
+        onDiscard: (durMs, motivo) => {
+          console.log(`[WakeWord] descartado: dur=${durMs}ms motivo=${motivo}`);
+        },
+      });
+
       this.pcmRingBuffers = [];
       const bufferSize = 4096;
       this.scriptNode = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
       this.scriptNode.onaudioprocess = (e) => {
-        if (this.isPaused || this.isCheckingWakeWord) return;
+        if (this.isPaused) return;
         const input = e.inputBuffer.getChannelData(0);
         this.pcmRingBuffers.push(new Float32Array(input));
-        // Mantém os últimos ~4.5 segundos de áudio na memória rotativa
+        // Mantém os últimos ~4.5 segundos de áudio na memória rotativa (continua gravando durante verificação)
         const maxBuffers = Math.ceil((4.5 * (this.audioContext?.sampleRate || 44100)) / bufferSize);
         if (this.pcmRingBuffers.length > maxBuffers) {
           this.pcmRingBuffers.shift();
+        }
+
+        // Cálculo de RMS no buffer de 4096 amostras
+        let sumSquares = 0;
+        for (let i = 0; i < input.length; i++) {
+          sumSquares += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sumSquares / input.length);
+        const volume = Math.min(100, Math.round(rms * 450));
+        this._lastVolume = volume;
+
+        if (this.vad) {
+          this.vad.isAssistantSpeaking = this.isAssistantSpeaking;
+          this.vad.processFrame(volume, Date.now());
         }
       };
 
@@ -261,22 +367,11 @@ export class WakeWordService {
       console.log('[WakeWord] Microfone reconectado, iniciando loop de análise...');
       this.isRunning = true;
       console.log('[WakeWord] Sentinela ativo (tick loop iniciado).');
-      this.hasSpokenInSentinel = false;
-      this.speechStartTimestamp = 0;
-
-      const timeData = new Uint8Array(this.analyser.fftSize);
 
       const monitorSentinel = () => {
-        if (!this.isRunning || this.isPaused || !this.analyser) return;
+        if (!this.isRunning || this.isPaused) return;
 
-        this.analyser.getByteTimeDomainData(timeData);
-        let sumSquares = 0;
-        for (let i = 0; i < timeData.length; i++) {
-          const norm = (timeData[i] - 128) / 128;
-          sumSquares += norm * norm;
-        }
-        const rms = Math.sqrt(sumSquares / timeData.length);
-        const volume = Math.min(100, Math.round(rms * 450));
+        const volume = this._lastVolume;
 
         // A cada ~5s, tenta retomar o AudioContext (resistente ao throttling do Chromium)
         if (++this._sentinelTick % 50 === 0) {
@@ -287,7 +382,7 @@ export class WakeWordService {
 
         // Log de vida a cada ~30s (300 ticks × 100ms)
         if (this._sentinelTick % 300 === 0) {
-          console.log(`[WakeWord Alive] tick=${this._sentinelTick} state=${this.audioContext?.state} vol=${volume} spoken=${this.hasSpokenInSentinel} checking=${this.isCheckingWakeWord} buffers=${this.pcmRingBuffers.length}`);
+          console.log(`[WakeWord Alive] tick=${this._sentinelTick} state=${this.audioContext?.state} vol=${volume} spoken=${this.vad?.hasSpokenInSentinel ?? false} checking=${this.isCheckingWakeWord} buffers=${this.pcmRingBuffers.length}`);
         }
 
         // Watchdog de silêncio: 25s sem nível > 3 → recriar do zero
@@ -310,33 +405,6 @@ export class WakeWordService {
           return;
         }
 
-        const triggerThreshold = this.isAssistantSpeaking ? 38 : 18;
-        if (volume >= triggerThreshold) {
-          if (!this.hasSpokenInSentinel) {
-            this.hasSpokenInSentinel = true;
-            this.speechStartTimestamp = Date.now();
-          }
-          if (this.silenceTimer) {
-            clearTimeout(this.silenceTimer);
-            this.silenceTimer = null;
-          }
-        } else if (this.hasSpokenInSentinel) {
-          const speechDuration = Date.now() - this.speechStartTimestamp;
-          if (speechDuration >= 450 && !this.silenceTimer) {
-            // Pausa de 550ms após fala real (>=450ms) para ignorar cliques de mouse/teclado
-            this.silenceTimer = setTimeout(async () => {
-              if (this.isRunning && !this.isPaused && !this.isCheckingWakeWord) {
-                await this.verifySentinelWakeWord(speechDuration);
-              }
-              this.hasSpokenInSentinel = false;
-              this.silenceTimer = null;
-            }, 550);
-          } else if (speechDuration < 450 || speechDuration > 5500) {
-            // Ruído muito curto (<450ms) ou fala muito longa (>5.5s), descarta localmente sem gastar API
-            this.hasSpokenInSentinel = false;
-          }
-        }
-
         this.sentinelAnimId = window.setTimeout(monitorSentinel, 100) as any;
       };
 
@@ -351,7 +419,7 @@ export class WakeWordService {
    */
   private async verifySentinelWakeWord(speechDurationMs = 1500) {
     if (this.pcmRingBuffers.length === 0 || !this.audioContext || this.isCheckingWakeWord) return;
-    if (Date.now() - this.lastVerifyTimestamp < 2500) return; // Evita flood de requisições seguidas
+    if (Date.now() - this.lastVerifyTimestamp < 800) return; // Intervalo mínimo reduzido para ~800ms
 
     this.isCheckingWakeWord = true;
     this.lastVerifyTimestamp = Date.now();
@@ -407,10 +475,7 @@ export class WakeWordService {
       clearTimeout(this.sentinelAnimId);
       this.sentinelAnimId = null;
     }
-    if (this.silenceTimer) {
-      clearTimeout(this.silenceTimer);
-      this.silenceTimer = null;
-    }
+    this.vad?.reset();
     if (this.scriptNode) {
       try { this.scriptNode.disconnect(); } catch {}
       this.scriptNode = null;
