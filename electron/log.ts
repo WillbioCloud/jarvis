@@ -465,14 +465,29 @@ export class LoggerService {
     const consecutiveFailures = Math.max(ambientFailures, this.ambientStatus?.consecutiveFailures || 0);
 
     if (consecutiveFailures >= 3) {
-      const allText = recentLogs.map((e) => e.message).join(' ').toLowerCase();
-      let motivo = this.ambientStatus?.reason || 'chave ausente ou cota esgotada';
-      if (allText.includes('cooldown') || allText.includes('10k neurônios') || (allText.includes('cloudflare') && allText.includes('429'))) {
+      const reasonCode = this.ambientStatus?.reason;
+      let motivo = 'chave ausente ou cota esgotada';
+      if (reasonCode === 'cooldown' || reasonCode === 'cooldown Cloudflare') {
         motivo = 'cooldown Cloudflare';
-      } else if (allText.includes('groq') && (allText.includes('429') || allText.includes('rate limit'))) {
+      } else if (reasonCode === 'http_429' || reasonCode === '429 Groq') {
         motivo = '429 Groq';
-      } else if (allText.includes('não configurada') || allText.includes('nao configurada') || allText.includes('chave ausente') || allText.includes('credenciais ausentes')) {
+      } else if (reasonCode === 'sem_chave' || reasonCode === 'chave ausente') {
         motivo = 'chave ausente';
+      } else if (reasonCode === 'rede' || reasonCode === 'erro de rede') {
+        motivo = 'erro de rede';
+      } else if (reasonCode === 'http_xxx') {
+        motivo = 'instabilidade no serviço HTTP';
+      } else if (typeof reasonCode === 'string' && reasonCode.trim()) {
+        motivo = reasonCode;
+      } else {
+        const allText = recentLogs.map((e) => e.message).join(' ').toLowerCase();
+        if (allText.includes('cooldown') || allText.includes('10k neurônios') || (allText.includes('cloudflare') && allText.includes('429'))) {
+          motivo = 'cooldown Cloudflare';
+        } else if (allText.includes('groq') && (allText.includes('429') || allText.includes('rate limit'))) {
+          motivo = '429 Groq';
+        } else if (allText.includes('não configurada') || allText.includes('nao configurada') || allText.includes('chave ausente') || allText.includes('credenciais ausentes')) {
+          motivo = 'chave ausente';
+        }
       }
 
       return {
@@ -509,8 +524,8 @@ export class LoggerService {
     }
 
     // 2. Permissão de Microfone
-    // "permission denied" só vira microfone se o texto também citar microfone/mic/NotAllowedError (EACCES de arquivo não é microfone)
-    const hasMicMention = msg.includes('microfone') || msg.includes('mic') || msg.includes('notallowederror');
+    // "permission denied" só vira microfone se o texto também citar microfone/\bmic\b/NotAllowedError (EACCES de arquivo não é microfone)
+    const hasMicMention = msg.includes('microfone') || /\bmic\b/i.test(msg) || msg.includes('notallowederror');
     if (hasMicMention && (msg.includes('permission denied') || msg.includes('notallowederror') || msg.includes('permissão') || msg.includes('permissao') || msg.includes('bloqueado'))) {
       return {
         hasFailure: true,

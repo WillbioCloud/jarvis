@@ -18,6 +18,16 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 dotenv.config({ path: path.join(__dirname, '../.env') });
 dotenv.config(); // fallback para o cwd atual
 
+// Tipos de resultado estruturado de STT (Etapa 4.3 - A3)
+export type SttReason = 'sem_chave' | 'cooldown' | 'http_429' | 'http_xxx' | 'rede' | 'vazio';
+
+export interface SttResult {
+  ok: boolean;
+  text: string;
+  reason: SttReason;
+  httpStatus?: number;
+}
+
 // Inicializa observabilidade e redação de segredos
 logger.refreshSecretPatterns();
 logger.init();
@@ -962,12 +972,12 @@ function setupIPC() {
     }
   });
 
-  async function tryGroqStt(arrayBuffer: ArrayBuffer): Promise<string> {
+  async function tryGroqStt(arrayBuffer: ArrayBuffer): Promise<SttResult> {
     const tStart = Date.now();
     const groqKey = process.env.GROQ_API_KEY?.trim();
     if (!groqKey) {
       console.warn('[STT Groq] Chave GROQ_API_KEY não configurada no .env.');
-      return '';
+      return { ok: false, text: '', reason: 'sem_chave' };
     }
     try {
       const groqModel = process.env.GROQ_WHISPER_MODEL?.trim() || 'whisper-large-v3-turbo';
@@ -993,27 +1003,32 @@ function setupIPC() {
         if (t) {
           console.log(`[Groq STT] Transcrição concluída (${groqModel}): ${t.length} chars (${durMs}ms)`);
         }
-        return t;
+        return { ok: true, text: t, reason: 'vazio' };
+      } else if (groqRes.status === 429) {
+        const errText = await groqRes.text().catch(() => '');
+        console.warn(`[Groq STT] HTTP 429 (Rate Limit): ${errText.slice(0, 120)}`);
+        return { ok: false, text: '', reason: 'http_429', httpStatus: 429 };
       } else {
         const errText = await groqRes.text().catch(() => '');
         console.warn(`[Groq STT] Falhou (HTTP ${groqRes.status}): ${errText.slice(0, 120)}`);
+        return { ok: false, text: '', reason: 'http_xxx', httpStatus: groqRes.status };
       }
     } catch (groqErr: any) {
       console.warn('[Groq STT] Exceção de rede:', groqErr?.message || groqErr);
+      return { ok: false, text: '', reason: 'rede' };
     }
-    return '';
   }
 
-  async function tryCloudflareStt(arrayBuffer: ArrayBuffer): Promise<string> {
+  async function tryCloudflareStt(arrayBuffer: ArrayBuffer): Promise<SttResult> {
     const tStart = Date.now();
     if (Date.now() < cloudflareSttCooldownUntil) {
-      return ''; // Cota diária da Cloudflare em cooldown (429), pula sem gastar rede
+      return { ok: false, text: '', reason: 'cooldown' }; // Cota diária da Cloudflare em cooldown (429)
     }
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || '';
     const token = process.env.CLOUDFLARE_API_TOKEN || '';
     if (!token || !accountId) {
       console.warn('[STT Cloudflare] Credenciais ausentes no .env (CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN).');
-      return '';
+      return { ok: false, text: '', reason: 'sem_chave' };
     }
 
     try {
@@ -1051,19 +1066,20 @@ function setupIPC() {
         if (t) {
           console.log(`[Cloudflare STT] Transcrição concluída: ${t.length} chars (${durMs}ms)`);
         }
-        return t;
+        return { ok: true, text: t, reason: 'vazio' };
       } else if (cfRes.status === 429) {
         cloudflareSttCooldownUntil = Date.now() + 3600000; // 60 minutos de cooldown
         console.warn('[Cloudflare STT] Limite diário de 10k neurônios atingido (HTTP 429). Em cooldown por 60min -> Redirecionando para Groq.');
-        return '';
+        return { ok: false, text: '', reason: 'http_429', httpStatus: 429 };
       } else {
         const errText = await cfRes.text().catch(() => '');
         console.warn(`[Cloudflare STT] HTTP ${cfRes.status}: ${errText.slice(0, 120)}`);
+        return { ok: false, text: '', reason: 'http_xxx', httpStatus: cfRes.status };
       }
     } catch (cfErr: any) {
       console.warn('[Cloudflare STT] Exceção de rede:', cfErr?.message || cfErr);
+      return { ok: false, text: '', reason: 'rede' };
     }
-    return '';
   }
 
   ipcMain.handle('cloudflare:transcribe', async (_event, arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active') => {
@@ -1073,117 +1089,114 @@ function setupIPC() {
         return { success: true, text: '' };
       }
 
-      let text = '';
+      let sttRes: SttResult = { ok: false, text: '', reason: 'sem_chave' };
       let respondingProvider: 'cloudflare' | 'groq' | 'none' = 'none';
 
       if (mode === 'ambient') {
-        // MODO SENTINELA 2º PLANO: 1º Cloudflare (usa os 10k neurônios diários) -> 2º Groq (fallback automático se 429)
-        text = await tryCloudflareStt(arrayBuffer);
-        if (text) {
+        // MODO SENTINELA 2º PLANO: 1º Cloudflare -> 2º Groq (fallback automático)
+        const cfRes = await tryCloudflareStt(arrayBuffer);
+        if (cfRes.ok) {
+          sttRes = cfRes;
           respondingProvider = 'cloudflare';
           console.log('[STT Ambient] Provedor Cloudflare respondeu com sucesso.');
         } else {
-          console.warn('[STT Ambient] Provedor Cloudflare falhou ou indisponível.');
-          text = await tryGroqStt(arrayBuffer);
-          if (text) {
+          console.warn(`[STT Ambient] Provedor Cloudflare falhou (${cfRes.reason}).`);
+          const groqRes = await tryGroqStt(arrayBuffer);
+          if (groqRes.ok) {
+            sttRes = groqRes;
             respondingProvider = 'groq';
             console.log('[STT Ambient] Provedor Groq respondeu com sucesso.');
           } else {
-            console.warn('[STT Ambient] Provedor Groq falhou.');
+            console.warn(`[STT Ambient] Provedor Groq falhou (${groqRes.reason}).`);
+            sttRes = groqRes.reason !== 'sem_chave' ? groqRes : cfRes;
           }
         }
       } else {
-        // MODO ESCUTA ATIVA (ORBE / HUD): 1º Groq (ultra-rápido ~200ms) -> 2º Cloudflare (fallback)
-        text = await tryGroqStt(arrayBuffer);
-        if (text) {
+        // MODO ESCUTA ATIVA (ORBE / HUD): 1º Groq -> 2º Cloudflare (fallback)
+        const groqRes = await tryGroqStt(arrayBuffer);
+        if (groqRes.ok) {
+          sttRes = groqRes;
           respondingProvider = 'groq';
           console.log('[STT Active] Provedor Groq respondeu com sucesso.');
         } else {
-          console.warn('[STT Active] Provedor Groq falhou ou indisponível.');
-          text = await tryCloudflareStt(arrayBuffer);
-          if (text) {
+          console.warn(`[STT Active] Provedor Groq falhou (${groqRes.reason}).`);
+          const cfRes = await tryCloudflareStt(arrayBuffer);
+          if (cfRes.ok) {
+            sttRes = cfRes;
             respondingProvider = 'cloudflare';
             console.log('[STT Active] Provedor Cloudflare respondeu com sucesso.');
           } else {
-            console.warn('[STT Active] Provedor Cloudflare falhou.');
+            console.warn(`[STT Active] Provedor Cloudflare falhou (${cfRes.reason}).`);
+            sttRes = cfRes.reason !== 'sem_chave' ? cfRes : groqRes;
           }
         }
       }
 
-      if (!text) {
-        console.warn(`[Whisper STT | ${mode}] ambos os provedores falharam.`);
+      // Se qualquer provedor respondeu com sucesso (mesmo com texto vazio / silêncio)
+      if (sttRes.ok) {
         if (mode === 'ambient') {
-          let reason = 'falha de rede ou timeout';
-          if (Date.now() < cloudflareSttCooldownUntil && !process.env.GROQ_API_KEY) {
-            reason = 'cooldown Cloudflare e chave ausente Groq';
-          } else if (Date.now() < cloudflareSttCooldownUntil) {
-            reason = 'cooldown Cloudflare';
-          } else if (!process.env.CLOUDFLARE_API_TOKEN && !process.env.GROQ_API_KEY) {
-            reason = 'chave ausente';
-          } else if (process.env.GROQ_API_KEY) {
-            reason = '429 Groq ou erro de modelo';
-          }
           lastAmbientSttResult = {
             timestamp: new Date().toISOString(),
-            ok: false,
-            provider: 'none',
-            consecutiveFailures: lastAmbientSttResult.consecutiveFailures + 1,
-            reason,
+            ok: true,
+            provider: respondingProvider,
+            consecutiveFailures: 0,
           };
           logger.setAmbientSttStatus(lastAmbientSttResult);
         }
-        return { success: false, error: 'ambos os provedores falharam' };
+
+        let cleanText = (sttRes.text || '').trim();
+        // Filtros anti-alucinação de silêncio e ruído do Whisper
+        // 1. Rejeita textos contendo scripts não-latinos
+        if (/[\uac00-\ud7a3\u4e00-\u9fff\u3040-\u30ff\u0400-\u04ff\u0600-\u06ff]/.test(cleanText)) {
+          cleanText = '';
+        }
+        // 2. Rejeita repetições patológicas em loop
+        const repetitionRegex = /(.{2,30}?)(?:,\s*|\s+)\1(?:(?:,\s*|\s+)\1)+/i;
+        if (cleanText && repetitionRegex.test(cleanText)) {
+          cleanText = '';
+        }
+        // 3. Rejeita strings formadas apenas por números ou pontuação sem letras
+        if (cleanText && !/[a-zA-ZÀ-ÿ]/.test(cleanText)) {
+          cleanText = '';
+        }
+        // 4. Rejeita alucinações clássicas de ruído/silêncio em inglês do Whisper
+        const noiseHallucinations = [
+          /^(?:i don't|i'm sure|it's kind of sad|thank you for watching|thanks for watching|subtitles by|legendas por|transcrito por|amara\.org|mbc|you|bye|silence|watching|here is|characters)/i,
+          /^(?:i'm sorry|thank you|thanks|goodbye|see you|please subscribe|welcome back)/i,
+        ];
+        for (const nh of noiseHallucinations) {
+          if (cleanText && nh.test(cleanText)) {
+            cleanText = '';
+            break;
+          }
+        }
+        // 5. Normalização fonética comum (ex: 'Jervis' -> 'Jarvis')
+        if (cleanText) {
+          cleanText = cleanText.replace(/\b(?:jervis|jarve|jarviz|iarvis|yarvis)\b/gi, 'Jarvis');
+        }
+
+        const totalElapsed = Date.now() - tTotalStart;
+        if (cleanText) {
+          console.log(`[Whisper STT | ${mode}] Transcrição final: ${cleanText.length} chars em ${totalElapsed}ms`);
+        } else {
+          console.log(`[Whisper STT | ${mode}] Transcrição final: 0 chars (silêncio/vazio) em ${totalElapsed}ms`);
+        }
+        return { success: true, text: cleanText };
       }
 
+      // Ambos os provedores falharam
+      console.warn(`[Whisper STT | ${mode}] ambos os provedores falharam: reason=${sttRes.reason}`);
       if (mode === 'ambient') {
         lastAmbientSttResult = {
           timestamp: new Date().toISOString(),
-          ok: true,
-          provider: respondingProvider,
-          consecutiveFailures: 0,
+          ok: false,
+          provider: 'none',
+          consecutiveFailures: lastAmbientSttResult.consecutiveFailures + 1,
+          reason: sttRes.reason,
         };
         logger.setAmbientSttStatus(lastAmbientSttResult);
       }
-
-      // Filtro rigoroso anti-alucinação de silêncio e ruído do Whisper
-      let cleanText = text.trim();
-
-      // 1. Rejeita textos contendo scripts não-latinos (Coreano, Chinês, Japonês, Cirílico, Árabe)
-      if (/[\uac00-\ud7a3\u4e00-\u9fff\u3040-\u30ff\u0400-\u04ff\u0600-\u06ff]/.test(cleanText)) {
-        cleanText = '';
-      }
-
-      // 2. Rejeita repetições patológicas em loop (ex: "4444444", ".....", repetições de frases)
-      const repetitionRegex = /(.{2,30}?)(?:,\s*|\s+)\1(?:(?:,\s*|\s+)\1)+/i;
-      if (cleanText && repetitionRegex.test(cleanText)) {
-        cleanText = '';
-      }
-
-      // 3. Rejeita strings formadas apenas por números ou pontuação sem letras
-      if (cleanText && !/[a-zA-ZÀ-ÿ]/.test(cleanText)) {
-        cleanText = '';
-      }
-
-      // 4. Rejeita alucinações clássicas de ruído/silêncio em inglês do Whisper
-      const noiseHallucinations = [
-        /^(?:i don't|i'm sure|it's kind of sad|thank you for watching|thanks for watching|subtitles by|legendas por|transcrito por|amara\.org|mbc|you|bye|silence|watching|here is|characters)/i,
-        /^(?:i'm sorry|thank you|thanks|goodbye|see you|please subscribe|welcome back)/i,
-      ];
-      for (const nh of noiseHallucinations) {
-        if (cleanText && nh.test(cleanText)) {
-          cleanText = '';
-          break;
-        }
-      }
-
-      // 5. Normalização fonética comum (ex: 'Jervis' -> 'Jarvis')
-      if (cleanText) {
-        cleanText = cleanText.replace(/\b(?:jervis|jarve|jarviz|iarvis|yarvis)\b/gi, 'Jarvis');
-      }
-
-      const totalDurMs = Date.now() - tTotalStart;
-      console.log(`[Whisper STT | ${mode}] Transcrição final: ${cleanText ? `${cleanText.length} chars` : '0 chars (silêncio/vazio)'} em ${totalDurMs}ms`);
-      return { success: true, text: cleanText };
+      return { success: false, error: sttRes.reason, text: '' };
     } catch (err: any) {
       console.error('[Whisper STT] Exceção na transcrição:', err);
       return { success: false, error: err?.message || String(err) };
