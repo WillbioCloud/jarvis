@@ -1792,7 +1792,7 @@ export class JarvisStreamService {
           message: `Fato gravado na memória: ${key} = ${value}`,
         });
       } else if (name === 'save_note') {
-        const title = (args.title || 'Sem título').toString().trim();
+        let title = (args.title || 'Sem título').toString().trim();
         let content = (args.content !== undefined && args.content !== null) ? args.content.toString().trim() : '';
         const kind = (['note','recipe','document','reference'].includes(args.kind) ? args.kind : 'note');
 
@@ -1812,6 +1812,38 @@ export class JarvisStreamService {
           if (last && last.content && last.content.trim().length > 0) {
             console.log(`[save_note] Conteúdo recuperado de workingMemory (${last.content.length} chars, title="${last.title || title}")`);
             content = last.content.trim();
+          }
+        }
+
+        // Etapa 4.3.A5: Se content ainda for vazio mas houver um título/tema pedido, gera o conteúdo via chamada não-streaming ao LLM e salva a nota completa
+        if (!content) {
+          let requestedTheme = '';
+          if (title && title.toLowerCase() !== 'sem título') {
+            requestedTheme = title;
+          } else if (args.topic || args.theme || args.subject) {
+            requestedTheme = (args.topic || args.theme || args.subject).toString().trim();
+          } else if (this.currentQuery) {
+            const queryMatch = this.currentQuery.match(/(?:salve|guarde|anote|crie uma? nota com|escreva)\s+(?:um[a]?\s+)?(.+)/i);
+            if (queryMatch) {
+              requestedTheme = queryMatch[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco)/i, '').trim();
+            }
+          }
+
+          if (requestedTheme) {
+            console.log(`[save_note] Conteúdo ausente para tema "${requestedTheme}". Gerando conteúdo completo via LLM não-streaming...`);
+            try {
+              const genPrompt = `Gere o conteúdo completo e bem formatado em Markdown para salvar em uma nota sobre o seguinte assunto solicitado pelo usuário: "${requestedTheme}". Responda APENAS com o texto/conteúdo da nota em Markdown, sem introduções e sem cumprimentos.`;
+              const generated = await this.generateNonStreaming(genPrompt, 1500);
+              if (generated && generated.trim().length > 0) {
+                content = generated.trim();
+                if (title === 'Sem título') {
+                  const cleaned = requestedTheme.length > 40 ? requestedTheme.slice(0, 37) + '...' : requestedTheme;
+                  title = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+                }
+              }
+            } catch (genErr: any) {
+              console.warn('[save_note] Falha na geração não-streaming:', genErr?.message || genErr);
+            }
           }
         }
 
@@ -2922,6 +2954,25 @@ export class JarvisStreamService {
         ? 'Todos os modelos Gemini atingiram a cota e nenhum fallback de texto foi fornecido.'
         : `Erro nos modelos Gemini: ${lastError?.message || 'Indisponibilidade momentânea.'}`
     );
+  }
+
+  /**
+   * Executa chamada LLM não-streaming para geração pontual de conteúdo (ex: save_note com conteúdo omitido)
+   */
+  public async generateNonStreaming(promptText: string, maxTokens = 1500): Promise<string> {
+    const ai = this.geminiKey ? new GoogleGenAI({ apiKey: this.geminiKey }) : null;
+    const contents = [{ role: 'user', parts: [{ text: promptText }] }];
+    let full = '';
+    try {
+      for await (const chunk of this.getStreamResponse(ai, contents, promptText, maxTokens)) {
+        if (chunk && chunk.text) {
+          full += chunk.text;
+        }
+      }
+    } catch (e: any) {
+      console.warn('[Jarvis] Erro em generateNonStreaming:', e?.message || e);
+    }
+    return full.trim();
   }
 
   /**
