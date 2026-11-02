@@ -1242,6 +1242,23 @@ export class JarvisStreamService {
    * Executa uma ferramenta do sistema operacional e retorna mensagem formatada
    */
   public async executeOsTool(name: string, args: Record<string, any>, origin: 'model' | 'user' = 'model'): Promise<ToolOutcome> {
+    // Promoção de list_* para show_* se o usuário pediu para abrir/mostrar/ver/exibir/visualizar
+    const userQuery = (this.currentQuery || '').toLowerCase();
+    const hasShowIntent = /(?:abr[ae]|abrir|mostr[ae]|mostrar|ver|exib[ae]|exibir|visualiz[ae]|visualizar)/i.test(userQuery);
+    let effectiveName = name;
+    if (name === 'list_notes' && hasShowIntent) {
+      effectiveName = 'show_notes';
+    } else if (name === 'list_reminders' && hasShowIntent) {
+      effectiveName = 'show_reminders';
+    }
+
+    const outcome = await this.internalExecuteOsTool(effectiveName, args, origin);
+    const argsChars = JSON.stringify(args || {}).length;
+    console.log(`[Tool] ${effectiveName} ok=${outcome.ok} errorCode=${outcome.errorCode || 'none'} argsChars=${argsChars}`);
+    return outcome;
+  }
+
+  private async internalExecuteOsTool(name: string, args: Record<string, any>, origin: 'model' | 'user' = 'model'): Promise<ToolOutcome> {
     if (typeof window === 'undefined' || !window.electronAPI) {
       if (name === 'extend_memory') {
         if (origin === 'user') {
@@ -1841,8 +1858,34 @@ export class JarvisStreamService {
       } else if (name === 'show_notes') {
         window.dispatchEvent(new CustomEvent('jarvis:set-mode', { detail: { mode: 'orb' } }));
         try { await window.electronAPI?.setWindowMode?.('orb'); } catch {}
-        await new Promise(r => setTimeout(r, 250));
-        await window.electronAPI?.openNotesPanel?.();
+
+        let confirmed = false;
+        let cleanup: (() => void) | undefined;
+        const ackPromise = new Promise<boolean>((resolve) => {
+          if (window.electronAPI?.onNotesPanelOpen) {
+            cleanup = window.electronAPI.onNotesPanelOpen((open) => {
+              if (open) {
+                confirmed = true;
+                resolve(true);
+              }
+            });
+          }
+          setTimeout(() => resolve(confirmed), 650);
+        });
+
+        const res = await window.electronAPI?.openNotesPanel?.();
+        const ack = await ackPromise;
+        try { cleanup?.(); } catch {}
+
+        const isOk = ack || (res && res.success === true);
+        if (!isOk) {
+          return new ToolOutcome({
+            ok: false,
+            message: 'Não foi possível confirmar a abertura do painel de notas.',
+            errorCode: 'PANEL_OPEN_FAILED',
+          });
+        }
+
         const notes = await window.electronAPI?.notesList?.();
         const count = Array.isArray(notes) ? notes.length : 0;
         return new ToolOutcome({
@@ -1930,10 +1973,36 @@ export class JarvisStreamService {
         if (window.electronAPI) {
           try { await window.electronAPI.setWindowMode('orb'); } catch {}
         }
-        await new Promise(r => setTimeout(r, 250));
-        await window.electronAPI?.openRemindersPanel?.();
-        const res = await window.electronAPI?.listReminders?.();
-        const pending = Array.isArray(res) ? res.filter((r: any) => r.status === 'pending') : [];
+
+        let confirmed = false;
+        let cleanup: (() => void) | undefined;
+        const ackPromise = new Promise<boolean>((resolve) => {
+          if (window.electronAPI?.onRemindersPanelOpen) {
+            cleanup = window.electronAPI.onRemindersPanelOpen((open) => {
+              if (open) {
+                confirmed = true;
+                resolve(true);
+              }
+            });
+          }
+          setTimeout(() => resolve(confirmed), 650);
+        });
+
+        const res = await window.electronAPI?.openRemindersPanel?.();
+        const ack = await ackPromise;
+        try { cleanup?.(); } catch {}
+
+        const isOk = ack || (res && res.success === true);
+        if (!isOk) {
+          return new ToolOutcome({
+            ok: false,
+            message: 'Não foi possível confirmar a abertura do painel de lembretes e agenda.',
+            errorCode: 'PANEL_OPEN_FAILED',
+          });
+        }
+
+        const resList = await window.electronAPI?.listReminders?.();
+        const pending = Array.isArray(resList) ? resList.filter((r: any) => r.status === 'pending') : [];
         if (pending.length === 0) {
           return new ToolOutcome({
             ok: true,
@@ -2195,7 +2264,7 @@ export class JarvisStreamService {
 
     // 0. Alternância de Modo (HUD vs Orbe)
     if (
-      /(?:mude|mudar|muda|alterne|alternar|troque|trocar|troca|v[aá]|ir|abra|abrir|mostre|mostrar|ative|ativar|coloque|colocar|coloca)\s+(?:para\s+o\s+|pro\s+|no\s+|o\s+)?(?:modo\s+)?(?:hud|painel|texto|janela\s*completa)/i.test(text) ||
+      /(?:mude|mudar|muda|alterne|alternar|troque|trocar|troca|v[aá]|ir|abra|abrir|mostre|mostrar|ative|ativar|coloque|colocar|coloca)\s+(?:para\s+o\s+|pro\s+|no\s+|o\s+)?(?:modo\s+)?(?:hud|painel(?!\s+(?:de\s+|da\s+|dos\s+)?(?:notas|lembretes|agenda|compromissos))|texto|janela\s*completa)/i.test(text) ||
       /\b(?:modo\s+hud|abrir\s+hud|abra\s+hud|mostre\s+hud|mostrar\s+hud|ativar\s+hud)\b/i.test(text) ||
       text === 'hud'
     ) {
@@ -2218,19 +2287,41 @@ export class JarvisStreamService {
     }
 
     // === NOTAS: abrir painel ===
+    // Pedido de abrir/mostrar/ver/listar notas sempre abre o painel visual (show_notes)
     if (
-      /(?:abr[ae]|abrir|mostr[ae]|mostrar|ver|exib[ae]|exibir|visualiz[ae]|visualizar)\s+(?:o\s+|as\s+|a\s+)?(?:painel\s+(?:de\s+)?|janela\s+(?:de\s+)?|bloco\s+de\s+)?(?:notas?|notas\s+r[aá]pidas?)/i.test(text) ||
+      /(?:abr[ae]|abrir|mostr[ae]|mostrar|ver|exib[ae]|exibir|visualiz[ae]|visualizar|listar?|liste)\s+(?:(?:as|os|o|a)\s+)?(?:(?:minhas|meus)\s+)?(?:painel\s+(?:de\s+)?|janela\s+(?:de\s+)?|bloco\s+de\s+)?(?:notas?|notas\s+r[aá]pidas?)/i.test(text) ||
       /(?:painel|janela|lista)\s+(?:de\s+)?(?:notas?|notas\s+r[aá]pidas?)/i.test(text)
     ) {
       return { toolName: 'show_notes', args: {} };
     }
 
-    // === NOTAS: listar ===
+    // === NOTAS: ler / falar em voz alta ===
+    // list_notes só para "leia/diga/fale"
     if (
-      /(?:quais|listar?|liste|mostrar?|mostre|ver)\s+(?:as\s+|minhas\s+)?(?:notas?|notas\s+r[aá]pidas?)/i.test(text) ||
+      /(?:leia|ler|diga|dizer|fale|falar)\s+(?:(?:as|os|o|a)\s+)?(?:(?:minhas|meus)\s+)?(?:bloco\s+de\s+)?(?:notas?|notas\s+r[aá]pidas?)/i.test(text) ||
       /(?:notas?\s+(?:salvas?|guardadas?|no\s+bloco))/i.test(text)
     ) {
       return { toolName: 'list_notes', args: {} };
+    }
+
+    // === LEMBRETES E AGENDA: abrir painel ===
+    // Pedido de abrir/mostrar/ver/listar lembretes ou agenda sempre abre o painel visual (show_reminders)
+    if (
+      /(?:abr[ae]|abrir|mostr[ae]|mostrar|ver|exib[ae]|exibir|visualiz[ae]|visualizar|listar?|liste|quais|quais\s+s[aã]o)\s+(?:(?:as|os|o|a)\s+)?(?:(?:minhas|meus)\s+)?(?:painel\s+(?:de\s+|da\s+)?)?(?:lembretes?|compromissos?|agenda)/i.test(text) ||
+      /(?:painel|lista|janela)\s+(?:de\s+|da\s+|dos\s+)?(?:lembretes?|compromissos?|agenda)/i.test(text) ||
+      /^(?:lembretes?|agenda|compromissos?)$/i.test(text.trim())
+    ) {
+      return { toolName: 'show_reminders', args: {} };
+    }
+
+    // === LEMBRETES E AGENDA: ler / falar em voz alta ===
+    // list_reminders só para "leia/diga/fale"
+    if (
+      /(?:leia|ler|diga|dizer|fale|falar)\s+(?:(?:as|os|o|a)\s+)?(?:(?:minhas|meus)\s+)?(?:lembretes?|compromissos?|agenda)/i.test(text) ||
+      /(?:tem|tenho)\s+(?:algum\s+)?(?:lembrete|compromisso)/i.test(text) ||
+      /(?:lembretes?\s+pendentes?)/i.test(text)
+    ) {
+      return { toolName: 'list_reminders', args: {} };
     }
 
     // === IMAGENS: busca visual ===
@@ -2334,10 +2425,17 @@ export class JarvisStreamService {
         /(?:leia|ler|mostre o conte[uú]do d[eoa]|abra o arquivo|abrir o arquivo)\s+(?:o\s+arquivo\s+)?(?:chamado\s+)?["']([^"']+)["']/i
       ) ||
       text.match(
-        /(?:leia|ler|mostre o conte[uú]do d[eoa]|abra o arquivo|abrir o arquivo)\s+(?:o\s+arquivo\s+)?(?:chamado\s+)?([a-zA-ZÀ-ÿ0-9_\-]+(?:\.[a-zA-Z0-9]{2,5})?)/i
+        /(?:leia|ler|mostre o conte[uú]do d[eoa]|abra o arquivo|abrir o arquivo)\s+(?:o\s+arquivo\s+)?(?:chamado\s+)?([a-zA-ZÀ-ÿ0-9_\-]+\.[a-zA-Z0-9]{2,5})/i
+      ) ||
+      text.match(
+        /(?:abra o arquivo|abrir o arquivo|arquivo chamado)\s+([a-zA-ZÀ-ÿ0-9_\-]+)/i
       );
     if (namedMatch && namedMatch[1]) {
-      return { toolName: 'read_file', args: { filePath: namedMatch[1].trim() } };
+      const candidate = namedMatch[1].trim().toLowerCase();
+      const reservedKeywords = ['os', 'as', 'o', 'a', 'meus', 'minhas', 'lembrete', 'lembretes', 'agenda', 'compromisso', 'compromissos', 'nota', 'notas'];
+      if (!reservedKeywords.includes(candidate)) {
+        return { toolName: 'read_file', args: { filePath: namedMatch[1].trim() } };
+      }
     }
 
     // 4.C. Listar arquivos do desktop / área de trabalho (sem exigir "pasta")
@@ -2402,7 +2500,7 @@ export class JarvisStreamService {
     // 8. Visualização do Grafo de Memória / Modo HUD
     if (
       /(?:mostre|abrir|abra|ver|visualizar|exibir)\s+(?:a\s+|o\s+)?(?:sua\s+)?(?:mem[oó]ria|grafo|mapa\s*(?:neural|mental|sin[aá]ptico)?|conhecimento)/i.test(text) ||
-      /(?:abra|abrir|mostre|mostrar)\s+(?:o\s+)?(?:hud|painel)/i.test(text)
+      /(?:abra|abrir|mostre|mostrar)\s+(?:o\s+)?(?:hud|painel(?!\s+(?:de\s+|da\s+|dos\s+)?(?:notas|lembretes|agenda|compromissos)))/i.test(text)
     ) {
       return { toolName: 'open_memory_graph', args: {} };
     }
@@ -2428,25 +2526,6 @@ export class JarvisStreamService {
         /(?:consulte|busque|procure)\s+(?:na\s+)?(?:sua\s+)?mem[oó]ria\s+(?:sobre|por)?\s*(.+)/i.test(text)) {
       const m = text.match(/(?:sobre|de|por)\s+(.+)/i);
       return { toolName: 'search_memory', args: { query: (m?.[1] || text).trim() } };
-    }
-
-
-    // Abrir / Ver Painel de Lembretes e Compromissos ("quais meus lembretes?", "abra os lembretes", etc.)
-    if (
-      /(?:quais|quais\s+s[aã]o|meus|minhas|mostrar?|mostre|ver|exibir?|liste|listar?|abrir?|abra|deixa\s+eu\s+ver|deixe\s+me\s+ver)\s+(?:o\s+|a\s+|os\s+|as\s+|meus\s+|minhas\s+)*(?:painel\s+(?:de\s+|da\s+)?)?(?:lembretes?|compromissos?|agenda)/i.test(text) ||
-      /(?:painel|lista|janela)\s+(?:de\s+|da\s+|dos\s+)?(?:lembretes?|compromissos?|agenda)/i.test(text) ||
-      /^(?:lembretes?|agenda|compromissos?)$/i.test(text.trim())
-    ) {
-      return { toolName: 'show_reminders', args: {} };
-    }
-
-    // Listar Lembretes textualmente
-    if (
-      /(?:listar?|consultar?)\s+.*(?:lembrete|compromisso)/i.test(text) ||
-      /(?:tem|tenho)\s+(?:algum\s+)?(?:lembrete|compromisso)/i.test(text) ||
-      /(?:lembretes?\s+pendentes?)/i.test(text)
-    ) {
-      return { toolName: 'list_reminders', args: {} };
     }
 
     // Intenção de gravar memória (Etapa 3.2.5: chave única via generateSemanticKey, não 'nota_explicita')

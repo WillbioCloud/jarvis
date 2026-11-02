@@ -299,7 +299,10 @@ function openRemindersPanel() {
     setTimeout(() => openRemindersPanel(), 200);
     return;
   }
-  if (savedBoundsBeforePanel) return;
+  if (savedBoundsBeforePanel) {
+    mainWindow.webContents.send('reminders:panel-open', true);
+    return;
+  }
 
   const bounds = mainWindow.getBounds();
   savedBoundsBeforePanel = { ...bounds };
@@ -343,7 +346,10 @@ function openNotesPanel() {
     setTimeout(() => openNotesPanel(), 200);
     return;
   }
-  if (savedBoundsBeforePanel) return;
+  if (savedBoundsBeforePanel) {
+    mainWindow.webContents.send('notes:panel-open', true);
+    return;
+  }
 
   const bounds = mainWindow.getBounds();
   savedBoundsBeforePanel = { ...bounds };
@@ -387,7 +393,10 @@ function openImagePanel() {
     setTimeout(() => openImagePanel(), 200);
     return;
   }
-  if (savedBoundsBeforePanel) return;
+  if (savedBoundsBeforePanel) {
+    mainWindow.webContents.send('images:panel-open', true);
+    return;
+  }
 
   const bounds = mainWindow.getBounds();
   savedBoundsBeforePanel = { ...bounds };
