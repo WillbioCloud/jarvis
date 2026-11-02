@@ -129,6 +129,9 @@ export class MemoryCompressorService {
 
   constructor() {
     this.loadLocal();
+    if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
+      this.loadFromDiskOrMigrate().catch(() => {});
+    }
   }
 
   public subscribe(cb: () => void) {
@@ -144,6 +147,89 @@ export class MemoryCompressorService {
     });
   }
 
+  public async loadFromDiskOrMigrate(): Promise<void> {
+    try {
+      if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
+        const res = await window.electronAPI.memoryLoad();
+        if (res?.success && res.data && Array.isArray(res.data.atoms) && res.data.atoms.length > 0) {
+          this.store = {
+            atoms: res.data.atoms,
+            episodicDigest: Array.isArray(res.data.episodicDigest) ? res.data.episodicDigest : [],
+          };
+          console.log(`[Memory] ${this.store.atoms.length} átomos carregados do disco (userData/jarvis_memory.json).`);
+          this.notify();
+          return;
+        }
+      }
+
+      // Migração única do localStorage para o disco (Etapa 4.4 - D6)
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.atoms) && parsed.atoms.length > 0) {
+            this.applyLocalMigration(parsed);
+            if (typeof window !== 'undefined' && window.electronAPI?.memorySave) {
+              await window.electronAPI.memorySave(this.store);
+              console.log('[Memory] Migração única concluída: localStorage -> userData/jarvis_memory.json.');
+            }
+            try {
+              localStorage.removeItem(STORAGE_KEY);
+              localStorage.setItem('jarvis_memory_migrated', 'true');
+            } catch {}
+            this.notify();
+            return;
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn('[Memory] Erro ao carregar ou migrar memória:', e?.message || e);
+    }
+  }
+
+  public applyLocalMigration(parsed: any) {
+    const SEED_KEYS = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
+    const seedMap = new Map(MemoryCompressorService.INITIAL_SEEDS.map((s) => [s.k, s]));
+
+    const migratedAtoms: MemoryAtom[] = parsed.atoms.map((a: any) => {
+      const isSeed = SEED_KEYS.has(a.k);
+      const seedDef = seedMap.get(a.k);
+
+      const isVolatilePrefix = /^(?:tarefa|foco|stack|proj|pref|estilo)_/i.test(a.k);
+      const isHeuristicSource = a.source === 'heuristic';
+      const shouldExpire = isHeuristicSource || (!a.source && isVolatilePrefix);
+
+      const finalSource: 'explicit' | 'heuristic' = shouldExpire ? 'heuristic' : 'explicit';
+      const finalPinned = !shouldExpire;
+      const finalWeight = shouldExpire ? Math.min(a.w || 7, 7) : (a.w || 9);
+      const finalExpiresAt = shouldExpire
+        ? (a.expiresAt || Date.now() + (a.k.startsWith('foco_') ? 3 : a.k.startsWith('tarefa_') ? 7 : 30) * 24 * 3600 * 1000)
+        : undefined;
+
+      return {
+        ...a,
+        title: isSeed && seedDef ? seedDef.title : (a.title || this.generateTitle(a.v || a.k)),
+        v: isSeed && seedDef ? seedDef.v : a.v,
+        tags: isSeed && seedDef ? seedDef.tags : (a.tags && a.tags.length > 0 ? a.tags : this.extractTags(`${a.k} ${a.v}`)),
+        w: finalWeight,
+        pinned: finalPinned,
+        source: finalSource,
+        expiresAt: finalExpiresAt,
+      };
+    });
+
+    for (const initialAtom of MemoryCompressorService.INITIAL_SEEDS) {
+      if (!migratedAtoms.some((a) => a.k === initialAtom.k)) {
+        migratedAtoms.push({ ...initialAtom, t: Date.now() });
+      }
+    }
+
+    this.store = {
+      atoms: migratedAtoms,
+      episodicDigest: Array.isArray(parsed.episodicDigest) ? parsed.episodicDigest : [],
+    };
+  }
+
   private loadLocal() {
     try {
       if (typeof localStorage !== 'undefined') {
@@ -151,50 +237,7 @@ export class MemoryCompressorService {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.atoms) && parsed.atoms.length > 0) {
-            const SEED_KEYS = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
-            const seedMap = new Map(MemoryCompressorService.INITIAL_SEEDS.map((s) => [s.k, s]));
-
-            // Migração segura do localStorage existente (Etapa 3.2.5):
-            // - NÃO expira átomo sem source, salvo chaves com prefixo tarefa_/foco_/stack_/proj_/pref_/estilo_
-            // - Reaplicar v/title/tags dos seeds corrigidos mantendo o peso
-            const migratedAtoms: MemoryAtom[] = parsed.atoms.map((a: any) => {
-              const isSeed = SEED_KEYS.has(a.k);
-              const seedDef = seedMap.get(a.k);
-
-              const isVolatilePrefix = /^(?:tarefa|foco|stack|proj|pref|estilo)_/i.test(a.k);
-              const isHeuristicSource = a.source === 'heuristic';
-              const shouldExpire = isHeuristicSource || (!a.source && isVolatilePrefix);
-
-              const finalSource: 'explicit' | 'heuristic' = shouldExpire ? 'heuristic' : 'explicit';
-              const finalPinned = !shouldExpire;
-              const finalWeight = shouldExpire ? Math.min(a.w || 7, 7) : (a.w || 9);
-              const finalExpiresAt = shouldExpire
-                ? (a.expiresAt || Date.now() + (a.k.startsWith('foco_') ? 3 : a.k.startsWith('tarefa_') ? 7 : 30) * 24 * 3600 * 1000)
-                : undefined;
-
-              return {
-                ...a,
-                title: isSeed && seedDef ? seedDef.title : (a.title || this.generateTitle(a.v || a.k)),
-                v: isSeed && seedDef ? seedDef.v : a.v,
-                tags: isSeed && seedDef ? seedDef.tags : (a.tags && a.tags.length > 0 ? a.tags : this.extractTags(`${a.k} ${a.v}`)),
-                w: finalWeight,
-                pinned: finalPinned,
-                source: finalSource,
-                expiresAt: finalExpiresAt,
-              };
-            });
-
-            // Reaplicar seeds corrigidos se algum foi acidentalmente removido
-            for (const initialAtom of MemoryCompressorService.INITIAL_SEEDS) {
-              if (!migratedAtoms.some((a) => a.k === initialAtom.k)) {
-                migratedAtoms.push({ ...initialAtom, t: Date.now() });
-              }
-            }
-
-            this.store = {
-              atoms: migratedAtoms,
-              episodicDigest: Array.isArray(parsed.episodicDigest) ? parsed.episodicDigest : [],
-            };
+            this.applyLocalMigration(parsed);
           }
         }
       }
@@ -203,6 +246,9 @@ export class MemoryCompressorService {
 
   private saveLocal() {
     try {
+      if (typeof window !== 'undefined' && window.electronAPI?.memorySave) {
+        window.electronAPI.memorySave(this.store).catch(() => {});
+      }
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(this.store));
       }
@@ -553,29 +599,34 @@ export class MemoryCompressorService {
    * Bloco de Injeção Ultra-Claro e Estruturado para o Jarvis (< 75 tokens)
    */
   public buildCompressedContextBlock(currentQuery = '', includeDigest = false): string {
-    let relevantAtoms = this.store.atoms;
+    const totalCount = this.store.atoms.filter((a) => a.k !== 'regra_comportamento').length;
+    let rankedAtoms = [...this.store.atoms].filter((a) => a.k !== 'regra_comportamento');
 
     if (currentQuery) {
-      const qTokens = this.pruneTokens(currentQuery).toLowerCase().split(/\s+/).filter(Boolean);
-      relevantAtoms = [...this.store.atoms].sort((a, b) => {
+      const stopwords = new Set(['que', 'com', 'para', 'por', 'como', 'mais', 'meu', 'minha', 'onde', 'qual', 'quem', 'isso', 'esse', 'essa', 'este', 'esta', 'dos', 'das', 'uma', 'uns', 'umas']);
+      const qTokens = this.pruneTokens(currentQuery)
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((t) => t.length >= 3 && !stopwords.has(t));
+
+      rankedAtoms.sort((a, b) => {
         const aHaystack = `${a.k} ${a.title || ''} ${a.v} ${(a.tags || []).join(' ')}`.toLowerCase();
         const bHaystack = `${b.k} ${b.title || ''} ${b.v} ${(b.tags || []).join(' ')}`.toLowerCase();
-        const aMatch = qTokens.reduce((acc, t) => acc + (aHaystack.includes(t) ? 3 : 0), 0);
-        const bMatch = qTokens.reduce((acc, t) => acc + (bHaystack.includes(t) ? 3 : 0), 0);
-        return (b.w + bMatch) - (a.w + aMatch);
+        const aMatches = qTokens.reduce((acc, t) => acc + (aHaystack.includes(t) ? 20 : 0), 0);
+        const bMatches = qTokens.reduce((acc, t) => acc + (bHaystack.includes(t) ? 20 : 0), 0);
+        const aPinnedBonus = (a.pinned || a.source === 'explicit') ? 50 : 0;
+        const bPinnedBonus = (b.pinned || b.source === 'explicit') ? 50 : 0;
+        const aScore = aMatches + aPinnedBonus + (a.w || 5);
+        const bScore = bMatches + bPinnedBonus + (b.w || 5);
+        return bScore - aScore || b.t - a.t;
+      });
+    } else {
+      rankedAtoms.sort((a, b) => {
+        const aPinnedBonus = (a.pinned || a.source === 'explicit') ? 50 : 0;
+        const bPinnedBonus = (b.pinned || b.source === 'explicit') ? 50 : 0;
+        return (bPinnedBonus + (b.w || 5)) - (aPinnedBonus + (a.w || 5)) || b.t - a.t;
       });
     }
-
-    // Garante prioridade para regras de comportamento
-    const behaviorAtom = this.store.atoms.find((a) => a.k === 'regra_comportamento');
-    const filteredAtoms = relevantAtoms.filter((a) => a.k !== 'regra_comportamento');
-    const topAtoms = behaviorAtom ? [behaviorAtom, ...filteredAtoms.slice(0, 5)] : filteredAtoms.slice(0, 6);
-
-    if (topAtoms.length === 0) return '';
-
-    // Etapa 3.3.6: Separa explicitamente fatos permanentes de heurísticas temporárias
-    const permanentAtoms = topAtoms.filter((a) => a.source === 'explicit' || a.pinned);
-    const heuristicAtoms = topAtoms.filter((a) => a.source === 'heuristic' && !a.pinned);
 
     const catLabels: Record<MemoryCategory, string> = {
       preferencias: 'Preferências',
@@ -585,18 +636,43 @@ export class MemoryCompressorService {
       sistema: 'Sistema',
     };
 
+    // Teto de caracteres aumentado para acomodar mais contexto relevante por consulta (Etapa 4.4 - D6)
+    const MAX_MEMORY_CHARS = 2500;
+    const selectedPermanent: MemoryAtom[] = [];
+    const selectedHeuristic: MemoryAtom[] = [];
+    let currentLength = 0;
+
+    for (const atom of rankedAtoms) {
+      const cat = catLabels[atom.c || 'sistema'] || 'Sistema';
+      const lineLen = `- [${cat}] ${atom.k}: ${atom.v}\n`.length;
+      if (currentLength + lineLen > MAX_MEMORY_CHARS) {
+        break;
+      }
+      if (atom.source === 'explicit' || atom.pinned) {
+        selectedPermanent.push(atom);
+      } else {
+        selectedHeuristic.push(atom);
+      }
+      currentLength += lineLen;
+    }
+
+    const injectedCount = selectedPermanent.length + selectedHeuristic.length;
+    console.log(`[Memory] injetados=${injectedCount} de ${totalCount}`);
+
+    if (injectedCount === 0) return '';
+
     const blocks: string[] = [];
 
-    if (permanentAtoms.length > 0) {
-      const permLines = permanentAtoms.map((a) => {
+    if (selectedPermanent.length > 0) {
+      const permLines = selectedPermanent.map((a) => {
         const cat = catLabels[a.c || 'sistema'] || 'Sistema';
         return `- [${cat}] ${a.k}: ${a.v}`;
       });
       blocks.push(`[MEMÓRIA PERMANENTE DO USUÁRIO]:\n${permLines.join('\n')}`);
     }
 
-    if (heuristicAtoms.length > 0) {
-      const heuLines = heuristicAtoms.map((a) => {
+    if (selectedHeuristic.length > 0) {
+      const heuLines = selectedHeuristic.map((a) => {
         const cat = catLabels[a.c || 'sistema'] || 'Sistema';
         return `- [${cat}] ${a.k}: ${a.v}`;
       });
@@ -612,6 +688,14 @@ export class MemoryCompressorService {
 
   public getBehaviorRule(): string {
     return this.store.atoms.find((a) => a.k === 'regra_comportamento')?.v || '';
+  }
+
+  public getAllAtoms(): MemoryAtom[] {
+    return [...this.store.atoms];
+  }
+
+  public getStore(): CompressedMemoryStore {
+    return this.store;
   }
 }
 

@@ -313,6 +313,10 @@ const electronAPI = {
   getLogsSummary: (): Promise<any> => ipcRenderer.invoke('logs:summary'),
   diagnoseFailure: (): Promise<any> => ipcRenderer.invoke('logs:diagnose'),
   getRuntimeStatus: (): Promise<any> => ipcRenderer.invoke('runtime:status'),
+
+  // Persistência Centralizada de Memória (Etapa 4.4 - D6)
+  memoryLoad: (): Promise<any> => ipcRenderer.invoke('memory:load'),
+  memorySave: (data: any): Promise<any> => ipcRenderer.invoke('memory:save', data),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

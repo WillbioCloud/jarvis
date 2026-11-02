@@ -100,6 +100,8 @@ export interface ElectronAPI {
   getLogsSummary?: () => Promise<any>;
   diagnoseFailure?: () => Promise<{ hasFailure: boolean; error?: string; probableCause: string; suggestion: string }>;
   getRuntimeStatus?: () => Promise<any>;
+  memoryLoad?: () => Promise<{ success: boolean; data?: any; needMigration?: boolean; error?: string }>;
+  memorySave?: (data: any) => Promise<{ success: boolean; error?: string }>;
 }
 
 declare global {
