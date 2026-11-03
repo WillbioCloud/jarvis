@@ -33,6 +33,7 @@ export interface ElectronAPI {
   readFile: (filePath: string) => Promise<ToolResult<string>>;
   writeFile: (filePath: string, content: string) => Promise<ToolResult>;
   launchApp: (appName: string, origin?: 'model' | 'user') => Promise<ToolResult>;
+  findAppByAlias?: (alias: string) => Promise<{ found: boolean; appName?: string; displayName?: string; target?: string } | null>;
   openFolder: (folderPath: string) => Promise<ToolResult>;
   listDirectory: (dirPath: string) => Promise<ToolResult>;
   searchWeb: (query: string) => Promise<ToolResult>;

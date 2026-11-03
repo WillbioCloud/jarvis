@@ -26,6 +26,19 @@ export interface AppEntry {
   enabled: boolean;
 }
 
+export const FORBIDDEN_EXECUTABLES = new Set([
+  'cmd',
+  'powershell',
+  'pwsh',
+  'wscript',
+  'cscript',
+  'mshta',
+  'regsvr32',
+  'rundll32',
+  'bash',
+  'wsl',
+]);
+
 export const DEFAULT_REGISTERED_APPS: AppEntry[] = [
   // Navegadores
   {
@@ -52,7 +65,7 @@ export const DEFAULT_REGISTERED_APPS: AppEntry[] = [
     enabled: true,
   },
   {
-    alias: ['notepad'],
+    alias: ['notepad', 'bloco de notas'],
     target: 'notepad',
     kind: 'exe',
     displayName: 'Bloco de Notas',
@@ -132,20 +145,53 @@ export function getAppsFilePath(): string {
  */
 export function loadAppRegistry(): AppEntry[] {
   const filePath = getAppsFilePath();
+  let existingApps: AppEntry[] | null = null;
   try {
     if (fs.existsSync(filePath)) {
       const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-      if (parsed && Array.isArray(parsed.apps)) return parsed.apps;
+      if (Array.isArray(parsed)) existingApps = parsed;
+      else if (parsed && Array.isArray(parsed.apps)) existingApps = parsed.apps;
     }
   } catch (err) {
     console.warn('[AppRegistry] Erro ao ler apps.json, usando padrão:', err);
   }
 
-  // Inicializa arquivo com padrão seguro
-  saveAppRegistry(DEFAULT_REGISTERED_APPS);
-  return [...DEFAULT_REGISTERED_APPS];
+  if (!existingApps) {
+    // Inicializa arquivo com padrão seguro
+    saveAppRegistry(DEFAULT_REGISTERED_APPS);
+    return [...DEFAULT_REGISTERED_APPS];
+  }
+
+  // Mescla novas entradas padrão e aliases ausentes sem sobrescrever configurações/edições do usuário
+  let changed = false;
+  for (const def of DEFAULT_REGISTERED_APPS) {
+    const found = existingApps.find(
+      (e) =>
+        e.target.toLowerCase() === def.target.toLowerCase() ||
+        e.displayName.toLowerCase() === def.displayName.toLowerCase()
+    );
+    if (!found) {
+      // Nova entrada padrão inexistente no arquivo existente: adiciona cópia
+      existingApps.push({ ...def });
+      changed = true;
+    } else {
+      // Entrada existe: adiciona apenas aliases padrão que estejam faltando
+      for (const a of def.alias) {
+        const hasAlias = found.alias.some((existing) => existing.toLowerCase() === a.toLowerCase());
+        if (!hasAlias) {
+          found.alias.push(a);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    saveAppRegistry(existingApps);
+  }
+
+  return existingApps;
 }
 
 /**
@@ -236,10 +282,13 @@ export function resolveExecutableTarget(target: string): string {
 /**
  * Solicita confirmação nativa do usuário no processo principal para habilitar um app existente desabilitado
  */
-export function confirmAppExecutionNative(entry: AppEntry): boolean {
+export function confirmAppExecutionNative(entry: AppEntry, resolvedTarget?: string): boolean {
   if (dialogConfirmImpl) {
     return dialogConfirmImpl(entry, false);
   }
+
+  const targetPath = resolvedTarget || resolveExecutableTarget(entry.target);
+  const argsStr = entry.args && entry.args.length > 0 ? entry.args.join(' ') : 'nenhum';
 
   try {
     const choice = dialog.showMessageBoxSync({
@@ -248,39 +297,7 @@ export function confirmAppExecutionNative(entry: AppEntry): boolean {
       defaultId: 0,
       cancelId: 1,
       title: 'J.A.R.V.I.S. — Autorização de Aplicativo',
-      message: `Senhor, o aplicativo "${entry.displayName}" (${entry.target}) está desabilitado no registro de segurança.\n\nDeseja autorizar a execução agora e salvar a permissão?`,
-    });
-    return choice === 0;
-  } catch (err) {
-    console.warn('[AppRegistry] Diálogo nativo indisponível:', err);
-    return false;
-  }
-}
-
-/**
- * Solicita confirmação nativa do usuário no processo principal para cadastrar e executar um app novo
- */
-export function confirmNewAppExecutionNative(appName: string): boolean {
-  const dummyEntry: AppEntry = {
-    alias: [appName.toLowerCase()],
-    target: appName,
-    kind: 'exe',
-    displayName: appName,
-    enabled: true,
-  };
-
-  if (dialogConfirmImpl) {
-    return dialogConfirmImpl(dummyEntry, true);
-  }
-
-  try {
-    const choice = dialog.showMessageBoxSync({
-      type: 'question',
-      buttons: ['Cadastrar e Autorizar', 'Cancelar'],
-      defaultId: 0,
-      cancelId: 1,
-      title: 'J.A.R.V.I.S. — Novo Aplicativo Detectado',
-      message: `Senhor, o aplicativo "${appName}" não está cadastrado no registro de aplicativos autorizados.\n\nDeseja cadastrá-lo e autorizar a execução agora?`,
+      message: `Senhor, o aplicativo "${entry.displayName}" está desabilitado no registro de segurança.\n\nCaminho: ${targetPath}\nArgumentos: ${argsStr}\n\nDeseja autorizar a execução agora e salvar a permissão?`,
     });
     return choice === 0;
   } catch (err) {
@@ -314,35 +331,52 @@ export async function launchRegisteredApp(
         return;
       }
 
+      // Bloqueio rigoroso de executáveis e interpretadores de comando proibidos (mesmo que informados com caminho absoluto ou .exe)
+      const cleanName = path.basename(sanitized).replace(/\.exe$/i, '').trim();
+      if (FORBIDDEN_EXECUTABLES.has(cleanName) || FORBIDDEN_EXECUTABLES.has(sanitized)) {
+        resolve({
+          success: false,
+          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é estritamente proibido, senhor.`,
+        });
+        return;
+      }
+
       const registry = loadAppRegistry();
       let appEntry = findAppByAlias(sanitized, registry);
 
-      // Se não encontrado no registro prévio, solicitar confirmação nativa no processo principal para novo app
+      // (a) Nome desconhecido NÃO cadastra nem executa
       if (!appEntry) {
-        const authorized = confirmNewAppExecutionNative(sanitized);
-        if (!authorized) {
-          resolve({
-            success: false,
-            error: `Aplicativo '${appName}' não permitido ou não reconhecido por motivos de segurança, senhor.`,
-          });
-          return;
-        }
-
-        // Usuário autorizou o novo aplicativo: cadastra no registro
-        appEntry = {
-          alias: [sanitized],
-          target: sanitized,
-          kind: 'exe',
-          displayName: appName.charAt(0).toUpperCase() + appName.slice(1),
-          enabled: true,
-        };
-        registry.push(appEntry);
-        saveAppRegistry(registry);
+        resolve({
+          success: false,
+          error: `Aplicativo '${appName}' não cadastrado; adicione em apps.json, senhor.`,
+        });
+        return;
       }
 
-      // Se o app estiver desabilitado no registro, solicitar confirmação nativa
+      // (b) Bloquear sempre, mesmo se constar no registro
+      const targetBase = path.basename(appEntry.target).replace(/\.exe$/i, '').toLowerCase();
+      if (FORBIDDEN_EXECUTABLES.has(targetBase)) {
+        resolve({
+          success: false,
+          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é estritamente proibido, senhor.`,
+        });
+        return;
+      }
+
+      // 3. Tipo Executável Nativo (exe) — Execução estrita sem shell (shell: false)
+      const resolvedTarget = resolveExecutableTarget(appEntry.target);
+      const resolvedBase = path.basename(resolvedTarget).replace(/\.exe$/i, '').toLowerCase();
+      if (FORBIDDEN_EXECUTABLES.has(resolvedBase)) {
+        resolve({
+          success: false,
+          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é estritamente proibido, senhor.`,
+        });
+        return;
+      }
+
+      // Se o app estiver desabilitado no registro, solicitar confirmação nativa mostrando caminho resolvido e args
       if (!appEntry.enabled) {
-        const authorized = confirmAppExecutionNative(appEntry);
+        const authorized = confirmAppExecutionNative(appEntry, resolvedTarget);
         if (!authorized) {
           resolve({
             success: false,
@@ -408,7 +442,6 @@ export async function launchRegisteredApp(
       }
 
       // 3. Tipo Executável Nativo (exe) — Execução estrita sem shell (shell: false)
-      const resolvedTarget = resolveExecutableTarget(appEntry.target);
       const args = appEntry.args || [];
 
       let resolved = false;

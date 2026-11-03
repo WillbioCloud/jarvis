@@ -665,6 +665,19 @@ export function stripActionTags(text: string): string {
   return extractActionTags(text).cleanText;
 }
 
+const REGISTERED_APP_ALIASES_DEFAULT = new Set([
+  'chrome', 'google chrome', 'navegador',
+  'edge', 'msedge', 'microsoft edge',
+  'calc', 'calculadora',
+  'notepad', 'bloco de notas',
+  'code', 'vscode', 'visual studio code',
+  'paint', 'mspaint',
+  'explorer', 'explorador', 'explorador de arquivos',
+  'taskmgr', 'gerenciador de tarefas',
+  'spotify',
+  'league of legends', 'lol', 'league',
+]);
+
 export class JarvisStreamService {
   private geminiKey = '';
   private elevenLabsKey = '';
@@ -2648,14 +2661,17 @@ export class JarvisStreamService {
       return { toolName: 'spotify_list_playlists', args: {} };
     }
 
-    // 6. Aplicativos locais (Etapa 4.4 - D7: suporte a apps.json com intent local "abra/abrir/inicie X")
+    // 6. Aplicativos locais (Etapa 4.4 - D7 / 4.5 - E2: suporte a apps.json com intent local "abra/abrir/inicie X")
     const appMatch = text.match(
       /^(?:por\s+favor\s+|jarvis\s+)?(?:inici[ae]|iniciar|abr[ae]|abrir|execut[ae]|executar|rod[ae]|rodar|consegue\s+abrir)\s+(?:uma\s+janela\s+(?:no\s+|do\s+)?)?(?:o\s+|a\s+)?(?:app\s+|aplicativo\s+|programa\s+)?([a-zA-ZÀ-ÿ0-9_\-\. ]+)$/i
     );
     if (appMatch) {
-      let appName = appMatch[1].toLowerCase().trim();
-      // Limpeza de artigos ou prefixos residuais
-      appName = appName.replace(/^(?:o\s+|a\s+|os\s+|as\s+|um\s+|uma\s+)?(?:app\s+|aplicativo\s+|programa\s+)?/i, '').trim();
+      let rawCandidate = appMatch[1].toLowerCase().trim();
+      // Limpeza de pontuação e artigos ou prefixos residuais
+      rawCandidate = rawCandidate.replace(/[\.,!?;:]+$/g, '').trim();
+      rawCandidate = rawCandidate.replace(/^(?:o\s+|a\s+|os\s+|as\s+|um\s+|uma\s+)?(?:app\s+|aplicativo\s+|programa\s+)?/i, '').trim();
+
+      let appName = rawCandidate;
       if (/bloco de notas/i.test(appName)) appName = 'notepad';
       else if (/calculadora/i.test(appName)) appName = 'calc';
       else if (/vscode/i.test(appName)) appName = 'code';
@@ -2664,7 +2680,33 @@ export class JarvisStreamService {
       // Evita colisão com termos reservados não relacionados a aplicativos
       const nonAppKeywords = ['internet', 'web', 'rede', 'tela', 'foco', 'janela'];
       if (appName && !nonAppKeywords.includes(appName)) {
-        return { toolName: 'launch_app', args: { appName } };
+        // (E2.d) A intent "abra X" só vira launch_app se X casar alias do registro, senão segue o fluxo normal
+        let isRegistered = false;
+        let resolvedAppName = appName;
+
+        if (typeof window !== 'undefined' && typeof (window as any).electronAPI?.findAppByAlias === 'function') {
+          try {
+            const res = await (window as any).electronAPI.findAppByAlias(rawCandidate) ||
+                        await (window as any).electronAPI.findAppByAlias(appName);
+            if (res && res.found) {
+              isRegistered = true;
+              if (res.appName) resolvedAppName = res.appName;
+            }
+          } catch {}
+        }
+
+        if (!isRegistered) {
+          if (
+            REGISTERED_APP_ALIASES_DEFAULT.has(rawCandidate.toLowerCase()) ||
+            REGISTERED_APP_ALIASES_DEFAULT.has(appName.toLowerCase())
+          ) {
+            isRegistered = true;
+          }
+        }
+
+        if (isRegistered) {
+          return { toolName: 'launch_app', args: { appName: resolvedAppName } };
+        }
       }
     }
 

@@ -45,6 +45,10 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:launch_app', appName, origin);
   },
 
+  findAppByAlias: (alias: string): Promise<{ found: boolean; appName?: string; displayName?: string; target?: string } | null> => {
+    return ipcRenderer.invoke('apps:find', alias);
+  },
+
   openFolder: (folderPath: string): Promise<ToolResult> => {
     return ipcRenderer.invoke('tools:open_folder', folderPath);
   },

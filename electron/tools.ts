@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { exec, spawn } from 'child_process';
-import { launchRegisteredApp } from './appRegistry';
+import { launchRegisteredApp, findAppByAlias } from './appRegistry';
 
 export interface ToolResult<T = unknown> {
   success: boolean;
@@ -381,42 +381,6 @@ export async function write_file(filePath: string, content: string): Promise<Too
     };
   }
 }
-
-interface AppDefinition {
-  cmd: string;
-  displayName: string;
-  requiresUserOrigin?: boolean;
-}
-
-const EXACT_APP_MAP: Record<string, AppDefinition> = {
-  // Navegadores
-  'chrome': { cmd: 'start chrome', displayName: 'Google Chrome' },
-  'google chrome': { cmd: 'start chrome', displayName: 'Google Chrome' },
-  'navegador': { cmd: 'start chrome', displayName: 'Google Chrome' },
-  'edge': { cmd: 'start msedge', displayName: 'Microsoft Edge' },
-  'msedge': { cmd: 'start msedge', displayName: 'Microsoft Edge' },
-  'microsoft edge': { cmd: 'start msedge', displayName: 'Microsoft Edge' },
-
-  // Ferramentas do sistema
-  'calc': { cmd: 'calc', displayName: 'Calculadora' },
-  'calculadora': { cmd: 'calc', displayName: 'Calculadora' },
-  'notepad': { cmd: 'notepad', displayName: 'Bloco de Notas' },
-  'bloco de notas': { cmd: 'notepad', displayName: 'Bloco de Notas' },
-  'code': { cmd: 'code', displayName: 'Visual Studio Code' },
-  'vscode': { cmd: 'code', displayName: 'Visual Studio Code' },
-  'visual studio code': { cmd: 'code', displayName: 'Visual Studio Code' },
-  'paint': { cmd: 'start "" mspaint', displayName: 'Paint' },
-  'mspaint': { cmd: 'start "" mspaint', displayName: 'Paint' },
-  'explorer': { cmd: 'start "" explorer', displayName: 'Explorador de Arquivos' },
-  'explorador': { cmd: 'start "" explorer', displayName: 'Explorador de Arquivos' },
-  'explorador de arquivos': { cmd: 'start "" explorer', displayName: 'Explorador de Arquivos' },
-  'taskmgr': { cmd: 'start "" taskmgr', displayName: 'Gerenciador de Tarefas' },
-  'gerenciador de tarefas': { cmd: 'start "" taskmgr', displayName: 'Gerenciador de Tarefas' },
-  'spotify': { cmd: 'start spotify:', displayName: 'Spotify' },
-  // Shells e interpretadores de linha de comando foram removidos de EXACT_APP_MAP na Etapa 3.3.3
-  // para mitigar risco de forja de origin vindo do renderer (webSecurity: false).
-  // A reintrodução segura com confirmação por diálogo nativo no processo principal ocorrerá na Etapa 5.
-};
 
 let spawnImpl: any = spawn;
 
@@ -976,6 +940,17 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
   ipc.handle('tools:open_browser', async (_event, url: string) => open_browser(url));
   ipc.handle('tools:read_file', async (_event, filePath: string) => read_file(filePath));
   ipc.handle('tools:launch_app', async (_event, appName: string, origin?: 'model' | 'user') => launch_app(appName, origin || 'model'));
+  ipc.handle('apps:find', async (_event, alias: string) => {
+    try {
+      const entry = findAppByAlias(alias);
+      if (entry) {
+        return { found: true, appName: alias, displayName: entry.displayName, target: entry.target };
+      }
+      return { found: false };
+    } catch {
+      return { found: false };
+    }
+  });
   ipc.handle('tools:open_folder', async (_event, folderPath: string) => open_folder(folderPath));
   ipc.handle('tools:list_directory', async (_event, dirPath: string) => list_directory(dirPath));
   ipc.handle('tools:search_web', async (_event, query: string) => search_web(query));

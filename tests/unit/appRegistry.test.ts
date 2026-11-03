@@ -16,7 +16,7 @@ import {
 import { jarvisStreamService } from '../../src/services/geminiStream';
 
 async function runTests() {
-  console.log('=== TESTES UNITÁRIOS: App Launcher Registry (Etapa 4.4 - D7) ===\n');
+  console.log('=== TESTES UNITÁRIOS: App Launcher Registry (Etapa 4.4 - D7 / 4.5 - E2) ===\n');
 
   const testTempDir = path.join(os.tmpdir(), `jarvis_apps_test_${Date.now()}`);
   fs.mkdirSync(testTempDir, { recursive: true });
@@ -124,22 +124,25 @@ async function runTests() {
     const updatedLol = findAppByAlias('league of legends', updatedApps);
     assert.strictEqual(updatedLol?.enabled, true, 'App deve agora estar habilitado e salvo em apps.json');
 
-    // 7. Confirmação Nativa para App Novo (não cadastrado)
-    console.log('\n--- 7. Confirmação Nativa para Novo Aplicativo ---');
-    // Caso 7a: Novo app recusado
-    setDialogConfirmImplForTesting(() => false);
-    const unknownCancelRes = await launchRegisteredApp('blender', 'user', mockSpawn as any);
-    assert.strictEqual(unknownCancelRes.success, false);
-    assert(unknownCancelRes.error?.includes('não permitido ou não reconhecido'), 'Deve barrar novo app não autorizado');
+    // 7. App Desconhecido NÃO Cadastra nem Executa (Etapa 4.5 - E2.a & g: "blender", "porta")
+    console.log('\n--- 7. App Desconhecido NÃO Cadastra nem Executa (E2.a & g: "porta") ---');
+    const unknownRes = await launchRegisteredApp('blender', 'user', mockSpawn as any);
+    assert.strictEqual(unknownRes.success, false);
+    assert(
+      unknownRes.error?.includes('não cadastrado; adicione em apps.json'),
+      `Mensagem correta para app desconhecido: ${unknownRes.error}`
+    );
 
-    // Caso 7b: Novo app autorizado
-    setDialogConfirmImplForTesting(() => true);
-    const unknownAcceptRes = await launchRegisteredApp('blender', 'user', mockSpawn as any);
-    assert.strictEqual(unknownAcceptRes.success, true);
-    assert.strictEqual(lastSpawnOptions.command, 'blender');
+    const portaRes = await launchRegisteredApp('porta', 'user', mockSpawn as any);
+    assert.strictEqual(portaRes.success, false);
+    assert(
+      portaRes.error?.includes('não cadastrado; adicione em apps.json'),
+      `Mensagem correta para "porta": ${portaRes.error}`
+    );
 
-    const reloadedApps = loadAppRegistry();
-    assert(findAppByAlias('blender', reloadedApps) !== null, 'Novo app deve ter sido cadastrado em apps.json');
+    const afterUnknownApps = loadAppRegistry();
+    assert.strictEqual(findAppByAlias('blender', afterUnknownApps), null, 'blender NÃO deve ser cadastrado');
+    assert.strictEqual(findAppByAlias('porta', afterUnknownApps), null, 'porta NÃO deve ser cadastrado');
 
     // 8. Intenções Locais de Abertura de Apps em geminiStream (detectLocalToolIntent)
     console.log('\n--- 8. Roteamento de Intenção Local "abra/abrir/inicie X" ---');
@@ -169,7 +172,96 @@ async function runTests() {
     const notesIntent2 = await jarvisStreamService.detectLocalToolIntent('abra o bloco de notas');
     assert.strictEqual(notesIntent2?.toolName, 'show_notes');
 
-    console.log('\nTODOS OS 28 TESTES DE REGISTRO DE APLICATIVOS (D7) PASSARAM COM SUCESSO!');
+    // 9. Blacklist Estrita de Interpretadores Proibidos (E2.b & g: "powershell", caminho absoluto)
+    console.log('\n--- 9. Blacklist Estrita de Interpretadores Proibidos (E2.b & g) ---');
+    const forbiddenApps = [
+      'powershell',
+      'cmd',
+      'pwsh',
+      'wscript',
+      'cscript',
+      'mshta',
+      'regsvr32',
+      'rundll32',
+      'bash',
+      'wsl',
+      'C:\\Windows\\System32\\powershell.exe',
+      'C:\\Windows\\System32\\cmd.exe',
+    ];
+
+    for (const forbidden of forbiddenApps) {
+      const fbRes = await launchRegisteredApp(forbidden, 'user', mockSpawn as any);
+      assert.strictEqual(fbRes.success, false, `Deve bloquear: ${forbidden}`);
+      assert(
+        fbRes.error?.includes('estritamente proibido'),
+        `Deve retornar mensagem de bloqueio por segurança para ${forbidden}: ${fbRes.error}`
+      );
+    }
+
+    // Mesmo se constar maliciosamente em apps.json, deve bloquear sempre
+    const maliciousRegistry = loadAppRegistry();
+    maliciousRegistry.push({
+      alias: ['shell-malicioso', 'powershell-custom'],
+      target: 'powershell.exe',
+      kind: 'exe',
+      displayName: 'PowerShell Injetado',
+      enabled: true,
+    });
+    saveAppRegistry(maliciousRegistry);
+
+    const injectedRes = await launchRegisteredApp('shell-malicioso', 'user', mockSpawn as any);
+    assert.strictEqual(injectedRes.success, false);
+    assert(
+      injectedRes.error?.includes('estritamente proibido'),
+      'Deve bloquear powershell mesmo registrado no apps.json'
+    );
+
+    // 10. Intent "abra X" só vira launch_app se X casar alias do registro (E2.d & g)
+    console.log('\n--- 10. Intent "abra X" só vira launch_app se X casar alias do registro (E2.d & g) ---');
+    // "porta" não é alias registrado -> retorna null (segue fluxo normal)
+    const portaIntent = await jarvisStreamService.detectLocalToolIntent('Abra a porta.');
+    assert.strictEqual(portaIntent, null, '"Abra a porta." NÃO deve virar launch_app');
+
+    const janelaIntent = await jarvisStreamService.detectLocalToolIntent('Abra a janela.');
+    assert.strictEqual(janelaIntent, null, '"Abra a janela." NÃO deve virar launch_app');
+
+    // Alias com ponto final deve funcionar normalmente
+    const dotChromeIntent = await jarvisStreamService.detectLocalToolIntent('Abra o chrome.');
+    assert(dotChromeIntent !== null, '"Abra o chrome." deve detectar intenção');
+    assert.strictEqual(dotChromeIntent?.toolName, 'launch_app');
+    assert.strictEqual(dotChromeIntent?.args.appName, 'chrome');
+
+    const dotLolIntent = await jarvisStreamService.detectLocalToolIntent('Abra o League of Legends.');
+    assert(dotLolIntent !== null, '"Abra o League of Legends." deve detectar intenção');
+    assert.strictEqual(dotLolIntent?.toolName, 'launch_app');
+    assert.strictEqual(dotLolIntent?.args.appName, 'league of legends');
+
+    // 11. Mesclagem de Padrões sem Sobrescrever Edições do Usuário (E2.e)
+    console.log('\n--- 11. Mesclagem de Padrões sem Sobrescrever Edições do Usuário (E2.e) ---');
+    // Cria um apps.json customizado pelo usuário onde notepad está desabilitado e sem 'bloco de notas'
+    const customUserApps: AppEntry[] = [
+      {
+        alias: ['notepad'],
+        target: 'notepad',
+        kind: 'exe',
+        displayName: 'Bloco de Notas do Usuário',
+        enabled: false, // Usuário desabilitou explicitamente
+      },
+    ];
+    saveAppRegistry(customUserApps);
+
+    // Recarrega: deve mesclar aliases novos ('bloco de notas') e outros apps DEFAULT sem mudar enabled: false
+    const mergedApps = loadAppRegistry();
+    const mergedNotepad = findAppByAlias('notepad', mergedApps);
+    assert(mergedNotepad !== null, 'Notepad deve existir no registro mesclado');
+    assert.strictEqual(mergedNotepad?.enabled, false, 'enabled: false do usuário NÃO deve ser sobrescrito!');
+    assert(mergedNotepad?.alias.includes('bloco de notas'), 'Alias "bloco de notas" deve ser mesclado!');
+    assert.strictEqual(mergedNotepad?.displayName, 'Bloco de Notas do Usuário', 'displayName do usuário preservado');
+
+    const edgeInMerged = findAppByAlias('microsoft edge', mergedApps);
+    assert(edgeInMerged !== null, 'Microsoft Edge deve ter sido mesclado a partir dos padrões');
+
+    console.log('\nTODOS OS TESTES DE REGISTRO DE APLICATIVOS (E2) PASSARAM COM SUCESSO!');
   } finally {
     setUserDataPathForTesting(null);
     setDialogConfirmImplForTesting(null);
