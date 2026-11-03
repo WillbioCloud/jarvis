@@ -18,7 +18,7 @@ No estado atual (Etapas 1 a 4.4), o modo sentinela opera com uma máquina de est
 
 ### Limitações da Abordagem em Nuvem Atual:
 1. **Consumo de Cota Diária e Cooldown:** Em ambientes com conversas ou ruídos de TV, transcrições em lote acumulam requisições HTTP, sujeitando o sentinela a limites de taxa (HTTP 429) ou esgotamento de neurônios da Cloudflare.
-2. **Latência de Ativação:** O ciclo de ativação depende de RTT de rede + inferência do Whisper (mediana de STT de ~449ms a ~482ms no baseline oficial T0) antes mesmo de confirmar se a palavra dita foi "Jarvis".
+2. **Latência de Ativação:** O ciclo de ativação depende de RTT de rede + inferência do Whisper (mediana de STT de 463,4 ms no baseline oficial T0, ressalvando-se que o harness de medição utiliza áudio de voz sintética) antes mesmo de confirmar se a palavra dita foi "Jarvis".
 3. **Privacidade Vocal:** O áudio ambiente pré-ativação trafega por provedores externos de nuvem, mesmo quando filtrado e higienizado sem retenção de texto em logs.
 
 ---
