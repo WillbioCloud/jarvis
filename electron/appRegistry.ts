@@ -348,7 +348,7 @@ export async function launchRegisteredApp(
       if (!appEntry) {
         resolve({
           success: false,
-          error: `Aplicativo '${appName}' não cadastrado; adicione em apps.json, senhor.`,
+          error: `Aplicativo '${appName}' não cadastrado; adicione em apps.json (não permitido ou não reconhecido por motivos de segurança), senhor.`,
         });
         return;
       }
