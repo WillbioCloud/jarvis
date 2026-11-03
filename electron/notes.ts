@@ -13,24 +13,54 @@ export interface Note {
   updatedAt: number;
 }
 
-const getFilePath = () => path.join(app.getPath('userData'), 'jarvis_notes.json');
+let customNotesPath: string | null = null;
+
+export function setNotesPathForTesting(p: string | null) {
+  customNotesPath = p;
+}
+
+export function getFilePath(): string {
+  if (customNotesPath) return customNotesPath;
+  try {
+    return path.join(app.getPath('userData'), 'jarvis_notes.json');
+  } catch {
+    return path.join(process.cwd(), 'jarvis_notes.json');
+  }
+}
 
 export function loadNotes(): Note[] {
+  const p = getFilePath();
   try {
-    const p = getFilePath();
     if (fs.existsSync(p)) {
-      const data = JSON.parse(fs.readFileSync(p, 'utf-8'));
+      const raw = fs.readFileSync(p, 'utf-8');
+      const data = JSON.parse(raw);
       if (Array.isArray(data)) return data;
+      throw new Error('Conteúdo de jarvis_notes.json não é um array válido.');
     }
   } catch (e) {
-    console.warn('[Notes] Erro ao carregar:', e);
+    console.error('[Notes] Erro ao carregar jarvis_notes.json (arquivo corrompido):', e);
+    try {
+      if (fs.existsSync(p)) {
+        const dir = path.dirname(p);
+        const corruptPath = path.join(dir, `jarvis_notes.corrupt-${Date.now()}.json`);
+        fs.renameSync(p, corruptPath);
+        console.warn(`[Notes] Arquivo corrompido movido para quarentena: ${corruptPath}`);
+      }
+    } catch (renameErr) {
+      console.error('[Notes] Falha ao renomear arquivo corrompido para quarentena:', renameErr);
+    }
   }
   return [];
 }
 
 export function saveNotes(notes: Note[]) {
   try {
-    fs.writeFileSync(getFilePath(), JSON.stringify(notes, null, 2), 'utf-8');
+    const p = getFilePath();
+    const dir = path.dirname(p);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(p, JSON.stringify(notes, null, 2), 'utf-8');
   } catch (e) {
     console.warn('[Notes] Erro ao salvar:', e);
   }
