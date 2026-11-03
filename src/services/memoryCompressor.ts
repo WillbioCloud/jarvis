@@ -127,10 +127,16 @@ export class MemoryCompressorService {
     episodicDigest: ['Inicialização do sistema neural Jarvis', 'Módulos de visão e áudio operacionais'],
   };
 
+  public isLoaded: boolean = false;
+  private pendingSave: boolean = false;
+
   constructor() {
     this.loadLocal();
     if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
+      this.isLoaded = false;
       this.loadFromDiskOrMigrate().catch(() => {});
+    } else {
+      this.isLoaded = true;
     }
   }
 
@@ -152,10 +158,24 @@ export class MemoryCompressorService {
       if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
         const res = await window.electronAPI.memoryLoad();
         if (res?.success && res.data && Array.isArray(res.data.atoms) && res.data.atoms.length > 0) {
+          const diskAtoms = res.data.atoms;
+          const seedKeys = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
+          const pendingAtoms = this.store.atoms.filter((a) => !seedKeys.has(a.k));
+
           this.store = {
-            atoms: res.data.atoms,
+            atoms: diskAtoms,
             episodicDigest: Array.isArray(res.data.episodicDigest) ? res.data.episodicDigest : [],
           };
+
+          for (const pendingAtom of pendingAtoms) {
+            const idx = this.store.atoms.findIndex((a) => a.k === pendingAtom.k);
+            if (idx >= 0) {
+              this.store.atoms[idx] = pendingAtom;
+            } else {
+              this.store.atoms.push(pendingAtom);
+            }
+          }
+
           console.log(`[Memory] ${this.store.atoms.length} átomos carregados do disco (userData/jarvis_memory.json).`);
           this.notify();
           return;
@@ -184,6 +204,12 @@ export class MemoryCompressorService {
       }
     } catch (e: any) {
       console.warn('[Memory] Erro ao carregar ou migrar memória:', e?.message || e);
+    } finally {
+      this.isLoaded = true;
+      if (this.pendingSave) {
+        this.pendingSave = false;
+        this.saveLocal();
+      }
     }
   }
 
@@ -245,6 +271,11 @@ export class MemoryCompressorService {
   }
 
   private saveLocal() {
+    if (!this.isLoaded) {
+      this.pendingSave = true;
+      this.notify();
+      return;
+    }
     try {
       if (typeof window !== 'undefined' && window.electronAPI?.memorySave) {
         window.electronAPI.memorySave(this.store).catch(() => {});

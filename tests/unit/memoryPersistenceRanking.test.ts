@@ -221,6 +221,62 @@ async function runTests() {
   assert(persistedAtom?.pinned === true, 'pinned deve ser true');
   console.log('  ✅ [PASS] Fato explícito "lembre que X" sobrevive a reinício e é recarregado do disco');
 
+  // 6. Bloqueio de gravação antes do loadFromDiskOrMigrate resolver (F4)
+  console.log('\n--- 6. Bloqueio de gravação antes do load resolver (F4) ---');
+  let memorySaveCalls = 0;
+  let lastSavedPayload: any = null;
+  let resolveMemoryLoad: (val: any) => void = () => {};
+
+  const loadPromise = new Promise((resolve) => {
+    resolveMemoryLoad = resolve;
+  });
+
+  (globalThis as any).window = {
+    dispatchEvent: () => {},
+    electronAPI: {
+      memoryLoad: () => loadPromise,
+      memorySave: async (data: any) => {
+        memorySaveCalls++;
+        lastSavedPayload = data;
+        return { success: true };
+      },
+    },
+  };
+
+  const pendingService = new MemoryCompressorService();
+  assert(pendingService.isLoaded === false, 'isLoaded deve ser false enquanto o load estiver pendente');
+
+  // Faz upsert antes do load resolver
+  pendingService.upsertAtom('fato_temporario', 'Inserido antes do load', 8, 'teste');
+
+  // memorySave NÃO deve ter sido chamado ainda!
+  assert(memorySaveCalls === 0, 'memorySave NÃO deve ser chamado antes do load resolver (gravação bloqueada)');
+  assert(lastSavedPayload === null, 'Nenhum dado salvo em disco antes do load');
+
+  // Agora resolve o load com dados pré-existentes do disco
+  const diskData = {
+    atoms: [
+      { k: 'preexistente', v: 'Fato antigo salvo no disco', w: 9, pinned: true, source: 'explicit', t: Date.now() },
+    ],
+    episodicDigest: [],
+  };
+  resolveMemoryLoad({ success: true, data: diskData, needMigration: false });
+
+  // Aguarda um tick para que a Promise e o finally do loadFromDiskOrMigrate concluam
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert(pendingService.isLoaded === true, 'isLoaded deve ser true após load resolver');
+  assert(memorySaveCalls === 1, 'memorySave deve ser disparado após o load resolver com o save pendente');
+  assert(
+    lastSavedPayload && lastSavedPayload.atoms.some((a: any) => a.k === 'preexistente'),
+    'Disco preservou átomo preexistente (não foi sobrescrito por sementes)'
+  );
+  assert(
+    lastSavedPayload && lastSavedPayload.atoms.some((a: any) => a.k === 'fato_temporario'),
+    'Átomo inserido durante a pendência foi incluído com sucesso no salvamento'
+  );
+  console.log('  ✅ [PASS] upsertAtom antes do load resolver não sobrescreve o disco');
+
   console.log('\n============================================================');
   console.log('🎉 TODOS OS TESTES DE PERSISTÊNCIA E RANKING (E6) PASSARAM!');
   console.log('============================================================');
