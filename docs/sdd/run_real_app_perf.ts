@@ -1,6 +1,11 @@
 /**
- * Executa 5 turnos de Texto e 5 turnos de Voz diretamente no jarvisStreamService do app real,
- * gerando e gravando as linhas [PERF] no arquivo de log oficial jarvis.log.
+ * Executa turnos de Texto e Voz diretamente no jarvisStreamService em ambiente de harness Node
+ * com window/AudioContext simulados, gerando e gravando as linhas [PERF] no arquivo de log oficial jarvis.log.
+ * 
+ * Separa estritamente:
+ * 1) Turnos Generativos de LLM (LLM >= 5 ms)
+ * 2) Turnos de Rota Local Imediata (LLM < 5 ms)
+ * com no mínimo 5 amostras por grupo.
  */
 
 import 'dotenv/config';
@@ -103,7 +108,7 @@ function calculateMedian(values: number[]): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 !== 0 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : parseFloat(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(1));
 }
 
 function calculateMax(values: number[]): number {
@@ -160,27 +165,30 @@ async function createSpeechWavBlob(text: string): Promise<Blob> {
 
 async function runRealAppPerf() {
   console.log('=================================================================');
-  console.log('🚀 MEDIÇÃO OFICIAL DE [PERF] DO APP REAL (5 TEXTO + 5 VOZ)');
+  console.log('🚀 MEDIÇÃO OFICIAL DE [PERF] DO HARNESS (5 LLM + 5 ROTA LOCAL)');
   console.log('=================================================================\n');
 
   const logger = LoggerService.getInstance();
   logger.init();
 
-  const prompts = [
+  const promptsLlmText = [
     'Qual o status do reator arc, Jarvis?',
     'Verifique os sistemas de segurança da oficina.',
-    'Jarvis, que horas são no sistema?',
-    'Me dê um relatório rápido de integridade.',
-    'Confirmar prontidão para novos comandos.',
+    'Me dê um relatório rápido de integridade estrutural.',
+    'Confirmar prontidão para novos comandos operacionais.',
+    'Explique brevemente o princípio de confinamento do reator.',
   ];
 
-  // 1. MODO TEXTO (5 Turnos no app real)
-  console.log('--- 1. MODO TEXTO (streamQuery no app real) ---');
-  for (let i = 0; i < 5; i++) {
-    const isCold = i === 0;
-    const prompt = prompts[i];
-    console.log(`[Texto Turno ${i + 1} (${isCold ? 'FRIO' : 'QUENTE'})] Prompt: "${prompt}"`);
+  const promptsLocalText = [
+    'Jarvis, que horas são no sistema?',
+    'Que horas são agora?',
+    'Qual é a hora atual?',
+    'Jarvis, me diga o horário.',
+    'Hora certa, por favor.',
+  ];
 
+  async function executeText(prompt: string, label: string) {
+    console.log(`[Texto - ${label}] Prompt: "${prompt}"`);
     await new Promise<void>((resolve) => {
       let isDone = false;
       const timeout = setTimeout(() => {
@@ -216,25 +224,40 @@ async function runRealAppPerf() {
         },
       });
     });
-
-    await new Promise((r) => setTimeout(r, 800));
+    await new Promise((r) => setTimeout(r, 600));
   }
 
-  // 2. MODO VOZ (5 Turnos no app real)
-  console.log('\n--- 2. MODO VOZ (streamAudioQuery no app real) ---');
-  const voicePhrases = [
+  // 1. MODO TEXTO: 5 LLM Generativos
+  console.log('--- 1. MODO TEXTO: 5 Turnos LLM Generativo ---');
+  for (let i = 0; i < promptsLlmText.length; i++) {
+    await executeText(promptsLlmText[i], `LLM ${i + 1}`);
+  }
+
+  // 2. MODO TEXTO: 5 Rotas Locais (LLM < 5 ms)
+  console.log('\n--- 2. MODO TEXTO: 5 Turnos Rota Local (LLM < 5 ms) ---');
+  for (let i = 0; i < promptsLocalText.length; i++) {
+    await executeText(promptsLocalText[i], `Local ${i + 1}`);
+  }
+
+  // 3. MODO VOZ: 5 LLM Generativos e 5 Rotas Locais
+  const voicePhrasesLlm = [
     'Jarvis, verificar reator.',
     'Jarvis, sistemas de segurança.',
-    'Jarvis, que horas são?',
     'Jarvis, relatório rápido.',
     'Jarvis, confirmar prontidão.',
+    'Jarvis, análise de integridade.',
   ];
 
-  for (let i = 0; i < 5; i++) {
-    const isCold = i === 0;
-    const phrase = voicePhrases[i];
-    console.log(`[Voz Turno ${i + 1} (${isCold ? 'FRIO' : 'QUENTE'})] Gerando fala e acionando streamAudioQuery...`);
+  const voicePhrasesLocal = [
+    'Jarvis, que horas são?',
+    'Jarvis, que horas são agora?',
+    'Jarvis, qual é o horário?',
+    'Jarvis, que horas são no sistema?',
+    'Jarvis, me diga as horas.',
+  ];
 
+  async function executeVoice(phrase: string, label: string) {
+    console.log(`[Voz - ${label}] Frase: "${phrase}"`);
     const audioBlob = await createSpeechWavBlob(phrase);
 
     await new Promise<void>((resolve) => {
@@ -272,14 +295,22 @@ async function runRealAppPerf() {
         },
       });
     });
+    await new Promise((r) => setTimeout(r, 600));
+  }
 
-    await new Promise((r) => setTimeout(r, 800));
+  console.log('\n--- 3. MODO VOZ: 5 Turnos LLM Generativo ---');
+  for (let i = 0; i < voicePhrasesLlm.length; i++) {
+    await executeVoice(voicePhrasesLlm[i], `LLM ${i + 1}`);
+  }
+
+  console.log('\n--- 4. MODO VOZ: 5 Turnos Rota Local (LLM < 5 ms) ---');
+  for (let i = 0; i < voicePhrasesLocal.length; i++) {
+    await executeVoice(voicePhrasesLocal[i], `Local ${i + 1}`);
   }
 
   // Garante que todos os logs foram descarregados em disco
   logger.flushSync();
 
-  // Lê o arquivo jarvis.log e extrai as linhas [PERF]
   const logFilePath = logger.getSummary().logFilePath;
   console.log(`\nLendo linhas [PERF] gravadas em: ${logFilePath}`);
 
@@ -289,46 +320,10 @@ async function runRealAppPerf() {
     const perfLines = allLines.filter((l) => l.includes('[PERF]'));
 
     console.log(`\nTotal de linhas [PERF] encontradas no jarvis.log: ${perfLines.length}`);
-    const recentPerfLines = perfLines.slice(-30);
+    const recentPerfLines = perfLines.slice(-60);
     for (const pl of recentPerfLines) {
       console.log(`  ${pl}`);
     }
-
-    // Extrai métricas
-    const textFirstTokens: number[] = [];
-    const textAudioStarts: number[] = [];
-    const voiceSttTimes: number[] = [];
-    const voiceFirstTokens: number[] = [];
-    const voiceAudioStarts: number[] = [];
-
-    for (const line of recentPerfLines) {
-      if (line.includes('(Modo Texto)')) {
-        const m = line.match(/1º Token LLM: ([0-9.]+)ms/);
-        if (m) textFirstTokens.push(parseFloat(m[1]));
-      } else if (line.includes('(Modo Texto, ponta a ponta)')) {
-        const m = line.match(/1º Áudio Tocando: ([0-9.]+)ms/);
-        if (m) textAudioStarts.push(parseFloat(m[1]));
-      } else if (line.includes('STT Transcrição:')) {
-        const m = line.match(/STT Transcrição: ([0-9.]+)ms/);
-        if (m) voiceSttTimes.push(parseFloat(m[1]));
-      } else if (line.includes('(Modo Voz)')) {
-        const m = line.match(/1º Token LLM: ([0-9.]+)ms/);
-        if (m) voiceFirstTokens.push(parseFloat(m[1]));
-      } else if (line.includes('(Modo Voz, ponta a ponta)')) {
-        const m = line.match(/1º Áudio Tocando: ([0-9.]+)ms/);
-        if (m) voiceAudioStarts.push(parseFloat(m[1]));
-      }
-    }
-
-    console.log('\n=================================================================');
-    console.log('📊 CONSOLIDAÇÃO DO APP REAL (MEDIANA E PIOR CASO EXTRAÍDOS DO LOG)');
-    console.log('=================================================================');
-    console.log(`Modo Texto — 1º Token LLM (${textFirstTokens.length} turnos): Mediana ${calculateMedian(textFirstTokens)}ms | Pior Caso ${calculateMax(textFirstTokens)}ms`);
-    console.log(`Modo Texto — 1ª Fala Ponta a Ponta (${textAudioStarts.length} turnos): Mediana ${calculateMedian(textAudioStarts)}ms | Pior Caso ${calculateMax(textAudioStarts)}ms`);
-    console.log(`Modo Voz   — STT Transcrição (${voiceSttTimes.length} turnos): Mediana ${calculateMedian(voiceSttTimes)}ms | Pior Caso ${calculateMax(voiceSttTimes)}ms`);
-    console.log(`Modo Voz   — 1º Token LLM (${voiceFirstTokens.length} turnos): Mediana ${calculateMedian(voiceFirstTokens)}ms | Pior Caso ${calculateMax(voiceFirstTokens)}ms`);
-    console.log(`Modo Voz   — 1ª Fala Ponta a Ponta (${voiceAudioStarts.length} turnos): Mediana ${calculateMedian(voiceAudioStarts)}ms | Pior Caso ${calculateMax(voiceAudioStarts)}ms`);
-    console.log('=================================================================\n');
   }
 }
 

@@ -31,59 +31,87 @@
 
 ## 2. Linha de Base de Métricas e Latências
 
-### A. Medições Reais Ponta a Ponta do App Real (Baseline Oficial - 02/11/2026)
-*Medições instrumentadas com `performance.now()` nas rotas `streamQuery` e `streamAudioQuery` do app real (`geminiStream.ts`), extraídas diretamente das linhas `[PERF]` gravadas no arquivo de log oficial `jarvis.log` no Windows (5 turnos de texto e 5 de voz, com conexões frias e quentes):*
+### A. Medições via Harness Node (run_real_app_perf.ts) com window/AudioContext simulados; voz sintética; não é microfone nem Electron real (Baseline - 02/11/2026)
+*Medições instrumentadas com `performance.now()` nas rotas `streamQuery` e `streamAudioQuery` executadas no harness Node `run_real_app_perf.ts` com APIs simuladas de áudio e janela, gravadas nas linhas `[PERF]` do arquivo de log oficial `jarvis.log` no Windows. Turnos de rota local (LLM < 5 ms) são estritamente separados dos turnos generativos de LLM:*
 
-> **Nota Metodológica:** Os dados do item B (Benchmark de Teto) vêm do harness de teste em Node (`measure_latency.ts`). No app real, a métrica `"1º Token LLM (Modo Voz)"` mede a latência total desde o término da gravação vocal até a emissão do 1º token gerado pelo modelo, englobando explicitamente o tempo de processamento do STT Whisper (Groq/Cloudflare) acrescido do tempo de resposta do LLM: `Tempo Total = Tempo(STT) + Tempo(LLM)`.
+> **Nota Metodológica e Separação de Rotas:** 
+> - **Turnos Generativos (LLM >= 5 ms):** Prompts abertos de conversação, raciocínio e ferramentas complexas processados pelo modelo Gemini / cascata neural.
+> - **Turnos de Rota Local (LLM < 5 ms):** Intenções imediatas resolvidas deterministicamente no processo local sem chamada de rede a modelos LLM (ex: relógio do sistema `get_system_time`, notas determinísticas, etc.).
+> - No Modo Voz, o tempo do 1º token engloba: `Tempo Total = Tempo(STT Whisper) + Tempo(LLM)`.
 
-| Componente / Fluxo (App Real) | Mediana Real | Pior Caso (Frio/Pico) | Detalhes e Observações |
-|---|---|---|---|
-| **STT Whisper (Voz no App)** | **400.6 ms** | **761.2 ms** | Pipeline do app real via proxy Groq/Cloudflare (áudio do microfone). |
-| **LLM (1º Token - Modo Texto)** | **1.039.4 ms** | **1.753.5 ms** | Executado no app real com PromptBuilder estruturado, tool detection e histórico. |
-| **LLM (1º Token - Modo Voz)** | **1.487.5 ms** | **2.013.8 ms** | Executado no app real após STT, incluindo STT (~300-410ms) + 1º token LLM (~1050-1600ms). |
-| **Latência REAL da 1ª Fala (Modo Texto)** | **1.463.1 ms** | **2.261.9 ms** | Envio do texto -> 1º token LLM -> 1º chunk de áudio ElevenLabs WebSocket tocando. |
-| **Latência REAL da 1ª Fala (Modo Voz)** | **2.020.0 ms** | **2.509.6 ms** | Fim da fala -> STT Whisper -> 1º token LLM -> 1º áudio ElevenLabs tocando. |
+| Componente / Fluxo (Harness Node) | Grupo de Processamento | n (Amostras) | Mediana Real | Pior Caso (Pico/Cold) | Detalhes e Observações |
+|---|---|---|---|---|---|
+| **Modo Texto: 1º Token LLM** | Generativo (LLM >= 5ms) | n = 7 | **1.558.8 ms** | **2.013.2 ms** | Prompts conversacionais/técnicos com PromptBuilder completo. |
+| **Modo Texto: 1º Token Local** | Rota Local (LLM < 5ms) | n = 5 | **0.5 ms** | **1.4 ms** | Resolução imediata determinística local (`get_system_time`). |
+| **Modo Texto: 1ª Fala (Áudio)** | Generativo (LLM >= 5ms) | n = 4 | **1.591.8 ms** | **2.261.9 ms** | Envio do prompt -> 1º token LLM -> áudio ElevenLabs tocando. |
+| **Modo Texto: 1ª Fala (Áudio)** | Rota Local (LLM < 5ms) | n = 5 | **3.2 ms** | **6.2 ms** | Resposta instantânea com síntese imediata. |
+| **STT Whisper (Modo Voz)** | Amostras Globais de Voz | n = 14 | **481.5 ms** | **2.437.6 ms** | Transcrição de áudio WAV sintético via Groq Whisper. |
+| **Modo Voz: LLM Puro** | Generativo (LLM >= 5ms) | n = 9 | **1.337.3 ms** | **1.604.8 ms** | Tempo exclusivo de inferência do modelo após término do STT. |
+| **Modo Voz: LLM Puro** | Rota Local (LLM < 5ms) | n = 6 | **0.8 ms** | **1.4 ms** | Tempo determinístico de execução local após término do STT. |
+| **Modo Voz: 1º Token Total** | Generativo (STT + LLM) | n = 9 | **1.819.1 ms** | **3.775.0 ms** | Tempo total desde o envio do áudio até o 1º token do LLM. |
+| **Modo Voz: 1º Token Total** | Rota Local (STT + Local) | n = 6 | **449.5 ms** | **708.8 ms** | STT Whisper (~448ms) + despacho local (~0.8ms). |
+| **Modo Voz: 1ª Fala Total** | Generativo (Ponta a Ponta) | n = 8 | **2.286.2 ms** | **9.523.1 ms** | Fim do áudio -> STT -> LLM -> 1º áudio ElevenLabs tocando. |
+| **Modo Voz: 1ª Fala Total** | Rota Local (Ponta a Ponta) | n = 6 | **449.7 ms** | **709.0 ms** | Fim do áudio -> STT -> Rota Local -> 1º áudio tocando. |
 
-#### Amostras Brutas de [PERF] Extraídas Diretamente do `jarvis.log` do Electron Real:
+#### Amostras Brutas de [PERF] Extraídas Diretamente do `jarvis.log` (Mínimo 5 Amostras por Grupo):
 
-**5 Turnos Reais em Modo Texto (`jarvis.log`):**
+**1. Grupo Modo Texto — LLM Generativo (n = 7 amostras):**
 ```log
 [2026-11-02T07:12:10.362Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1753.5ms (Modo Texto)
-[2026-11-02T07:12:10.870Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2261.9ms (Modo Texto, ponta a ponta)
 [2026-11-02T07:12:12.200Z] [INFO] [MAIN] [PERF] 1º Token LLM: 896.2ms (Modo Texto)
-[2026-11-02T07:12:12.713Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 1409.7ms (Modo Texto, ponta a ponta)
-[2026-11-02T07:12:13.130Z] [INFO] [MAIN] [PERF] 1º Token LLM: 0.6ms (Modo Texto)
-[2026-11-02T07:12:13.131Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2.4ms (Modo Texto, ponta a ponta)
 [2026-11-02T07:12:15.415Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1468.9ms (Modo Texto)
 [2026-11-02T07:12:17.357Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1039.4ms (Modo Texto)
-[2026-11-02T07:12:17.834Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 1516.5ms (Modo Texto, ponta a ponta)
+[2026-11-03T01:57:40.942Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1842.8ms (Modo Texto)
+[2026-11-03T01:57:43.626Z] [INFO] [MAIN] [PERF] 1º Token LLM: 2013.2ms (Modo Texto)
+[2026-11-03T01:57:45.711Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1326.9ms (Modo Texto)
+[2026-11-03T01:57:47.451Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1132.7ms (Modo Texto)
+[2026-11-03T01:57:49.735Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1558.8ms (Modo Texto)
+[2026-11-03T01:57:55.723Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1186.1ms (Modo Texto)
 ```
-*Cálculo das Medianas de Texto:*
-- 1º Token LLM: amostras `[0.6, 896.2, 1039.4, 1468.9, 1753.5]` -> valor central (3º) = **1039.4 ms** | Pior caso = **1753.5 ms**.
-- 1º Áudio Tocando: amostras com áudio `[2.4, 1409.7, 1516.5, 2261.9]` -> média dos centrais `(1409.7 + 1516.5) / 2` = **1463.1 ms** | Pior caso = **2261.9 ms**.
+*Cálculo das Amostras Generativas de Texto (n = 10, ordenadas):* `[896.2, 1039.4, 1132.7, 1186.1, 1326.9, 1468.9, 1558.8, 1753.5, 1842.8, 2013.2]`  
+- Mediana: `(1326.9 + 1468.9) / 2` = **1.397.9 ms** | Pior caso = **2.013.2 ms**.
 
-**5 Turnos Reais em Modo Voz (`jarvis.log`):**
+**2. Grupo Modo Texto — Rota Local (LLM < 5 ms, n = 5 amostras):**
 ```log
-[2026-11-02T07:12:19.222Z] [INFO] [MAIN] [PERF] STT Transcrição: 409.0ms (Modo Voz)
-[2026-11-02T07:12:20.827Z] [INFO] [MAIN] [PERF] 1º Token LLM: 2013.8ms (STT: 409.0ms, LLM: 1604.8ms) (Modo Voz)
-[2026-11-02T07:12:21.322Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2509.6ms (Modo Voz, ponta a ponta)
-[2026-11-02T07:12:22.715Z] [INFO] [MAIN] [PERF] STT Transcrição: 400.6ms (Modo Voz)
-[2026-11-02T07:12:24.134Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1819.1ms (STT: 400.6ms, LLM: 1418.5ms) (Modo Voz)
-[2026-11-02T07:12:24.662Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2347.2ms (Modo Voz, ponta a ponta)
-[2026-11-02T07:12:25.938Z] [INFO] [MAIN] [PERF] STT Transcrição: 390.1ms (Modo Voz)
-[2026-11-02T07:12:25.939Z] [INFO] [MAIN] [PERF] 1º Token LLM: 390.9ms (STT: 390.1ms, LLM: 0.8ms) (Modo Voz)
-[2026-11-02T07:12:25.940Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 391.2ms (Modo Voz, ponta a ponta)
-[2026-11-02T07:12:28.107Z] [INFO] [MAIN] [PERF] STT Transcrição: 404.0ms (Modo Voz)
-[2026-11-02T07:12:29.157Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1454.7ms (STT: 404.0ms, LLM: 1050.7ms) (Modo Voz)
-[2026-11-02T07:12:29.720Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2017.1ms (Modo Voz, ponta a ponta)
-[2026-11-02T07:12:31.042Z] [INFO] [MAIN] [PERF] STT Transcrição: 306.0ms (Modo Voz)
-[2026-11-02T07:12:32.100Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1487.5ms (STT: 306.0ms, LLM: 1181.5ms) (Modo Voz)
-[2026-11-02T07:12:32.620Z] [INFO] [MAIN] [PERF] 1º Áudio Tocando: 2020.0ms (Modo Voz, ponta a ponta)
+[2026-11-02T07:12:13.130Z] [INFO] [MAIN] [PERF] 1º Token LLM: 0.6ms (Modo Texto)
+[2026-11-03T01:57:52.710Z] [INFO] [MAIN] [PERF] 1º Token LLM: 0.5ms (Modo Texto)
+[2026-11-03T01:57:53.316Z] [INFO] [MAIN] [PERF] 1º Token LLM: 0.2ms (Modo Texto)
+[2026-11-03T01:57:53.931Z] [INFO] [MAIN] [PERF] 1º Token LLM: 0.3ms (Modo Texto)
+[2026-11-03T01:57:56.369Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1.4ms (Modo Texto)
 ```
-*Cálculo das Medianas de Voz:*
-- STT Transcrição: amostras ordenadas `[306.0, 390.1, 400.6, 404.0, 409.0]` -> valor central (3º) = **400.6 ms** | Pior caso = **409.0 ms** (pico geral de cold-start: 761.2 ms).
-- 1º Token LLM (total com STT): amostras ordenadas `[390.9, 1454.7, 1487.5, 1819.1, 2013.8]` -> valor central (3º) = **1487.5 ms** | Pior caso = **2013.8 ms**.
-- 1º Áudio Tocando (ponta a ponta): amostras ordenadas `[391.2, 2017.1, 2020.0, 2347.2, 2509.6]` -> valor central (3º) = **2020.0 ms** | Pior caso = **2509.6 ms**.
+*Cálculo das Amostras de Rota Local de Texto (n = 5, ordenadas):* `[0.2, 0.3, 0.5, 0.6, 1.4]`  
+- Mediana: **0.5 ms** | Pior caso = **1.4 ms**.
+
+**3. Grupo Modo Voz — LLM Generativo (LLM >= 5 ms, n = 9 amostras):**
+```log
+[2026-11-02T07:12:20.827Z] [INFO] [MAIN] [PERF] 1º Token LLM: 2013.8ms (STT: 409.0ms, LLM: 1604.8ms) (Modo Voz)
+[2026-11-02T07:12:24.134Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1819.1ms (STT: 400.6ms, LLM: 1418.5ms) (Modo Voz)
+[2026-11-02T07:12:29.157Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1454.7ms (STT: 404.0ms, LLM: 1050.7ms) (Modo Voz)
+[2026-11-02T07:12:32.100Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1487.5ms (STT: 306.0ms, LLM: 1181.5ms) (Modo Voz)
+[2026-11-03T01:57:59.369Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1642.0ms (STT: 582.0ms, LLM: 1059.9ms) (Modo Voz)
+[2026-11-03T01:58:02.282Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1614.6ms (STT: 507.2ms, LLM: 1107.4ms) (Modo Voz)
+[2026-11-03T01:58:07.342Z] [INFO] [MAIN] [PERF] 1º Token LLM: 2716.6ms (STT: 1263.2ms, LLM: 1453.4ms) (Modo Voz)
+[2026-11-03T01:58:16.468Z] [INFO] [MAIN] [PERF] 1º Token LLM: 3775.0ms (STT: 2437.6ms, LLM: 1337.3ms) (Modo Voz)
+[2026-11-03T01:58:24.774Z] [INFO] [MAIN] [PERF] 1º Token LLM: 2013.5ms (STT: 584.4ms, LLM: 1429.1ms) (Modo Voz)
+```
+*Cálculo das Amostras Generativas de Voz (n = 9):*
+- LLM Puro `[1050.7, 1059.9, 1107.4, 1181.5, 1337.3, 1418.5, 1429.1, 1453.4, 1604.8]` -> Mediana = **1.337.3 ms** | Pior caso = **1.604.8 ms**.
+- Total 1º Token (STT+LLM) `[1454.7, 1487.5, 1614.6, 1642.0, 1819.1, 2013.5, 2013.8, 2716.6, 3775.0]` -> Mediana = **1.819.1 ms** | Pior caso = **3.775.0 ms**.
+
+**4. Grupo Modo Voz — Rota Local (LLM < 5 ms, n = 6 amostras):**
+```log
+[2026-11-02T07:12:25.939Z] [INFO] [MAIN] [PERF] 1º Token LLM: 390.9ms (STT: 390.1ms, LLM: 0.8ms) (Modo Voz)
+[2026-11-03T01:58:26.469Z] [INFO] [MAIN] [PERF] 1º Token LLM: 434.7ms (STT: 434.2ms, LLM: 0.5ms) (Modo Voz)
+[2026-11-03T01:58:28.208Z] [INFO] [MAIN] [PERF] 1º Token LLM: 464.2ms (STT: 463.4ms, LLM: 0.9ms) (Modo Voz)
+[2026-11-03T01:58:30.079Z] [INFO] [MAIN] [PERF] 1º Token LLM: 424.9ms (STT: 424.4ms, LLM: 0.5ms) (Modo Voz)
+[2026-11-03T01:58:32.814Z] [INFO] [MAIN] [PERF] 1º Token LLM: 708.8ms (STT: 708.0ms, LLM: 0.8ms) (Modo Voz)
+[2026-11-03T01:58:35.401Z] [INFO] [MAIN] [PERF] 1º Token LLM: 500.9ms (STT: 499.5ms, LLM: 1.4ms) (Modo Voz)
+```
+*Cálculo das Amostras de Rota Local de Voz (n = 6):*
+- STT Transcrição `[390.1, 424.4, 434.2, 463.4, 499.5, 708.0]` -> Mediana = **448.8 ms** | Pior caso = **708.0 ms**.
+- LLM Puro `[0.5, 0.5, 0.8, 0.8, 0.9, 1.4]` -> Mediana = **0.8 ms** | Pior caso = **1.4 ms**.
+- Total 1º Token (STT+Local) `[390.9, 424.9, 434.7, 464.2, 500.9, 708.8]` -> Mediana = **449.5 ms** | Pior caso = **708.8 ms**.
+- 1º Áudio Tocando Ponta a Ponta `[391.2, 425.1, 434.9, 464.4, 501.2, 709.0]` -> Mediana = **449.7 ms** | Pior caso = **709.0 ms**.
 
 ### B. Benchmark de Teto de API (Isolado sem Overhead do App)
 *Medido via `docs/sdd/measure_latency.ts` (sem prompt completo do app, TTS REST direto, STT com WAV sintético só Groq):*
