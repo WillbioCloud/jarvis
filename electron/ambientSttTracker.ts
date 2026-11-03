@@ -2,6 +2,12 @@
  * Gerenciador de Estado e Contador de Falhas Consecutivas do STT em Segundo Plano (Ambient)
  */
 
+export interface SttResult {
+  ok: boolean;
+  text: string;
+  reason?: 'sem_chave' | 'cooldown' | 'http_429' | 'http_5xx' | 'rede' | 'vazio' | 'desconhecido' | string;
+}
+
 export interface AmbientSttState {
   timestamp: string;
   ok: boolean;
@@ -40,4 +46,37 @@ export function updateAmbientSttStatus(
     consecutiveFailures: (currentState?.consecutiveFailures || 0) + 1,
     reason: sttRes.reason,
   };
+}
+
+/**
+ * Despacho inteligente para STT em modo ambient (sentinela / 2º plano).
+ * Se o Cloudflare responder com sucesso mas texto vazio, NÃO encerra como silêncio definitivo:
+ * tenta o Groq como segunda chance antes de concluir silêncio.
+ */
+export async function dispatchAmbientStt(
+  arrayBuffer: ArrayBuffer,
+  tryCloudflare: (ab: ArrayBuffer) => Promise<SttResult>,
+  tryGroq: (ab: ArrayBuffer) => Promise<SttResult>
+): Promise<{ sttRes: SttResult; respondingProvider: 'cloudflare' | 'groq' | 'none' }> {
+  const cfRes = await tryCloudflare(arrayBuffer);
+  if (cfRes.ok && cfRes.text && cfRes.text.trim()) {
+    console.log('[STT Ambient] Provedor Cloudflare respondeu com sucesso.');
+    return { sttRes: cfRes, respondingProvider: 'cloudflare' };
+  }
+
+  if (cfRes.ok) {
+    console.log('[STT Ambient] Cloudflare vazio, tentando Groq');
+  } else {
+    console.warn(`[STT Ambient] Provedor Cloudflare falhou (${cfRes.reason}).`);
+  }
+
+  const groqRes = await tryGroq(arrayBuffer);
+  if (groqRes.ok) {
+    console.log('[STT Ambient] Provedor Groq respondeu com sucesso.');
+    return { sttRes: groqRes, respondingProvider: 'groq' };
+  }
+
+  console.warn(`[STT Ambient] Provedor Groq falhou (${groqRes.reason}).`);
+  const finalRes = groqRes.reason !== 'sem_chave' ? groqRes : cfRes;
+  return { sttRes: finalRes, respondingProvider: 'none' };
 }

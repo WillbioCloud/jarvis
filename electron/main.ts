@@ -538,7 +538,7 @@ function registerShortcuts() {
   console.log(' - Ctrl+Shift+V ou Alt+Espaço: Abrir Orbe de Partículas (Modo Voz)');
 }
 
-import { createInitialAmbientSttState, updateAmbientSttStatus, AmbientSttState } from './ambientSttTracker';
+import { createInitialAmbientSttState, updateAmbientSttStatus, AmbientSttState, dispatchAmbientStt } from './ambientSttTracker';
 
 let cloudflareSttCooldownUntil = 0;
 let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
@@ -1154,24 +1154,10 @@ function setupIPC() {
       let respondingProvider: 'cloudflare' | 'groq' | 'none' = 'none';
 
       if (mode === 'ambient') {
-        // MODO SENTINELA 2º PLANO: 1º Cloudflare -> 2º Groq (fallback automático)
-        const cfRes = await tryCloudflareStt(arrayBuffer);
-        if (cfRes.ok) {
-          sttRes = cfRes;
-          respondingProvider = 'cloudflare';
-          console.log('[STT Ambient] Provedor Cloudflare respondeu com sucesso.');
-        } else {
-          console.warn(`[STT Ambient] Provedor Cloudflare falhou (${cfRes.reason}).`);
-          const groqRes = await tryGroqStt(arrayBuffer);
-          if (groqRes.ok) {
-            sttRes = groqRes;
-            respondingProvider = 'groq';
-            console.log('[STT Ambient] Provedor Groq respondeu com sucesso.');
-          } else {
-            console.warn(`[STT Ambient] Provedor Groq falhou (${groqRes.reason}).`);
-            sttRes = groqRes.reason !== 'sem_chave' ? groqRes : cfRes;
-          }
-        }
+        // MODO SENTINELA 2º PLANO: 1º Cloudflare -> 2º Groq (fallback automático com nova chance se CF vazio)
+        const ambientRes = await dispatchAmbientStt(arrayBuffer, tryCloudflareStt, tryGroqStt);
+        sttRes = ambientRes.sttRes;
+        respondingProvider = ambientRes.respondingProvider;
       } else {
         // MODO ESCUTA ATIVA (ORBE / HUD): 1º Groq -> 2º Cloudflare (fallback)
         const groqRes = await tryGroqStt(arrayBuffer);
