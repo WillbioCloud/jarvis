@@ -39,23 +39,21 @@
 > - **Turnos de Rota Local (LLM < 5 ms):** Intenções imediatas resolvidas deterministicamente no processo local sem chamada de rede a modelos LLM (ex: relógio do sistema `get_system_time`, notas determinísticas, etc.).
 > - No Modo Voz, o tempo do 1º token engloba: `Tempo Total = Tempo(STT Whisper) + Tempo(LLM)`.
 
-| Componente / Fluxo (Harness Node) | Grupo de Processamento | n (Amostras) | Mediana Real | Pior Caso (Pico/Cold) | Detalhes e Observações |
+| Componente / Fluxo (Harness Node) | Grupo / Origem das Amostras | n (Amostras) | Mediana Real | Pior Caso (Pico/Cold) | Detalhes e Observações |
 |---|---|---|---|---|---|
-| **Modo Texto: 1º Token LLM** | Generativo (LLM >= 5ms) | n = 7 | **1.558.8 ms** | **2.013.2 ms** | Prompts conversacionais/técnicos com PromptBuilder completo. |
-| **Modo Texto: 1º Token Local** | Rota Local (LLM < 5ms) | n = 5 | **0.5 ms** | **1.4 ms** | Resolução imediata determinística local (`get_system_time`). |
-| **Modo Texto: 1ª Fala (Áudio)** | Generativo (LLM >= 5ms) | n = 4 | **1.591.8 ms** | **2.261.9 ms** | Envio do prompt -> 1º token LLM -> áudio ElevenLabs tocando. |
-| **Modo Texto: 1ª Fala (Áudio)** | Rota Local (LLM < 5ms) | n = 5 | **3.2 ms** | **6.2 ms** | Resposta instantânea com síntese imediata. |
-| **STT Whisper (Modo Voz)** | Amostras Globais de Voz | n = 14 | **481.5 ms** | **2.437.6 ms** | Transcrição de áudio WAV sintético via Groq Whisper. |
-| **Modo Voz: LLM Puro** | Generativo (LLM >= 5ms) | n = 9 | **1.337.3 ms** | **1.604.8 ms** | Tempo exclusivo de inferência do modelo após término do STT. |
-| **Modo Voz: LLM Puro** | Rota Local (LLM < 5ms) | n = 6 | **0.8 ms** | **1.4 ms** | Tempo determinístico de execução local após término do STT. |
-| **Modo Voz: 1º Token Total** | Generativo (STT + LLM) | n = 9 | **1.819.1 ms** | **3.775.0 ms** | Tempo total desde o envio do áudio até o 1º token do LLM. |
-| **Modo Voz: 1º Token Total** | Rota Local (STT + Local) | n = 6 | **449.5 ms** | **708.8 ms** | STT Whisper (~448ms) + despacho local (~0.8ms). |
-| **Modo Voz: 1ª Fala Total** | Generativo (Ponta a Ponta) | n = 8 | **2.286.2 ms** | **9.523.1 ms** | Fim do áudio -> STT -> LLM -> 1º áudio ElevenLabs tocando. |
-| **Modo Voz: 1ª Fala Total** | Rota Local (Ponta a Ponta) | n = 6 | **449.7 ms** | **709.0 ms** | Fim do áudio -> STT -> Rota Local -> 1º áudio tocando. |
+| **Modo Texto: 1º Token LLM** | Bloco 1 (Texto Generativo) | n = 10 | **1.397,9 ms** | **2.013,2 ms** | Prompts conversacionais/técnicos com PromptBuilder completo. |
+| **Modo Texto: 1º Token Local** | Bloco 2 (Texto Rota Local) | n = 5 | **0,5 ms** | **1,4 ms** | Resolução imediata determinística local (`get_system_time`). |
+| **STT Whisper (Modo Voz)** | Blocos 3 e 4 (Voz Global) | n = 15 | **463,4 ms** | **2.437,6 ms** | Transcrição de áudio WAV sintético via Groq Whisper. |
+| **Modo Voz: LLM Puro** | Bloco 3 (Voz Generativo - campo LLM) | n = 9 | **1.337,3 ms** | **1.604,8 ms** | Tempo exclusivo de inferência do modelo após término do STT. |
+| **Modo Voz: LLM Puro** | Bloco 4 (Voz Rota Local - campo LLM) | n = 6 | **0,8 ms** | **1,4 ms** | Tempo determinístico de execução local após término do STT. |
+| **Modo Voz: 1º Token Total** | Bloco 3 (Voz Generativo - STT + LLM) | n = 9 | **1.819,1 ms** | **3.775,0 ms** | Tempo total desde o envio do áudio até o 1º token do LLM. |
+| **Modo Voz: 1º Token Total** | Bloco 4 (Voz Rota Local - STT + Local) | n = 6 | **449,5 ms** | **708,8 ms** | STT Whisper + despacho determinístico local. |
+
+> *Nota sobre métricas de áudio TTS:* As linhas de "1ª Fala (Áudio)" foram removidas da tabela principal pois o harness `run_real_app_perf.ts` instrumentou via `[PERF]` apenas as marcas de STT e 1º Token LLM/Local, sem aferir áudio ponta a ponta em hardware real.
 
 #### Amostras Brutas de [PERF] Extraídas Diretamente do `jarvis.log` (Mínimo 5 Amostras por Grupo):
 
-**1. Grupo Modo Texto — LLM Generativo (n = 7 amostras):**
+**1. Grupo Modo Texto — LLM Generativo (n = 10 amostras):**
 ```log
 [2026-11-02T07:12:10.362Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1753.5ms (Modo Texto)
 [2026-11-02T07:12:12.200Z] [INFO] [MAIN] [PERF] 1º Token LLM: 896.2ms (Modo Texto)
@@ -68,8 +66,8 @@
 [2026-11-03T01:57:49.735Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1558.8ms (Modo Texto)
 [2026-11-03T01:57:55.723Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1186.1ms (Modo Texto)
 ```
-*Cálculo das Amostras Generativas de Texto (n = 10, ordenadas):* `[896.2, 1039.4, 1132.7, 1186.1, 1326.9, 1468.9, 1558.8, 1753.5, 1842.8, 2013.2]`  
-- Mediana: `(1326.9 + 1468.9) / 2` = **1.397.9 ms** | Pior caso = **2.013.2 ms**.
+*Cálculo das Amostras Generativas de Texto (Bloco 1, n = 10, ordenadas):* `[896,2; 1039,4; 1132,7; 1186,1; 1326,9; 1468,9; 1558,8; 1753,5; 1842,8; 2013,2]`  
+- Mediana: `(1326,9 + 1468,9) / 2` = **1.397,9 ms** | Pior caso = **2.013,2 ms**.
 
 **2. Grupo Modo Texto — Rota Local (LLM < 5 ms, n = 5 amostras):**
 ```log
@@ -79,8 +77,8 @@
 [2026-11-03T01:57:53.931Z] [INFO] [MAIN] [PERF] 1º Token LLM: 0.3ms (Modo Texto)
 [2026-11-03T01:57:56.369Z] [INFO] [MAIN] [PERF] 1º Token LLM: 1.4ms (Modo Texto)
 ```
-*Cálculo das Amostras de Rota Local de Texto (n = 5, ordenadas):* `[0.2, 0.3, 0.5, 0.6, 1.4]`  
-- Mediana: **0.5 ms** | Pior caso = **1.4 ms**.
+*Cálculo das Amostras de Rota Local de Texto (Bloco 2, n = 5, ordenadas):* `[0,2; 0,3; 0,5; 0,6; 1,4]`  
+- Mediana: **0,5 ms** | Pior caso = **1,4 ms**.
 
 **3. Grupo Modo Voz — LLM Generativo (LLM >= 5 ms, n = 9 amostras):**
 ```log
@@ -94,9 +92,9 @@
 [2026-11-03T01:58:16.468Z] [INFO] [MAIN] [PERF] 1º Token LLM: 3775.0ms (STT: 2437.6ms, LLM: 1337.3ms) (Modo Voz)
 [2026-11-03T01:58:24.774Z] [INFO] [MAIN] [PERF] 1º Token LLM: 2013.5ms (STT: 584.4ms, LLM: 1429.1ms) (Modo Voz)
 ```
-*Cálculo das Amostras Generativas de Voz (n = 9):*
-- LLM Puro `[1050.7, 1059.9, 1107.4, 1181.5, 1337.3, 1418.5, 1429.1, 1453.4, 1604.8]` -> Mediana = **1.337.3 ms** | Pior caso = **1.604.8 ms**.
-- Total 1º Token (STT+LLM) `[1454.7, 1487.5, 1614.6, 1642.0, 1819.1, 2013.5, 2013.8, 2716.6, 3775.0]` -> Mediana = **1.819.1 ms** | Pior caso = **3.775.0 ms**.
+*Cálculo das Amostras Generativas de Voz (Bloco 3, n = 9):*
+- LLM Puro `[1050,7; 1059,9; 1107,4; 1181,5; 1337,3; 1418,5; 1429,1; 1453,4; 1604,8]` -> Mediana = **1.337,3 ms** | Pior caso = **1.604,8 ms**.
+- Total 1º Token (STT+LLM) `[1454,7; 1487,5; 1614,6; 1642,0; 1819,1; 2013,5; 2013,8; 2716,6; 3775,0]` -> Mediana = **1.819,1 ms** | Pior caso = **3.775,0 ms**.
 
 **4. Grupo Modo Voz — Rota Local (LLM < 5 ms, n = 6 amostras):**
 ```log
@@ -107,11 +105,14 @@
 [2026-11-03T01:58:32.814Z] [INFO] [MAIN] [PERF] 1º Token LLM: 708.8ms (STT: 708.0ms, LLM: 0.8ms) (Modo Voz)
 [2026-11-03T01:58:35.401Z] [INFO] [MAIN] [PERF] 1º Token LLM: 500.9ms (STT: 499.5ms, LLM: 1.4ms) (Modo Voz)
 ```
-*Cálculo das Amostras de Rota Local de Voz (n = 6):*
-- STT Transcrição `[390.1, 424.4, 434.2, 463.4, 499.5, 708.0]` -> Mediana = **448.8 ms** | Pior caso = **708.0 ms**.
-- LLM Puro `[0.5, 0.5, 0.8, 0.8, 0.9, 1.4]` -> Mediana = **0.8 ms** | Pior caso = **1.4 ms**.
-- Total 1º Token (STT+Local) `[390.9, 424.9, 434.7, 464.2, 500.9, 708.8]` -> Mediana = **449.5 ms** | Pior caso = **708.8 ms**.
-- 1º Áudio Tocando Ponta a Ponta `[391.2, 425.1, 434.9, 464.4, 501.2, 709.0]` -> Mediana = **449.7 ms** | Pior caso = **709.0 ms**.
+*Cálculo das Amostras de Rota Local de Voz (Bloco 4, n = 6):*
+- STT Transcrição `[390,1; 424,4; 434,2; 463,4; 499,5; 708,0]` -> Mediana = **448,8 ms** | Pior caso = **708,0 ms**.
+- LLM Puro `[0,5; 0,5; 0,8; 0,8; 0,9; 1,4]` -> Mediana = **0,8 ms** | Pior caso = **1,4 ms**.
+- Total 1º Token (STT+Local) `[390,9; 424,9; 434,7; 464,2; 500,9; 708,8]` -> Mediana = **449,5 ms** | Pior caso = **708,8 ms**.
+
+**5. Cálculo Global de STT Whisper (Blocos 3 e 4 combinados, n = 15 amostras ordenadas):**
+`[306,0; 390,1; 400,6; 404,0; 409,0; 424,4; 434,2; 463,4; 499,5; 507,2; 582,0; 584,4; 708,0; 1263,2; 2437,6]`  
+- Mediana (8ª amostra): **463,4 ms** | Pior caso: **2.437,6 ms**.
 
 ### B. Benchmark de Teto de API (Isolado sem Overhead do App)
 *Medido via `docs/sdd/measure_latency.ts` (sem prompt completo do app, TTS REST direto, STT com WAV sintético só Groq):*
