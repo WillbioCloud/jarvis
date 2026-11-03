@@ -80,6 +80,18 @@ export async function dispatchAmbientStt(
   }
 
   console.warn(`[STT Ambient] Provedor Groq falhou (${groqRes.reason}).`);
+  if (cfRes.ok) {
+    // Se a Cloudflare respondeu com sucesso (silêncio) e o Groq falhou,
+    // o resultado legítimo é o silêncio da Cloudflare (ok: true), nunca o erro do Groq.
+    return {
+      sttRes: {
+        ...cfRes,
+        reason: cfRes.reason || 'vazio',
+      },
+      respondingProvider: 'cloudflare',
+    };
+  }
+
   const finalRes = groqRes.reason !== 'sem_chave' ? groqRes : cfRes;
   return { sttRes: finalRes, respondingProvider: 'none' };
 }

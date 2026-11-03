@@ -1,5 +1,5 @@
 import assert from 'assert';
-import { dispatchAmbientStt, SttResult } from '../../electron/ambientSttTracker';
+import { dispatchAmbientStt, updateAmbientSttStatus, createInitialAmbientSttState, SttResult } from '../../electron/ambientSttTracker';
 
 async function runTests() {
   console.log('=== TESTES UNITÁRIOS: STT Ambient Fallback Cloudflare -> Groq (Etapa 4.5 - E3) ===\n');
@@ -18,7 +18,7 @@ async function runTests() {
 
   try {
     const mockCfEmpty = async (_ab: ArrayBuffer): Promise<SttResult> => {
-      return { ok: true, text: '' };
+      return { ok: true, text: '', reason: 'vazio' };
     };
 
     const mockGroqSuccess = async (_ab: ArrayBuffer): Promise<SttResult> => {
@@ -77,6 +77,24 @@ async function runTests() {
     assert.strictEqual(groqCalled, true, 'Groq chamado quando CF falhar');
     assert.strictEqual(res4.respondingProvider, 'groq');
     console.log('  ✅ [PASS] CF falha aciona fallback para Groq');
+
+    // 5. Caso CF ok+vazio e Groq falhar (http_429) -> retorna CF (ok: true, vazio) e não incrementa falhas (F3)
+    console.log('\n--- 5. CF ok + vazio, Groq http_429 -> sttRes.ok === true e não incrementa falhas (F3) ---');
+    const mockGroq429 = async (_ab: ArrayBuffer): Promise<SttResult> => {
+      return { ok: false, text: '', reason: 'http_429', httpStatus: 429 };
+    };
+
+    const res5 = await dispatchAmbientStt(dummyBuffer, mockCfEmpty, mockGroq429);
+    assert.strictEqual(res5.sttRes.ok, true, 'sttRes.ok deve ser true (silêncio legítimo da CF)');
+    assert.strictEqual(res5.sttRes.text, '', 'sttRes.text deve ser vazio');
+    assert.strictEqual(res5.sttRes.reason, 'vazio', 'sttRes.reason deve ser vazio');
+    assert.strictEqual(res5.respondingProvider, 'cloudflare', 'respondingProvider deve ser cloudflare');
+
+    const initialState = createInitialAmbientSttState();
+    const nextState = updateAmbientSttStatus(initialState, res5.sttRes, res5.respondingProvider);
+    assert.strictEqual(nextState.ok, true, 'nextState.ok deve ser true');
+    assert.strictEqual(nextState.consecutiveFailures, 0, 'consecutiveFailures não deve incrementar (permanece 0)');
+    console.log('  ✅ [PASS] CF ok + vazio e Groq falha mantém ok: true e consecutiveFailures === 0');
   } finally {
     console.log = originalLog;
   }
