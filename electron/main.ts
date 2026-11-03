@@ -8,6 +8,17 @@ import { registerSpotifyIPC } from './spotify';
 import { registerRemindersIPC, startReminderLoop } from './reminders';
 import { registerNotesIPC } from './notes';
 import { logger } from './log';
+import {
+  createInitialAmbientSttState,
+  updateAmbientSttStatus,
+  AmbientSttState,
+  dispatchAmbientStt,
+  SttReason,
+  SttResult,
+} from './ambientSttTracker';
+
+// Re-exporta tipos para manter compatibilidade
+export type { SttReason, SttResult };
 
 // Suprime oclusão nativa de janela no Windows
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
@@ -17,16 +28,6 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Carrega variáveis do .env na raiz do projeto
 dotenv.config({ path: path.join(__dirname, '../.env') });
 dotenv.config(); // fallback para o cwd atual
-
-// Tipos de resultado estruturado de STT (Etapa 4.3 - A3)
-export type SttReason = 'sem_chave' | 'cooldown' | 'http_429' | 'http_xxx' | 'rede' | 'vazio';
-
-export interface SttResult {
-  ok: boolean;
-  text: string;
-  reason: SttReason;
-  httpStatus?: number;
-}
 
 // Inicializa observabilidade e redação de segredos
 logger.refreshSecretPatterns();
@@ -537,8 +538,6 @@ function registerShortcuts() {
   console.log(' - Ctrl+Shift+Espaço: Abrir Modo Texto (HUD Completo)');
   console.log(' - Ctrl+Shift+V ou Alt+Espaço: Abrir Orbe de Partículas (Modo Voz)');
 }
-
-import { createInitialAmbientSttState, updateAmbientSttStatus, AmbientSttState, dispatchAmbientStt } from './ambientSttTracker';
 
 let cloudflareSttCooldownUntil = 0;
 let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();

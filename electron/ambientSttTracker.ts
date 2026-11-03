@@ -2,10 +2,13 @@
  * Gerenciador de Estado e Contador de Falhas Consecutivas do STT em Segundo Plano (Ambient)
  */
 
+export type SttReason = 'sem_chave' | 'cooldown' | 'http_429' | 'http_xxx' | 'rede' | 'vazio';
+
 export interface SttResult {
   ok: boolean;
   text: string;
-  reason?: 'sem_chave' | 'cooldown' | 'http_429' | 'http_5xx' | 'rede' | 'vazio' | 'desconhecido' | string;
+  reason: SttReason;
+  httpStatus?: number;
 }
 
 export interface AmbientSttState {
