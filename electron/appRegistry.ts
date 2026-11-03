@@ -336,7 +336,7 @@ export async function launchRegisteredApp(
       if (FORBIDDEN_EXECUTABLES.has(cleanName) || FORBIDDEN_EXECUTABLES.has(sanitized)) {
         resolve({
           success: false,
-          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é estritamente proibido, senhor.`,
+          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é um aplicativo não permitido e estritamente proibido, senhor.`,
         });
         return;
       }
@@ -358,7 +358,7 @@ export async function launchRegisteredApp(
       if (FORBIDDEN_EXECUTABLES.has(targetBase)) {
         resolve({
           success: false,
-          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é estritamente proibido, senhor.`,
+          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é um aplicativo não permitido e estritamente proibido, senhor.`,
         });
         return;
       }
@@ -369,7 +369,7 @@ export async function launchRegisteredApp(
       if (FORBIDDEN_EXECUTABLES.has(resolvedBase)) {
         resolve({
           success: false,
-          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é estritamente proibido, senhor.`,
+          error: `Execução bloqueada por segurança: o comando/interpretador '${appName}' é um aplicativo não permitido e estritamente proibido, senhor.`,
         });
         return;
       }
