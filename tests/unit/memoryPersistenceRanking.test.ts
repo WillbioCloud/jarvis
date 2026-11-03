@@ -142,8 +142,87 @@ async function runTests() {
   assert(outcome.ok === true, 'save_memory executado com sucesso (ok: true)');
   assert(outcome.message.includes('gravado na memória'), 'Mensagem confirma salvamento na memória');
 
+  // 6. Ausência de dual-write em saveLocal (E6)
+  console.log('\n--- 6. Ausência de dual-write em saveLocal (E6) ---');
+  let localStorageWriteAttempted = false;
+  (globalThis as any).localStorage = {
+    getItem: () => null,
+    setItem: (key: string) => {
+      if (key === 'jarvis_compressed_memory_v2') {
+        localStorageWriteAttempted = true;
+      }
+    },
+    removeItem: () => {},
+  };
+
+  const noDualWriteService = new MemoryCompressorService();
+  noDualWriteService.upsertAtom('teste_dual_write', 'Valor para checagem de dual-write', 8, 'sistema');
+  assert(
+    localStorageWriteAttempted === false,
+    'saveLocal NÃO deve mais gravar em localStorage (dual-write removido)!'
+  );
+  console.log('  ✅ [PASS] saveLocal persiste exclusivamente no disco via IPC, sem dual-write');
+
+  // 7. Subida do Limite de Caracteres de 160 para 400 (E6)
+  console.log('\n--- 7. Limite de Caracteres do Fato (400 chars) (E6) ---');
+  const longFact350 = 'A'.repeat(350);
+  noDualWriteService.upsertAtom('fato_longo_350', longFact350, 9, 'sistema', undefined, undefined, {
+    pinned: true,
+    source: 'explicit',
+  });
+  const atom350 = noDualWriteService.getAllAtoms().find((a) => a.k === 'fato_longo_350');
+  assert(atom350 !== undefined, 'Átomo deve ter sido inserido');
+  assert(atom350?.v.length === 350, 'Fato de 350 chars NÃO deve ser truncado em 160 chars!');
+
+  const longFact450 = 'B'.repeat(450);
+  noDualWriteService.upsertAtom('fato_longo_450', longFact450, 9, 'sistema', undefined, undefined, {
+    pinned: true,
+    source: 'explicit',
+  });
+  const atom450 = noDualWriteService.getAllAtoms().find((a) => a.k === 'fato_longo_450');
+  assert(atom450 !== undefined, 'Átomo deve ter sido inserido');
+  assert(atom450?.v.length === 400, 'Fato que excede 400 chars é truncado exatamente em 400 chars (e não 160)!');
+  console.log('  ✅ [PASS] Limite de caracteres do fato foi expandido para 400 caracteres com sucesso');
+
+  // 8. Fato explícito "lembre que X" sobrevive a reinício (E6)
+  console.log('\n--- 8. Fato explícito "lembre que X" sobrevive a reinício (E6) ---');
+  let diskStoreState: any = null;
+  (globalThis as any).window = {
+    dispatchEvent: () => {},
+    electronAPI: {
+      getConfig: async () => ({}),
+      memoryLoad: async () => ({ success: true, data: diskStoreState, needMigration: false }),
+      memorySave: async (data: any) => {
+        diskStoreState = JSON.parse(JSON.stringify(data));
+        return { success: true };
+      },
+    },
+  };
+
+  // Turno 1: Usuário diz "lembre que eu almoço às 12:30 na cantina do laboratório"
+  const userText = 'Lembre que eu almoço às 12:30 na cantina do laboratório.';
+  const detectedIntent = await jarvis.detectLocalToolIntent(userText);
+  assert(detectedIntent !== null, 'Deve detectar intenção de gravação de memória');
+  assert(detectedIntent?.toolName === 'save_memory', 'toolName deve ser save_memory');
+
+  const saveOutcome = await jarvis.executeOsTool('save_memory', detectedIntent!.args);
+  assert(saveOutcome.ok === true, 'save_memory executado com sucesso');
+  assert(diskStoreState !== null, 'Dados foram salvos no disco');
+
+  // Turno 2: Reinício do aplicativo (nova instância de serviço carregando do disco)
+  const restartedMemService = new MemoryCompressorService();
+  await restartedMemService.loadFromDiskOrMigrate();
+
+  const persistedAtom = restartedMemService
+    .getAllAtoms()
+    .find((a) => a.v.includes('almoço às 12:30 na cantina do laboratório'));
+  assert(persistedAtom !== undefined, 'Fato explícito DEVE sobreviver ao reinício e ser carregado do disco!');
+  assert(persistedAtom?.source === 'explicit', 'source deve ser explicit');
+  assert(persistedAtom?.pinned === true, 'pinned deve ser true');
+  console.log('  ✅ [PASS] Fato explícito "lembre que X" sobrevive a reinício e é recarregado do disco');
+
   console.log('\n============================================================');
-  console.log('🎉 TODOS OS TESTES DE PERSISTÊNCIA E RANKING (D6) PASSARAM!');
+  console.log('🎉 TODOS OS TESTES DE PERSISTÊNCIA E RANKING (E6) PASSARAM!');
   console.log('============================================================');
 }
 

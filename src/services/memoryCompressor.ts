@@ -249,9 +249,6 @@ export class MemoryCompressorService {
       if (typeof window !== 'undefined' && window.electronAPI?.memorySave) {
         window.electronAPI.memorySave(this.store).catch(() => {});
       }
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.store));
-      }
     } catch {}
     this.notify();
   }
@@ -482,7 +479,7 @@ export class MemoryCompressorService {
     }
   ) {
     const cat = category || this.inferCategory(key);
-    const cleanVal = value.trim().slice(0, 160);
+    const cleanVal = value.trim().slice(0, 400);
     const atomTitle = title || this.generateTitle(cleanVal);
     const atomTags = tags && tags.length > 0 ? tags : this.extractTags(`${key} ${cleanVal}`);
 
