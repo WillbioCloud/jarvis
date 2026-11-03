@@ -2341,10 +2341,31 @@ export class JarvisStreamService {
   }
 
   /**
+   * Normaliza a entrada textual do usuário para análise semântica e casamento de intenções (Etapa 4.5 - E1):
+   * - Minúsculas
+   * - Colapso de múltiplos espaços/tabs em espaço simples
+   * - Remoção de pontuação inicial e final (. , ! ? ; :)
+   * - Remoção de vírgulas ou pontuações de vocativo após "jarvis" no início (ex: "jarvis, " -> "jarvis ")
+   */
+  public normalizeIntentPrompt(prompt: string): string {
+    if (!prompt || typeof prompt !== 'string') return '';
+    let text = prompt.toLowerCase().trim();
+    // Colapsa espaços em branco
+    text = text.replace(/\s+/g, ' ');
+    // Remove pontuação de início e fim (. , ! ? ; :)
+    text = text.replace(/^[\.,!?;:]+|[\.,!?;:]+$/g, '').trim();
+    // Remove vírgula/pontuação de vocativo após "jarvis" no início
+    text = text.replace(/^jarvis[\s,;!?:-]+/i, 'jarvis ');
+    // Re-aplica remoção nas bordas caso tenha sobrado pontuação após remoção de prefixos
+    text = text.replace(/^[\.,!?;:]+|[\.,!?;:]+$/g, '').trim();
+    return text.replace(/\s+/g, ' ');
+  }
+
+  /**
    * Detector semântico de intenções para ações imediatas no sistema operacional
    */
   public async detectLocalToolIntent(prompt: string): Promise<{ toolName: string; args: Record<string, any> } | null> {
-    const text = prompt.toLowerCase().trim();
+    const text = this.normalizeIntentPrompt(prompt);
 
     // 0. Alternância de Modo (HUD vs Orbe)
     if (
