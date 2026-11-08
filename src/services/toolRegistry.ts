@@ -97,6 +97,10 @@ export class ToolOutcome implements ToolOutcomeData {
   public trim(): string {
     return this.message.trim();
   }
+
+  public get length(): number {
+    return this.message.length;
+  }
 }
 
 export interface ToolPropertySchema {
@@ -274,19 +278,11 @@ export class ToolRegistryService {
       }),
     };
 
-    // Validação de schema
-    if (tool.argsSchema) {
-      const validation = this.validateArgs(tool.argsSchema, rawArgs);
-      if (!validation.valid) {
-        return ToolOutcome.failure(validation.error || 'Argumentos inválidos.', validation.errorCode || 'INVALID_ARGS');
-      }
-    }
-
-    // Verificação de risco e confirmação por voz/nativa
+    // 1. Verificação de risco e confirmação por voz/nativa (precede validação para barrar ações sensíveis antes de qualquer execução)
     if (tool.requiresConfirmation !== false && !context.confirmed) {
-      // Regra especial para extend_memory: disparada diretamente pelo usuário não requer confirmação
-      if (normName === 'extend_memory' && context.origin === 'user') {
-        // Prossegue diretamente para execução
+      // Regra especial para extend_memory: gerencia sua própria política de origin (user vs model)
+      if (normName === 'extend_memory') {
+        // Prossegue diretamente para execução sem pendingConfirmation genérico
       } else {
         const promptDesc = this.formatConfirmationDescription(tool, rawArgs);
         this.pendingConfirmation = {
@@ -310,6 +306,14 @@ export class ToolRegistryService {
           requiresConfirmation: tool.requiresConfirmation,
           risk: tool.risk,
         });
+      }
+    }
+
+    // 2. Validação de schema
+    if (tool.argsSchema) {
+      const validation = this.validateArgs(tool.argsSchema, rawArgs);
+      if (!validation.valid) {
+        return ToolOutcome.failure(validation.error || 'Argumentos inválidos.', validation.errorCode || 'INVALID_ARGS');
       }
     }
 
@@ -1432,7 +1436,7 @@ export class ToolRegistryService {
           filePath: { type: 'string', description: 'Caminho do arquivo' },
           content: { type: 'string', description: 'Conteúdo a ser gravado' },
         },
-        required: ['filePath', 'content'],
+        required: ['filePath'],
       },
       execute: async (args, ctx) => {
         const rawPath = (args.filePath || args.path || '').trim();

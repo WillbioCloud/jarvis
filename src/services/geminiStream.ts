@@ -868,8 +868,10 @@ export class JarvisStreamService {
       "[[ACTION:search_memory, query:\"termo\"]] [[ACTION:save_memory, key:\"chave\", value:\"valor\"]] [[ACTION:clear_scratchpad]] [[ACTION:recall_last_content]] " +
       "[[ACTION:launch_app, appName:\"chrome\"]] [[ACTION:open_browser, url:\"https://...\"]] [[ACTION:open_folder, folderPath:\"downloads\"]] " +
       "[[ACTION:set_mode, mode:\"hud\"|\"orb\"]] [[ACTION:get_system_time]] [[ACTION:get_active_window]] [[ACTION:capture_screen]] " +
+      "[[ACTION:read_file, filePath:\"caminho\"]] [[ACTION:write_file, filePath:\"caminho\", content:\"dados\"]] [[ACTION:purge_memory]] " +
       "[[ACTION:read_logs, minutes:15, level:\"error\"]] [[ACTION:runtime_status]] [[ACTION:diagnose_last_failure]] " +
-      "[[ACTION:spotify_play, query:\"música\"]] [[ACTION:spotify_play_playlist, name:\"playlist\", position:1]] [[ACTION:spotify_control, action:\"pause\"|\"resume\"|\"next\"]] [[ACTION:spotify_auth]].";
+      "[[ACTION:spotify_play, query:\"música\"]] [[ACTION:spotify_play_playlist, name:\"playlist\", position:1]] [[ACTION:spotify_control, action:\"pause\"|\"resume\"|\"next\"]] [[ACTION:spotify_auth]].\n\n" +
+      toolRegistry.generateCapabilitiesPrompt();
 
     // 3. MÓDULO DE REGRAS DE COMPORTAMENTO (Prioridade 2 - Enxugadas, sem redundâncias)
     const rule = memoryCompressor.getBehaviorRule();
@@ -2801,20 +2803,6 @@ export class JarvisStreamService {
     this.segments = [];
     this.isAborted = false;
     this.toolContext = '';
-    await this.loadKeys();
-
-    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey && !this.apinexApiKey) {
-      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare / Apinex).');
-      return;
-    }
-
-    this.currentQuery = prompt;
-    this.currentSpokenAnswer = '';
-    this.interruptionBlock = this.buildInterruptionDirective(this.currentQuery);
-    await this.loadRemindersContext(prompt);
-
-    this.audioPlayer.beginStream();
-    const wsPromise = this.connectElevenLabsWs(cb, isCurrent);
 
     const isSystemMessage = prompt.trim().startsWith('[SISTEMA:');
 
@@ -2847,6 +2835,21 @@ export class JarvisStreamService {
         return;
       }
     }
+
+    await this.loadKeys();
+
+    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey && !this.apinexApiKey) {
+      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare / Apinex).');
+      return;
+    }
+
+    this.currentQuery = prompt;
+    this.currentSpokenAnswer = '';
+    this.interruptionBlock = this.buildInterruptionDirective(this.currentQuery);
+    await this.loadRemindersContext(prompt);
+
+    this.audioPlayer.beginStream();
+    const wsPromise = this.connectElevenLabsWs(cb, isCurrent);
 
     const localTool = isSystemMessage ? null : await this.detectLocalToolIntent(prompt);
     let toolPrefixMessage = '';
@@ -3409,15 +3412,6 @@ export class JarvisStreamService {
     console.log(`[Acumulo] Segmentos combinados: ${merged.length} chars`);
     this.currentQuery = merged;
     this.currentSpokenAnswer = '';
-    this.interruptionBlock = this.buildInterruptionDirective(this.currentQuery);
-    await this.loadRemindersContext(merged);
-    const wsPromise = this.connectElevenLabsWs(cb, isCurrent); // SÓ AGORA abre o WebSocket
-
-    await this.loadKeys();
-    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey && !this.apinexApiKey) {
-      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare / Apinex).');
-      return;
-    }
 
     // FASE -1: Confirmação vocal de ações sensíveis pendentes (Etapa 5 - SDD v2 §T3)
     if (toolRegistry.hasPendingConfirmation()) {
@@ -3447,6 +3441,16 @@ export class JarvisStreamService {
         await this.speakTextFallback(cancelMsg, cb);
         return;
       }
+    }
+
+    this.interruptionBlock = this.buildInterruptionDirective(this.currentQuery);
+    await this.loadRemindersContext(merged);
+    const wsPromise = this.connectElevenLabsWs(cb, isCurrent); // SÓ AGORA abre o WebSocket
+
+    await this.loadKeys();
+    if (!this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey && !this.apinexApiKey) {
+      cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare / Apinex).');
+      return;
     }
 
     const localTool = await this.detectLocalToolIntent(merged);
