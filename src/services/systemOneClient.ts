@@ -2,7 +2,7 @@
  * Cliente do Motor Sistema 1 para o Renderer (React / geminiStream.ts)
  * Faz a ponte via IPC para o Electron Main com fallback local resiliente.
  */
-import { SystemOneEngine, ToolRouteDecision, SystemOneNoulResult, SystemOneChoiceResult, SystemOneScoreResult } from '../../electron/systemOne';
+import { SystemOneEngine, ToolRouteDecision, SystemOneNoulResult, SystemOneChoiceResult, SystemOneScoreResult, ModelSelectionDecision } from '../../electron/systemOne';
 
 class SystemOneClient {
   private localFallback = new SystemOneEngine();
@@ -49,6 +49,17 @@ class SystemOneClient {
       }
     }
     return this.localFallback.score(state, rubric);
+  }
+
+  public async selectModel(query: string, contextHint?: string): Promise<ModelSelectionDecision> {
+    if (typeof window !== 'undefined' && (window as any).electronAPI?.selectOptimalModel) {
+      try {
+        return await (window as any).electronAPI.selectOptimalModel(query, contextHint);
+      } catch (err) {
+        // Fallback local
+      }
+    }
+    return this.localFallback.selectOptimalModel(query, contextHint);
   }
 }
 

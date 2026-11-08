@@ -29,6 +29,23 @@ export interface SystemOneScoreResult {
   latencyMs: number;
 }
 
+export type TaskProfile =
+  | 'code_architecture'
+  | 'cognitive_reflection'
+  | 'fast_voice_chat'
+  | 'creative_writing'
+  | 'quick_classification';
+
+export interface ModelSelectionDecision {
+  taskProfile: TaskProfile;
+  primaryModel: string;
+  fallbackModels: string[];
+  recommendedMaxTokens: number;
+  recommendedTemperature: number;
+  reason: string;
+  latencyMs: number;
+}
+
 export interface ToolRouteDecision {
   route:
     | 'chat_llm'
@@ -407,6 +424,106 @@ export class SystemOneEngine {
       confidence: choiceRes.confidence,
       suggestedTool: isSearch ? 'search_web' : undefined,
       reason: isSearch ? 'Probabilidade de busca na web superior ao limiar.' : 'Conversa ou instrução delegada ao modelo.',
+      latencyMs: lat,
+    };
+  }
+
+  /**
+   * Roteador Dinâmico de Modelos de IA via Sistema 1 (Etapa 5.6 - Pilar 1)
+   * Analisa a intenção e perfil da tarefa em < 5ms na CPU e determina o modelo primário e fallbacks.
+   */
+  public async selectOptimalModel(query: string, contextHint?: string): Promise<ModelSelectionDecision> {
+    const t0 = Date.now();
+    const clean = (query || '').toLowerCase().trim();
+    const hint = (contextHint || '').toLowerCase().trim();
+
+    // 1. Código, SQL, Bug, Arquitetura, Refatoração, Análise Técnica de Projeto
+    const isCode =
+      /(?:c[oó]digo|program|script|sql|query|banco\s+de\s+dados|bug|erro\s+no|stack|debug|refator|typescript|javascript|python|rust|c#|java|html|css|tailwind|react|api|endpoint|git|fun[cç][aã]o|classe|m[eé]todo|vari[aá]vel|array|objeto|algoritmo|compil|teste\s+unit[aá]rio)/i.test(clean) ||
+      hint === 'code_architecture' ||
+      hint === 'programming';
+
+    if (isCode) {
+      const lat = Date.now() - t0;
+      this.recordLatency(lat);
+      return {
+        taskProfile: 'code_architecture',
+        primaryModel: 'free/qwen-3.8-max',
+        fallbackModels: ['free/deepseek-v4-pro-0813', 'free/deepseek-v4.1-flash', 'free/glm-5.3'],
+        recommendedMaxTokens: 4096,
+        recommendedTemperature: 0.3,
+        reason: 'Tarefa de código, SQL, arquitetura de software ou análise técnica. Modelo Qwen-3.8-Max com maior capacidade de raciocínio lógico.',
+        latencyMs: lat,
+      };
+    }
+
+    // 2. Reflexão Cognitiva, Planejamento de Projetos, Prazos, Estratégia Comercial, Clientes, Precificação, Análise de Hábitos/Defeitos, Extração de Memória
+    const isCognitive =
+      /(?:planej|prazo|entrega|projeto|cliente|proposta|pre[cç]o|cobrar|venda|comercial|neg[oó]cio|estrat[eé]gia|meta|h[aá]bito|defeito|gargalo|bloqueio|esquec|procrastin|mem[oó]ria|sinapse|grafo|perfil|comportamento)/i.test(clean) ||
+      hint === 'cognitive_reflection' ||
+      hint === 'project_auditor';
+
+    if (isCognitive) {
+      const lat = Date.now() - t0;
+      this.recordLatency(lat);
+      return {
+        taskProfile: 'cognitive_reflection',
+        primaryModel: 'free/deepseek-v4.1-flash',
+        fallbackModels: ['free/mimo-v2.6-pro', 'free/deepseek-v4-pro-0813', 'free/glm-5.3'],
+        recommendedMaxTokens: 2048,
+        recommendedTemperature: 0.5,
+        reason: 'Planejamento de projetos, estratégia comercial, análise psicológica de hábitos ou reflexão cognitiva. DeepSeek-v4.1-Flash selecionado para alta inferência estruturada.',
+        latencyMs: lat,
+      };
+    }
+
+    // 3. Criatividade, Artes, Pintura, Iluminação, Design, Histórias, Redação Longa, Receitas Detalhadas
+    const isCreative =
+      /(?:arte|pintura|desenh|ilumina[cç][aã]o|cor|cores|paleta|design|ilustra[cç][aã]o|hist[oó]ria|redig|redija|ensaio|poema|receita|culin[aá]ria|literatura|fic[cç][aã]o|criativ)/i.test(clean) ||
+      hint === 'creative_writing';
+
+    if (isCreative) {
+      const lat = Date.now() - t0;
+      this.recordLatency(lat);
+      return {
+        taskProfile: 'creative_writing',
+        primaryModel: 'free/glm-5.3',
+        fallbackModels: ['free/muse-spark-1.3', 'free/gpt-6-luna', 'free/gemini-3.8-flash'],
+        recommendedMaxTokens: 3072,
+        recommendedTemperature: 0.65,
+        reason: 'Artes, técnicas de pintura, iluminação, redação ou literatura. GLM-5.3 selecionado para vocabulário rico e nuances expressivas.',
+        latencyMs: lat,
+      };
+    }
+
+    // 4. Confirmações Curtas, Triagem Rápida, Classificações
+    const isQuick =
+      clean.length <= 15 && /^(?:sim|n[aã]o|ok|confirmo|cancela|pode|certo|entendi|fechar|abrir|status|horas?)\??$/i.test(clean);
+
+    if (isQuick || hint === 'quick_classification') {
+      const lat = Date.now() - t0;
+      this.recordLatency(lat);
+      return {
+        taskProfile: 'quick_classification',
+        primaryModel: 'free/jev-1.13',
+        fallbackModels: ['free/minimax-m3.1-flash', 'free/glm-5.3-flashx'],
+        recommendedMaxTokens: 512,
+        recommendedTemperature: 0.2,
+        reason: 'Comando curto, triagem rápida ou classificação binária. Jev-1.13 selecionado para decisão de latência mínima.',
+        latencyMs: lat,
+      };
+    }
+
+    // 5. Conversa Geral de Voz no Orbe, Perguntas Diretas, Saudações (Default)
+    const lat = Date.now() - t0;
+    this.recordLatency(lat);
+    return {
+      taskProfile: 'fast_voice_chat',
+      primaryModel: 'free/gemini-3.8-flash',
+      fallbackModels: ['free/glm-5.3-flashx', 'free/glm-5.3-flash', 'free/minimax-m3.1-flash'],
+      recommendedMaxTokens: 1024,
+      recommendedTemperature: 0.5,
+      reason: 'Diálogo fluido de voz e respostas diretas. Gemini-3.8-Flash selecionado para menor TTFT (< 400ms) com ElevenLabs.',
       latencyMs: lat,
     };
   }

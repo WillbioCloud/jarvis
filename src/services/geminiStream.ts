@@ -2899,10 +2899,11 @@ export class JarvisStreamService {
       ];
       const fallbackText = `${systemPrompt}\n\n[HISTÓRICO]\n${history.map(h => `${h.role === 'user' ? 'Senhor' : 'Jarvis'}: ${h.content}`).join('\n')}\n\nPergunta do usuário: "${prompt}"`;
 
-      const isProg = isProgrammingIntent(prompt);
+      const modelDecision = await systemOneClient.selectModel(prompt);
+      const isProg = isProgrammingIntent(prompt) || modelDecision.taskProfile === 'code_architecture';
       const isLongContent = isProg || /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(prompt);
-      const requestMaxTokens = isProg ? Math.max(4096, 1500) : (isLongContent ? 4096 : 2048);
-      const preferredModel = isProg ? (this.apinexCodeModel || 'free/qwen-3.8-max') : undefined;
+      const requestMaxTokens = isProg ? Math.max(4096, 1500) : (isLongContent ? 4096 : (modelDecision.recommendedMaxTokens || 2048));
+      const preferredModel = isProg ? (this.apinexCodeModel || modelDecision.primaryModel || 'free/qwen-3.8-max') : modelDecision.primaryModel;
 
       // Se for dúvida de programação, garante abertura e foco no modo HUD para visualização do código (Etapa 4.3.B2)
       if (isProg && typeof window !== 'undefined') {
@@ -3507,10 +3508,11 @@ export class JarvisStreamService {
       ];
       const fallbackText = `${systemPrompt}\n\n[HISTÓRICO]\n${history.map(h => `${h.role === 'user' ? 'Senhor' : 'Jarvis'}: ${h.content}`).join('\n')}\n\nPergunta do usuário: "${merged}"`;
 
-      const isProg = isProgrammingIntent(merged);
+      const modelDecision = await systemOneClient.selectModel(merged);
+      const isProg = isProgrammingIntent(merged) || modelDecision.taskProfile === 'code_architecture';
       const isLongContent = isProg || /(?:receita|guia|documento|artigo|relat[oó]rio|redija|escreva|salve|anote|nota|resumo longo|passo a passo|tutorial)/i.test(merged);
-      const requestMaxTokens = isProg ? Math.max(4096, 1500) : (isLongContent ? 4096 : 2048);
-      const preferredModel = isProg ? (this.apinexCodeModel || 'free/qwen-3.8-max') : undefined;
+      const requestMaxTokens = isProg ? Math.max(4096, 1500) : (isLongContent ? 4096 : (modelDecision.recommendedMaxTokens || 2048));
+      const preferredModel = isProg ? (this.apinexCodeModel || modelDecision.primaryModel || 'free/qwen-3.8-max') : modelDecision.primaryModel;
 
       if (isProg && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('jarvis:set-mode', { detail: { mode: 'hud' } }));

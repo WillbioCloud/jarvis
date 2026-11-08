@@ -822,8 +822,10 @@ function setupIPC() {
   });
 
   const activeApxControllers = new Map<string, AbortController>();
+  const apinexModelQuarantine = new Map<string, number>();
 
   const APINEX_FREE_MODELS = [
+    'free/qwen-3.8-max',
     'free/gemini-3.8-flash',
     'free/deepseek-v4.1-flash',
     'free/glm-5.3-flash',
@@ -862,9 +864,37 @@ function setupIPC() {
       }
     }
 
-    const modelCandidates = model
-      ? [model, ...APINEX_FREE_MODELS.filter((m) => m !== model)]
-      : APINEX_FREE_MODELS;
+    // Roteador Dinâmico Sistema 1 (Etapa 5.6 - Pilar 1)
+    const lastUserMsg = Array.isArray(messages)
+      ? [...messages].reverse().find((m) => m?.role === 'user')?.content || ''
+      : '';
+    let optimalDecision: any = null;
+    try {
+      optimalDecision = await systemOne.selectOptimalModel(
+        typeof lastUserMsg === 'string' ? lastUserMsg : JSON.stringify(lastUserMsg)
+      );
+    } catch {}
+
+    let initialCandidates: string[] = [];
+    if (model) {
+      initialCandidates = [model, ...APINEX_FREE_MODELS.filter((m) => m !== model)];
+    } else if (optimalDecision) {
+      initialCandidates = [
+        optimalDecision.primaryModel,
+        ...optimalDecision.fallbackModels,
+        ...APINEX_FREE_MODELS.filter((m) => m !== optimalDecision.primaryModel && !optimalDecision.fallbackModels.includes(m)),
+      ];
+    } else {
+      initialCandidates = APINEX_FREE_MODELS;
+    }
+
+    // Filtra modelos em quarentena de 10 min (a menos que todos estejam em quarentena)
+    const now = Date.now();
+    const notQuarantined = initialCandidates.filter((m) => {
+      const qUntil = apinexModelQuarantine.get(m);
+      return !qUntil || now > qUntil;
+    });
+    const modelCandidates = notQuarantined.length > 0 ? notQuarantined : initialCandidates;
 
     let success = false;
     let lastError = 'Nenhum modelo Apinex respondeu.';
@@ -913,6 +943,7 @@ function setupIPC() {
             controller.signal.removeEventListener('abort', onParentAbort);
             if (modelController.signal.aborted && !controller.signal.aborted) {
               lastError = `Apinex ${targetModel} atingiu timeout de 8s para o primeiro byte.`;
+              apinexModelQuarantine.set(targetModel, Date.now() + 10 * 60 * 1000);
               continue; // fallback para próximo modelo
             }
             throw fetchErr;
@@ -922,6 +953,9 @@ function setupIPC() {
             clearTimeout(firstByteTimer);
             controller.signal.removeEventListener('abort', onParentAbort);
             const errText = await res.text();
+            if (res.status === 404 || res.status >= 500) {
+              apinexModelQuarantine.set(targetModel, Date.now() + 10 * 60 * 1000);
+            }
             // Etapa 4.3.B2: se retornar 404 / não existir, logar e fallback
             if (res.status === 404 || /model.*(?:not found|inexist|invalid)|not_found/i.test(errText)) {
               console.warn(`[Apinex] Modelo ${targetModel} não existe ou retornou 404: ${errText.slice(0, 100)}. Avançando para fallback.`);
@@ -1343,6 +1377,10 @@ function setupIPC() {
 
   ipcMain.handle('systemone:status', () => {
     return systemOne.getStatus();
+  });
+
+  ipcMain.handle('systemone:select-model', async (_e, query: string, contextHint?: string) => {
+    return systemOne.selectOptimalModel(query, contextHint);
   });
 }
 

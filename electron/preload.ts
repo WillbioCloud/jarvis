@@ -348,6 +348,8 @@ const electronAPI = {
     ipcRenderer.invoke('systemone:score', state, rubric),
   systemOneStatus: (): Promise<any> =>
     ipcRenderer.invoke('systemone:status'),
+  selectOptimalModel: (query: string, contextHint?: string): Promise<any> =>
+    ipcRenderer.invoke('systemone:select-model', query, contextHint),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

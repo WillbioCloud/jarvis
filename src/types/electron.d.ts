@@ -122,6 +122,7 @@ export interface ElectronAPI {
   systemOneChoice?: (state: string, choices: string[]) => Promise<{ topChoice: string; confidence: number; probabilities: Record<string, number>; latencyMs: number }>;
   systemOneScore?: (state: string, rubric: string) => Promise<{ score: number; latencyMs: number }>;
   systemOneStatus?: () => Promise<{ engine: string; modelLoaded: boolean; avgLatencyMs: number; totalCalls: number }>;
+  selectOptimalModel?: (query: string, contextHint?: string) => Promise<any>;
 }
 
 declare global {
