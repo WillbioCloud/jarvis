@@ -655,6 +655,28 @@ export class LoggerService {
       };
     }
 
+    // 11. Biometria Vocal (Etapa 5.5)
+    if (msg.includes('biometria') || msg.includes('speakerauth') || msg.includes('voiceprint') || msg.includes('biometric_mismatch')) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Divergência de biometria vocal ou falha na extração de características acústicas do locutor.',
+        suggestion: 'Certifique-se de que a voz pertence ao perfil autorizado do Senhor ou efetue um novo recadastro com a ferramenta enroll_voice, senhor.',
+      };
+    }
+
+    // 12. Motor Sistema 1 LAYA (Etapa 5.5)
+    if (msg.includes('systemone') || msg.includes('sistema 1') || msg.includes('laya')) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Instabilidade ou erro na classificação neural discriminativa do Sistema 1.',
+        suggestion: 'O sistema utilizará automaticamente o fallback vetorial semântico calibrado em TypeScript, senhor.',
+      };
+    }
+
     // Fallback genérico citando módulo e mensagem
     return {
       hasFailure: true,

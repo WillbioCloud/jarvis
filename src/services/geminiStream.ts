@@ -661,6 +661,8 @@ export class JarvisStreamService {
   private sessionScratchpad: string[] = [];
   private scratchpadLastTopic = '';
   private pendingAmbientDoubt: string | null = null;
+  public lastSpeakerVerification?: { verified: boolean; speaker?: string; score?: number; ownerEnrolled?: boolean };
+  public lastAudioBuffer?: ArrayBuffer | null;
 
   public setPendingDoubt(text: string) {
     this.pendingAmbientDoubt = text.trim();
@@ -1248,6 +1250,8 @@ export class JarvisStreamService {
           window.dispatchEvent(new CustomEvent(eventName, { detail }));
         }
       },
+      speakerVerification: this.lastSpeakerVerification,
+      lastAudioBuffer: this.lastAudioBuffer,
     });
   }
 
@@ -3227,6 +3231,10 @@ export class JarvisStreamService {
       // 3. Tenta via Electron IPC nativo (sem restrições de CORS e com buffer binário direto)
       if (window.electronAPI?.transcribeAudio) {
         const res = await window.electronAPI.transcribeAudio(audioBufferToSend, 'active');
+        if (res.speakerVerification) {
+          this.lastSpeakerVerification = res.speakerVerification;
+        }
+        this.lastAudioBuffer = audioBufferToSend;
         if (res.success && res.text) {
           return res.text.trim();
         }
@@ -3431,6 +3439,8 @@ export class JarvisStreamService {
           workingMemory,
           memoryCompressor,
           chatHistoryService,
+          speakerVerification: this.lastSpeakerVerification,
+          lastAudioBuffer: this.lastAudioBuffer,
         });
         const ackMsg = outcome.ok
           ? `Ação confirmada e executada com sucesso, senhor: ${outcome.message}`

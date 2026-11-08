@@ -367,6 +367,7 @@ export class SpeakerAuthEngine {
   private lastScore?: number;
   private engineType: 'ecapa-tdnn-onnx' | 'spectral-signature-ts' = 'spectral-signature-ts';
   private userDataDir?: string;
+  private lastAudioBuffer: ArrayBuffer | Buffer | null = null;
 
   constructor(userDataDir?: string) {
     this.userDataDir = userDataDir;
@@ -384,6 +385,14 @@ export class SpeakerAuthEngine {
   public setUserDataDir(dir: string): void {
     this.userDataDir = dir;
     this.loadFromDisk();
+  }
+
+  public setLastAudioBuffer(buf: ArrayBuffer | Buffer): void {
+    this.lastAudioBuffer = buf;
+  }
+
+  public getLastAudioBuffer(): ArrayBuffer | Buffer | null {
+    return this.lastAudioBuffer;
   }
 
   private tryInitOnnx(): void {
@@ -512,13 +521,21 @@ export class SpeakerAuthEngine {
    * Cadastra ou atualiza uma amostra vocal para um perfil.
    */
   public async enrollVoiceSample(
-    wavBuffer: ArrayBuffer | Buffer,
+    wavBuffer?: ArrayBuffer | Buffer | null,
     profileName: string = 'Senhor',
     role: 'owner' | 'guest' = 'owner'
   ): Promise<{ success: boolean; profile?: VoiceprintProfile; error?: string }> {
     if (!this.isLoaded) this.loadFromDisk();
 
-    const embedding = await this.extractEmbedding(wavBuffer);
+    const bufferToUse = (wavBuffer && (Buffer.isBuffer(wavBuffer) ? wavBuffer.length : wavBuffer.byteLength) > 500)
+      ? wavBuffer
+      : this.lastAudioBuffer;
+
+    if (!bufferToUse) {
+      return { success: false, error: 'Nenhuma amostra de áudio recente capturada para cadastro biométrico.' };
+    }
+
+    const embedding = await this.extractEmbedding(bufferToUse);
     const hasEnergy = embedding.some((v) => Math.abs(v) > 1e-4);
     if (!hasEnergy) {
       return { success: false, error: 'Áudio vocal insuficiente ou silencioso para cadastro biométrico.' };

@@ -635,6 +635,8 @@ function setupIPC() {
         reminders: {
           active: true,
         },
+        biometrics: speakerAuth.getVoiceStatus(),
+        systemOne: systemOne.getStatus(),
         logging: {
           bufferEntries: logger.getTail().length,
           file: summary.logFilePath,
@@ -1152,6 +1154,15 @@ function setupIPC() {
         return { success: true, text: '' };
       }
 
+      // Armazena o último buffer de áudio capturado e executa verificação biométrica vocal (Etapa 5.5 - Sub-tarefa 5.5.4)
+      speakerAuth.setLastAudioBuffer(arrayBuffer);
+      let speakerVerification: any = null;
+      try {
+        speakerVerification = await speakerAuth.verifySpeaker(arrayBuffer);
+      } catch (authErr) {
+        console.warn('[SpeakerAuth] Exceção na verificação biométrica vocal:', authErr);
+      }
+
       let sttRes: SttResult = { ok: false, text: '', reason: 'sem_chave' };
       let respondingProvider: 'cloudflare' | 'groq' | 'none' = 'none';
 
@@ -1225,7 +1236,18 @@ function setupIPC() {
         } else {
           console.log(`[Whisper STT | ${mode}] Transcrição final: 0 chars (silêncio/vazio) em ${totalElapsed}ms`);
         }
-        return { success: true, text: cleanText };
+        return {
+          success: true,
+          text: cleanText,
+          speakerVerification: speakerVerification
+            ? {
+                verified: speakerVerification.verified,
+                speaker: speakerVerification.speaker,
+                score: speakerVerification.score,
+                ownerEnrolled: speakerVerification.ownerEnrolled,
+              }
+            : undefined,
+        };
       }
 
       // Ambos os provedores falharam
@@ -1234,7 +1256,19 @@ function setupIPC() {
         lastAmbientSttResult = updateAmbientSttStatus(lastAmbientSttResult, sttRes);
         logger.setAmbientSttStatus(lastAmbientSttResult);
       }
-      return { success: false, error: sttRes.reason, text: '' };
+      return {
+        success: false,
+        error: sttRes.reason,
+        text: '',
+        speakerVerification: speakerVerification
+          ? {
+              verified: speakerVerification.verified,
+              speaker: speakerVerification.speaker,
+              score: speakerVerification.score,
+              ownerEnrolled: speakerVerification.ownerEnrolled,
+            }
+          : undefined,
+      };
     } catch (err: any) {
       console.error('[Whisper STT] Exceção na transcrição:', err);
       return { success: false, error: err?.message || String(err) };

@@ -62,7 +62,15 @@ export interface ElectronAPI {
     payload: { messages: any[]; model?: string; maxTokens?: number },
     onChunk: (chunk: { text?: string; done?: boolean; error?: string }) => void
   ) => () => void;
-  transcribeAudio: (buffer: ArrayBuffer, mode?: 'active' | 'ambient') => Promise<{ success: boolean; text?: string; error?: string }>;
+  transcribeAudio: (
+    buffer: ArrayBuffer,
+    mode?: 'active' | 'ambient'
+  ) => Promise<{
+    success: boolean;
+    text?: string;
+    error?: string;
+    speakerVerification?: { verified: boolean; speaker: string; score: number; ownerEnrolled: boolean };
+  }>;
   moveWindowBy: (dx: number, dy: number) => void;
   setDragging?: (dragging: boolean) => void;
   getMemoryStatus: () => Promise<{ epoch: number; daysElapsed: number; daysRemaining: number; isNearExpiration: boolean }>;
