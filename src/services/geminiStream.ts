@@ -3168,6 +3168,13 @@ export class JarvisStreamService {
         const res = await window.electronAPI.transcribeAudio(audioBufferToSend, 'active');
         if (res.speakerVerification) {
           this.lastSpeakerVerification = res.speakerVerification;
+          if (res.speakerVerification.ownerEnrolled !== undefined) {
+            memoryCompressor.syncBiometricProfileAtom({
+              enrolled: !!res.speakerVerification.ownerEnrolled,
+              speaker: res.speakerVerification.speaker || 'Senhor',
+              score: res.speakerVerification.score,
+            });
+          }
         }
         this.lastAudioBuffer = audioBufferToSend;
         if (res.success && res.text) {

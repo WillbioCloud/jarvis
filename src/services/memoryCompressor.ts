@@ -1,4 +1,13 @@
-export type MemoryCategory = 'preferencias' | 'projetos' | 'decisoes' | 'ferramentas' | 'sistema';
+export type MemoryCategory =
+  | 'preferencias'
+  | 'projetos'
+  | 'decisoes'
+  | 'ferramentas'
+  | 'sistema'
+  | 'conhecimentos'   // NOVO: Noções técnicas, artes, regras de design, frameworks
+  | 'comportamento'   // NOVO: Hábitos, pontos de atenção, esquecimentos, ritmo
+  | 'biometria'       // NOVO: Perfil vocal, similaridade, locutores reconhecidos
+  | 'comercial';      // NOVO: Clientes, propostas, preços, receios de venda
 
 export interface MemoryAtom {
   k: string;          // ID/Slug semântico único (ex: "pref_cafe", "proj_jarvis_os")
@@ -7,9 +16,11 @@ export interface MemoryAtom {
   w: number;          // Peso / Relevância (1 a 10)
   t: number;          // Timestamp (Date.now())
   c?: MemoryCategory; // Categoria
+  hierarchyPath?: string[]; // Caminho hierárquico multi-nível (ex: ['Senhor', 'Conhecimentos', 'Noções', 'Artes', 'Pintura'])
+  parentKey?: string;       // Permite encadear sub-nós no Grafo 3D/2D
   tags?: string[];    // Palavras-chave para criar conexões cruzadas automáticas entre nós no Grafo
   pinned?: boolean;   // Se verdadeiro, protegido contra qualquer evicção automática (H6)
-  source?: 'explicit' | 'heuristic' | 'agent'; // Origem do átomo de memória (H6)
+  source?: 'explicit' | 'heuristic' | 'agent' | 'biometric' | 'project_auditor'; // Origem do átomo de memória
   expiresAt?: number; // Timestamp opcional de expiração para fatos temporários (H6)
 }
 
@@ -372,6 +383,10 @@ export class MemoryCompressorService {
    */
   public inferCategory(key: string): MemoryCategory {
     const k = key.toLowerCase();
+    if (k.includes('bio') || k.includes('voz') || k.includes('locutor')) return 'biometria';
+    if (k.includes('comerc') || k.includes('venda') || k.includes('preco') || k.includes('preço') || k.includes('cliente') || k.includes('propost')) return 'comercial';
+    if (k.includes('conhec') || k.includes('tecnic') || k.includes('arte') || k.includes('design') || k.includes('framework')) return 'conhecimentos';
+    if (k.includes('comport') || k.includes('habito') || k.includes('hábito') || k.includes('atencao') || k.includes('atenção') || k.includes('rotina')) return 'comportamento';
     if (k.includes('prefer') || k.includes('tom') || k.includes('idioma') || k.includes('estilo') || k.includes('regra')) return 'preferencias';
     if (k.includes('proj') || k.includes('stack') || k.includes('app') || k.includes('repo') || k.includes('tarefa') || k.includes('foco')) return 'projetos';
     if (k.includes('arquitet') || k.includes('decis') || k.includes('padrao') || k.includes('audio') || k.includes('nota')) return 'decisoes';
@@ -514,8 +529,10 @@ export class MemoryCompressorService {
     tags?: string[],
     options?: {
       pinned?: boolean;
-      source?: 'explicit' | 'heuristic' | 'agent';
+      source?: 'explicit' | 'heuristic' | 'agent' | 'biometric' | 'project_auditor';
       expiresAt?: number;
+      hierarchyPath?: string[];
+      parentKey?: string;
     }
   ) {
     const cat = category || this.inferCategory(key);
@@ -526,9 +543,11 @@ export class MemoryCompressorService {
     const isPinned =
       options?.pinned === true ||
       options?.source === 'explicit' ||
+      options?.source === 'biometric' ||
       key === 'regra_comportamento' ||
       key.startsWith('pref_user_') ||
-      key.startsWith('nota_');
+      key.startsWith('nota_') ||
+      key.startsWith('bio_');
 
     const atomSource = options?.source || (isPinned ? 'explicit' : 'heuristic');
     const expiresAt = options?.expiresAt;
@@ -569,6 +588,8 @@ export class MemoryCompressorService {
       w: Math.max(1, Math.min(10, weight)),
       t: Date.now(),
       c: cat,
+      hierarchyPath: options?.hierarchyPath || (existingIdx > -1 ? this.store.atoms[existingIdx].hierarchyPath : undefined),
+      parentKey: options?.parentKey || (existingIdx > -1 ? this.store.atoms[existingIdx].parentKey : undefined),
       tags: atomTags,
       pinned: existingIdx > -1 ? (this.store.atoms[existingIdx].pinned || isPinned) : isPinned,
       source: existingIdx > -1 ? (this.store.atoms[existingIdx].source === 'explicit' ? 'explicit' : atomSource) : atomSource,
@@ -621,6 +642,37 @@ export class MemoryCompressorService {
     this.saveLocal();
   }
 
+  /**
+   * Espelha automaticamente o status da biometria vocal do Senhor no Grafo Cognitivo
+   */
+  public syncBiometricProfileAtom(status: {
+    enrolled: boolean;
+    speaker?: string;
+    score?: number;
+    samplesCount?: number;
+    engine?: string;
+  }): void {
+    const speaker = status.speaker || 'Senhor';
+    const statusText = status.enrolled
+      ? `Perfil vocal cadastrado (${status.samplesCount || 1} amostra(s), motor ${status.engine || 'ECAPA-TDNN'}). Locutor identificado: ${speaker}${status.score !== undefined ? ` (similaridade ${(status.score * 100).toFixed(1)}%)` : ''}. Acesso total concedido.`
+      : `Perfil vocal do ${speaker} ainda não cadastrado. Sistema operando em modo aberto / calibração pendente.`;
+
+    this.upsertAtom(
+      'bio_perfil_vocal_senhor',
+      statusText,
+      10,
+      'biometria',
+      'Biometria Vocal: Senhor',
+      ['biometria', 'voz', 'seguranca', 'locutor', 'ecapa-tdnn'],
+      {
+        pinned: true,
+        source: 'biometric',
+        hierarchyPath: ['Senhor', 'Biometria', 'Voz Autorizada'],
+        parentKey: 'cat_biometria',
+      }
+    );
+  }
+
   public deleteAtom(key: string) {
     this.store.atoms = this.store.atoms.filter((a) => a.k !== key);
     this.saveLocal();
@@ -671,6 +723,10 @@ export class MemoryCompressorService {
       decisoes: 'Decisões',
       ferramentas: 'Ferramentas',
       sistema: 'Sistema',
+      conhecimentos: 'Conhecimentos',
+      comportamento: 'Comportamento',
+      biometria: 'Biometria',
+      comercial: 'Comercial',
     };
 
     // Teto de caracteres aumentado para acomodar mais contexto relevante por consulta (Etapa 4.4 - D6)

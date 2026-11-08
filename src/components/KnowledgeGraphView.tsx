@@ -29,7 +29,7 @@ interface GraphNode {
   id: string;
   label: string;
   sublabel?: string;
-  type: 'root' | 'category' | 'atom';
+  type: 'root' | 'category' | 'branch' | 'atom';
   category: MemoryCategory | 'all';
   weight: number;
   x: number;
@@ -100,6 +100,38 @@ const CATEGORY_CONFIG: Record<
     border: 'border-cyan-500/40',
     bg: 'bg-cyan-500/10 text-cyan-400',
     description: 'Atalhos globais, janelas e configurações do assistente',
+  },
+  conhecimentos: {
+    label: 'Conhecimentos',
+    color: '#ec4899', // neon pink
+    glow: 'rgba(236, 72, 153, 0.5)',
+    border: 'border-pink-500/40',
+    bg: 'bg-pink-500/10 text-pink-400',
+    description: 'Noções técnicas, fundamentos de artes, regras de design e frameworks',
+  },
+  comportamento: {
+    label: 'Comportamento',
+    color: '#f43f5e', // coral / rose
+    glow: 'rgba(244, 63, 94, 0.5)',
+    border: 'border-rose-500/40',
+    bg: 'bg-rose-500/10 text-rose-400',
+    description: 'Hábitos do usuário, pontos de atenção, prazos e rotinas de produtividade',
+  },
+  biometria: {
+    label: 'Biometria',
+    color: '#14b8a6', // teal energético
+    glow: 'rgba(20, 184, 166, 0.5)',
+    border: 'border-teal-500/40',
+    bg: 'bg-teal-500/10 text-teal-400',
+    description: 'Perfis vocais, similaridade biométrica ECAPA-TDNN e controle de acesso',
+  },
+  comercial: {
+    label: 'Comercial',
+    color: '#eab308', // dourado solar
+    glow: 'rgba(234, 179, 8, 0.5)',
+    border: 'border-yellow-500/40',
+    bg: 'bg-yellow-500/10 text-yellow-400',
+    description: 'Clientes, propostas, preços, negociações e receios de fechamento',
   },
 };
 
@@ -214,10 +246,21 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     nodes.push(rootNode);
 
     // 2. Cria Nós de Categoria (Hubs)
-    const categories: MemoryCategory[] = ['preferencias', 'projetos', 'decisoes', 'ferramentas', 'sistema'];
+    const categories: MemoryCategory[] = [
+      'preferencias',
+      'projetos',
+      'decisoes',
+      'ferramentas',
+      'sistema',
+      'conhecimentos',
+      'comportamento',
+      'biometria',
+      'comercial',
+    ];
     const activeCats = categories.filter((cat) => rawAtoms.some((a) => (a.c || 'sistema') === cat));
 
     const catAngleStep = (Math.PI * 2) / (activeCats.length || 1);
+    const branchMap = new Map<string, GraphNode>();
 
     activeCats.forEach((cat, cIdx) => {
       const config = CATEGORY_CONFIG[cat];
@@ -257,11 +300,57 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
         curvature: (cIdx % 2 === 0 ? 1 : -1) * 8,
       });
 
-      // 3. Nós Atômicos (Memórias)
+      // 3. Nós Atômicos (Memórias) e Sub-ramos Hierárquicos
       catAtoms.forEach((atom, aIdx) => {
         const spreadAngle = 0.52;
         const atomAngle = angle + (aIdx - (catAtoms.length - 1) / 2) * spreadAngle;
-        const atomDist = catDist + 95 + (aIdx % 2) * 28;
+        let parentNodeId = catId;
+        let currentDist = catDist;
+
+        // Sub-ramos intermediários para hierarquia multi-nível (ex: ['Senhor', 'Conhecimentos', 'Noções', 'Artes'])
+        if (atom.hierarchyPath && atom.hierarchyPath.length > 2) {
+          const branchSegments = atom.hierarchyPath.slice(2, atom.hierarchyPath.length - 1);
+          branchSegments.forEach((segment, sIdx) => {
+            const branchKey = `branch_${cat}_${branchSegments.slice(0, sIdx + 1).join('_')}`;
+            currentDist += 40;
+            let branchNode = branchMap.get(branchKey);
+            if (!branchNode) {
+              const bAngle = angle + (aIdx - (catAtoms.length - 1) / 2) * (spreadAngle * 0.7);
+              const bX = centerX + Math.cos(bAngle) * currentDist;
+              const bY = centerY + Math.sin(bAngle) * currentDist;
+              branchNode = {
+                id: branchKey,
+                label: segment.toUpperCase(),
+                sublabel: `Ramo: ${segment}`,
+                type: 'branch',
+                category: cat,
+                weight: 6,
+                x: bX,
+                y: bY,
+                vx: 0,
+                vy: 0,
+                radius: 6.5,
+                color: config.color,
+                glowColor: config.glow,
+              };
+              nodes.push(branchNode);
+              branchMap.set(branchKey, branchNode);
+
+              links.push({
+                sourceId: parentNodeId,
+                targetId: branchKey,
+                type: 'tree',
+                length: 45,
+                strength: 0.08,
+                color: hexToRgba(config.color, 0.25),
+                curvature: (sIdx % 2 === 0 ? 1 : -1) * 6,
+              });
+            }
+            parentNodeId = branchKey;
+          });
+        }
+
+        const atomDist = currentDist + 80 + (aIdx % 2) * 24;
         const atomX = centerX + Math.cos(atomAngle) * atomDist;
         const atomY = centerY + Math.sin(atomAngle) * atomDist;
         const atomId = `atom_${atom.k}`;
@@ -287,12 +376,12 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
         };
         nodes.push(atomNode);
 
-        // Conexão Categoria -> Átomo
+        // Conexão Categoria/Ramo -> Átomo
         links.push({
-          sourceId: catId,
+          sourceId: parentNodeId,
           targetId: atomId,
           type: 'tree',
-          length: 90,
+          length: parentNodeId === catId ? 90 : 50,
           strength: 0.065,
           color: hexToRgba(config.color, 0.18),
           curvature: ((aIdx % 3) - 1) * 12,
@@ -1203,6 +1292,25 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
                       </code>
                     </div>
                   </div>
+
+                  {/* Hierarquia Cognitiva Multi-Nível */}
+                  {selectedNode.originalAtom.hierarchyPath && selectedNode.originalAtom.hierarchyPath.length > 0 && (
+                    <div className="bg-[#101728]/70 border border-white/5 rounded-xl p-3 space-y-1.5">
+                      <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block">
+                        Hierarquia Cognitiva
+                      </span>
+                      <div className="flex items-center flex-wrap gap-1 text-[11px] font-mono">
+                        {selectedNode.originalAtom.hierarchyPath.map((step, idx, arr) => (
+                          <React.Fragment key={idx}>
+                            <span className={idx === arr.length - 1 ? 'font-bold text-cyan-300' : 'text-slate-400'}>
+                              {step}
+                            </span>
+                            {idx < arr.length - 1 && <span className="text-slate-600">›</span>}
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Fato Armazenado (Português Natural) */}
                   <div className="space-y-1.5">

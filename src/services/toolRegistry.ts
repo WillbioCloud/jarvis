@@ -1857,6 +1857,12 @@ export class ToolRegistryService {
         const role = args.role || 'owner';
         const res = await ctx.electronAPI?.voiceEnroll?.(audioBuf, profileName, role);
         if (res?.success) {
+          ctx.memoryCompressor?.syncBiometricProfileAtom?.({
+            enrolled: true,
+            speaker: profileName,
+            samplesCount: res.profile?.samplesCount,
+            engine: 'ECAPA-TDNN',
+          });
           return ToolOutcome.success(
             `Perfil biométrico vocal de "${profileName}" cadastrado com sucesso, senhor. Amostras fundidas: ${res.profile?.samplesCount || 1}.`,
             res.profile
@@ -1875,6 +1881,12 @@ export class ToolRegistryService {
       execute: async (_args, ctx) => {
         const res = await ctx.electronAPI?.voiceStatus?.();
         if (res) {
+          ctx.memoryCompressor?.syncBiometricProfileAtom?.({
+            enrolled: !!res.ownerEnrolled,
+            speaker: res.lastSpeaker || 'Senhor',
+            score: res.lastScore,
+            engine: res.engine,
+          });
           const enrolled = res.ownerEnrolled ? 'Configurado (ativo)' : 'Não cadastrado';
           const lastInfo = res.lastSpeaker ? ` Último locutor identificado: ${res.lastSpeaker} (${Math.round((res.lastScore || 0) * 100)}% de similaridade).` : '';
           return ToolOutcome.success(
@@ -1901,6 +1913,10 @@ export class ToolRegistryService {
       execute: async (args, ctx) => {
         const res = await ctx.electronAPI?.voiceReset?.(args.profileId);
         if (res?.success) {
+          ctx.memoryCompressor?.syncBiometricProfileAtom?.({
+            enrolled: false,
+            speaker: 'Senhor',
+          });
           return ToolOutcome.success(
             `Perfis biométricos de voz removidos com sucesso (${res.deletedCount} removidos).`,
             res
