@@ -180,6 +180,15 @@ export class MemoryCompressorService {
           this.notify();
           return;
         }
+        if (res?.corrupted) {
+          console.warn('[Memory] Memória em disco corrompida e movida para quarentena. Iniciando com sementes padrão.');
+          this.store = {
+            atoms: [...MemoryCompressorService.INITIAL_SEEDS],
+            episodicDigest: ['Inicialização do sistema neural Jarvis', 'Módulos de visão e áudio operacionais'],
+          };
+          this.notify();
+          return;
+        }
       }
 
       // Migração única do localStorage para o disco (Etapa 4.4 - D6)

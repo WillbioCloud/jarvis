@@ -7,6 +7,7 @@ import { registerToolsIPC } from './tools';
 import { registerSpotifyIPC } from './spotify';
 import { registerRemindersIPC, startReminderLoop } from './reminders';
 import { registerNotesIPC } from './notes';
+import { loadMemoryFromDisk, saveMemoryToDisk } from './memory';
 import { logger } from './log';
 import {
   createInitialAmbientSttState,
@@ -1274,33 +1275,13 @@ function setupIPC() {
     return { success: true, epoch, daysRemaining: 30 };
   });
 
-  // Persistência Centralizada da Memória Semântica e Grafo Neural (Etapa 4.4 - D6)
+  // Persistência Centralizada da Memória Semântica e Grafo Neural (Etapa 4.4 - D6 / Etapa 4.6 - G1)
   ipcMain.handle('memory:load', () => {
-    try {
-      const memoryFilePath = path.join(app.getPath('userData'), 'jarvis_memory.json');
-      if (fs.existsSync(memoryFilePath)) {
-        const raw = fs.readFileSync(memoryFilePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.atoms)) {
-          return { success: true, data: parsed, needMigration: false };
-        }
-      }
-      return { success: true, data: null, needMigration: true };
-    } catch (e: any) {
-      console.warn('[Memory IPC] Erro ao carregar memória do disco:', e?.message || e);
-      return { success: false, error: e?.message, data: null, needMigration: true };
-    }
+    return loadMemoryFromDisk(app.getPath('userData'));
   });
 
   ipcMain.handle('memory:save', (_e, data: any) => {
-    try {
-      const memoryFilePath = path.join(app.getPath('userData'), 'jarvis_memory.json');
-      fs.writeFileSync(memoryFilePath, JSON.stringify(data, null, 2), 'utf-8');
-      return { success: true };
-    } catch (e: any) {
-      console.error('[Memory IPC] Erro ao salvar memória no disco:', e?.message || e);
-      return { success: false, error: e?.message || 'Falha ao gravar jarvis_memory.json' };
-    }
+    return saveMemoryToDisk(data, app.getPath('userData'));
   });
 }
 
