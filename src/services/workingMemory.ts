@@ -15,6 +15,7 @@ export interface WorkingMemoryItem {
   query?: string;
   content: string;
   kind?: 'recipe' | 'note' | 'document' | 'reference';
+  sources?: Array<{ title: string; url: string }>;
   timestamp: number;
 }
 
@@ -41,6 +42,44 @@ export class WorkingMemoryService {
   }
 
   /**
+   * Extrai links Markdown [Título](URL) e URLs brutas presentes em um texto de busca (Etapa 7)
+   */
+  public extractSourcesFromText(rawText: string): Array<{ title: string; url: string }> {
+    if (!rawText || typeof rawText !== 'string') return [];
+    const sources: Array<{ title: string; url: string }> = [];
+    const seenUrls = new Set<string>();
+
+    // 1. Links Markdown: [Título](https://...)
+    const mdLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g;
+    let match: RegExpExecArray | null;
+    while ((match = mdLinkRegex.exec(rawText)) !== null) {
+      const title = match[1].trim();
+      const url = match[2].trim();
+      if (!seenUrls.has(url)) {
+        seenUrls.add(url);
+        sources.push({ title: title || url, url });
+      }
+    }
+
+    // 2. URLs brutas: https://... ou http://...
+    const rawUrlRegex = /(https?:\/\/[^\s\)\],\"\'<>]+)/g;
+    while ((match = rawUrlRegex.exec(rawText)) !== null) {
+      const url = match[1].trim().replace(/[\.,;:!\)]+$/, '');
+      if (!seenUrls.has(url)) {
+        seenUrls.add(url);
+        let title = url;
+        try {
+          const u = new URL(url);
+          title = u.hostname.replace(/^www\./, '');
+        } catch {}
+        sources.push({ title, url });
+      }
+    }
+
+    return sources;
+  }
+
+  /**
    * Armazena o último conteúdo significativo gerado ou pesquisado
    */
   public setLastContent(
@@ -50,6 +89,7 @@ export class WorkingMemoryService {
       kind?: 'recipe' | 'note' | 'document' | 'reference';
       query?: string;
       type?: 'search_result' | 'generated_content' | 'tool_result';
+      sources?: Array<{ title: string; url: string }>;
     }
   ): WorkingMemoryItem | null {
     if (!content || typeof content !== 'string') return null;
@@ -64,6 +104,10 @@ export class WorkingMemoryService {
     if (cleanContent.length < 20) return null;
 
     const truncated = cleanContent.slice(0, this.maxContentChars);
+    const extractedSources = (meta?.sources && meta.sources.length > 0)
+      ? meta.sources
+      : this.extractSourcesFromText(cleanContent);
+
     const item: WorkingMemoryItem = {
       id: `wm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       type: meta?.type || 'generated_content',
@@ -71,6 +115,7 @@ export class WorkingMemoryService {
       kind: meta?.kind || 'note',
       query: meta?.query?.trim() || undefined,
       content: truncated,
+      sources: extractedSources.length > 0 ? extractedSources : undefined,
       timestamp: Date.now(),
     };
 

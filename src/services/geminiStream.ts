@@ -302,6 +302,7 @@ export const ALLOWED_ACTION_TOOLS = new Set([
   'spotify_control',
   'spotify_auth',
   'save_note',
+  'search_and_save_note',
   'list_notes',
   'show_notes',
   'search_notes',
@@ -1323,6 +1324,8 @@ export class JarvisStreamService {
     text = text.replace(/\s+/g, ' ');
     // Remove pontuação de início e fim (. , ! ? ; :)
     text = text.replace(/^[\.,!?;:]+|[\.,!?;:]+$/g, '').trim();
+    // Trata saudações compostas no início (ex: 'ok, jarvis, ' ou 'por favor jarvis, ')
+    text = text.replace(/^(?:(?:ok|oi|ol[aá]|ei|t[aá]|bom\s+dia|boa\s+tarde|boa\s+noite|por\s+favor)[,\s]+)+(?:jarvis[\s,;!?:-]+)?/i, (m) => m.toLowerCase().includes('jarvis') ? 'jarvis ' : '');
     // Remove vírgula/pontuação de vocativo após "jarvis" no início
     text = text.replace(/^jarvis[\s,;!?:-]+/i, 'jarvis ');
     // Re-aplica remoção nas bordas caso tenha sobrado pontuação após remoção de prefixos
@@ -1335,6 +1338,49 @@ export class JarvisStreamService {
    */
   public async detectLocalToolIntent(prompt: string): Promise<{ toolName: string; args: Record<string, any> } | null> {
     const text = this.normalizeIntentPrompt(prompt);
+
+    // 0. Dedução Contextual para Transcrições de Voz com Ruído (STT Fuzzy Context - Etapa 7)
+    const cleanPrompt = prompt.trim();
+    const wordsCount = cleanPrompt.split(/\s+/).filter(Boolean).length;
+    if (wordsCount <= 7) {
+      const normalizedAccentless = cleanPrompt
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+      const isFuzzyConfirmation =
+        /\b(?:vai\s+so\s+va|so\s+va|dajaj|vai\s+salvar|pode\s+salvar|salva\s+ai|anota\s+ai|isso\s+salva|salva\s+isso|salve\s+isso|ta\s+bom|manda\s+bala|manda\s+ver|faz\s+isso|faca\s+isso|sim|ok|pode|confirmo|claro|positivo|com\s+certeza)\b/i.test(normalizedAccentless);
+
+      if (isFuzzyConfirmation) {
+        const pendingOffer = workingMemory.getPendingOffer();
+        if (pendingOffer) {
+          workingMemory.clearPendingOffer();
+          if (pendingOffer.type === 'save_note') {
+            return { toolName: 'save_note', args: { useLastContent: 'true' } };
+          }
+        }
+
+        const recentMessages = chatHistoryService.loadMessages();
+        const lastJarvisMsg = recentMessages.filter((m) => m.sender === 'jarvis').pop()?.text || '';
+        if (lastJarvisMsg) {
+          const stripped = stripActionTags(lastJarvisMsg);
+          if (/(?:salv(?:ar|e|ando)|guard(?:ar|e)|anot(?:ar|e)|receita|nota|bloco|deseja\s+que\s+eu\s+salve|posso\s+salvar|vou\s+salvar|vou\s+corrigir\s+e\s+salvar)/i.test(stripped)) {
+            return { toolName: 'save_note', args: { useLastContent: 'true' } };
+          }
+          if (/(?:listar|mostrar|ver)\s+(?:os\s+)?(?:arquivos|diret[oó]rio|pastas?)/i.test(stripped)) {
+            return { toolName: 'list_directory', args: { dirPath: 'desktop' } };
+          }
+          if (/(?:lembretes?|agenda|compromissos?)/i.test(stripped)) {
+            return { toolName: 'show_reminders', args: {} };
+          }
+        }
+
+        const lastMem = workingMemory.getLastContent();
+        if (lastMem && (lastMem.type === 'search_result' || lastMem.type === 'generated_content' || (lastMem.content && lastMem.content.length > 20))) {
+          return { toolName: 'save_note', args: { useLastContent: 'true' } };
+        }
+      }
+    }
 
     // 0. Alternância de Modo (HUD vs Orbe)
     if (
@@ -1407,7 +1453,35 @@ export class JarvisStreamService {
       return { toolName: 'list_notes', args: {} };
     }
 
-    // === SALVAR NOTAS: intenção local determinística (Etapa 4.4 - D5 / Hotfix 5.6.2) ===
+    // === SALVAR NOTAS: intenção local determinística (Etapa 4.4 - D5 / Hotfix 5.6.2 / Etapa 7) ===
+    // -1. Intenção Encadeada: Pesquisar na Web + Salvar nas Notas no mesmo turno (Etapa 7)
+    // Ex: "pesquisa pra mim uma receita de bolo de cenoura com cobertura de chocolate e guarde como nota nas notas rápidas"
+    // Ex: "busque sobre física quântica e salve no bloco de notas"
+    const searchAndSaveMatch = text.match(
+      /^(?:por\s+favor\s+|jarvis\s+)?(?:(?:quero|gostaria|favor|pe[cç]o)\s+(?:que\s+(?:voc[eê]\s+)?)?)?(?:pesquis[ae]|pesquisar|busqu[ae]|buscar|procur[ae]|procurar|encontr[ae]|encontrar)\s+(?:para\s+mim\s+|pra\s+mim\s+)?(.+?)\s+(?:e\s+)?(?:guard[ae]|guardar|salv[ae]|salvar|anot[ae]|anotar|registr[ae]|registrar|coloc[ao]|coloqu[ae]|colocar|ponh[ae]|p[oô]r)\b.*?\b(?:notas?|bloco)/i
+    );
+    if (searchAndSaveMatch && searchAndSaveMatch[1]) {
+      const rawTarget = searchAndSaveMatch[1].trim();
+      const isRecipe = /receita|bolo|torta|prato|ingrediente|culin[aá]ria/i.test(rawTarget);
+      const cleanTarget = rawTarget.replace(/^(?:uma?\s+)?(?:sobre\s+)?/i, '').trim();
+      let title = cleanTarget;
+      if (isRecipe) {
+        const dish = cleanTarget.replace(/^(?:receita(?:\s+(?:de|do|da))?)\s+/i, '').trim();
+        title = `Receita de ${dish.charAt(0).toUpperCase() + dish.slice(1)}`;
+      } else {
+        title = cleanTarget.charAt(0).toUpperCase() + cleanTarget.slice(1);
+      }
+      return {
+        toolName: 'search_and_save_note',
+        args: {
+          searchQuery: cleanTarget,
+          query: cleanTarget,
+          title,
+          kind: isRecipe ? 'recipe' : 'note',
+        },
+      };
+    }
+
     // 0. Pedido composto de geração + salvar em notas / bloco:
     // Ex: "Quero que você produza para mim uma receita de bolo de cenoura e guarde essa receita nas notas rápidas"
     // Ex: "Crie uma receita de bolo de cenoura e salve nas notas"
@@ -2781,6 +2855,7 @@ export class JarvisStreamService {
   public formatFriendlyToolError(toolName: string, rawError: string): string {
     const FRIENDLY_TOOL_ACTIONS: Record<string, string> = {
       save_note: 'salvar a nota',
+      search_and_save_note: 'pesquisar e salvar a nota',
       list_directory: 'listar o diretório',
       open_folder: 'abrir a pasta',
       inspect_project_summary: 'inspecionar o projeto',
@@ -2893,6 +2968,28 @@ export class JarvisStreamService {
     const localTool = isSystemMessage ? null : await this.detectLocalToolIntent(prompt);
     let toolPrefixMessage = '';
     let screenImagePart: { inlineData: { mimeType: string; data: string } } | null = null;
+
+    // FASE 0.0: Loop Encadeado Pesquisa + Salvamento em Notas (Etapa 7)
+    if (localTool?.toolName === 'search_and_save_note') {
+      callbacks.onToolCall?.('search_and_save_note', localTool.args);
+      const isRecipe = localTool.args.kind === 'recipe' || /receita/i.test(localTool.args.title || '');
+      const introMsg = isRecipe
+        ? `Vou pesquisar a receita de ${localTool.args.title?.replace(/^receita de /i, '') || 'bolo'} e salvá-la nas suas notas rápidas, senhor.`
+        : `Vou pesquisar sobre ${localTool.args.title || 'o assunto'} e salvá-la nas suas notas rápidas, senhor.`;
+      cb.onToken?.(introMsg, introMsg);
+      await this.speakTextFallback(introMsg, cb);
+
+      const outcome = await this.executeOsTool('search_and_save_note', localTool.args, 'user');
+      const finalMsg = outcome.ok
+        ? `Receita "${outcome.data?.title || localTool.args.title}" pesquisada e salva com sucesso no bloco de notas, com ingredientes, modo de preparo e fontes consultadas, senhor.`
+        : `Senhor, não consegui salvar a nota da pesquisa: ${outcome.message}`;
+
+      this.toolContext = '';
+      cb.onToken?.(finalMsg, finalMsg);
+      callbacks.onComplete?.(finalMsg, this.currentQuery);
+      await this.speakTextFallback(finalMsg, cb);
+      return;
+    }
 
     // FASE 0: Horário local do sistema (resposta imediata sem latência e 100% precisa)
     if (localTool?.toolName === 'get_system_time') {
@@ -3040,7 +3137,7 @@ export class JarvisStreamService {
         preferredModel
       );
 
-      let fullText = toolPrefixMessage;
+      let fullText = '';
       let sentenceBuffer = '';
       const pendingActions: Array<{ toolName: string; args: Record<string, any> }> = [];
       let spokenAnswer = '';
@@ -3193,6 +3290,55 @@ export class JarvisStreamService {
         }
       }
 
+      // Guardião contra Promessa Vazia de Salvamento (Etapa 7)
+      const allExecutedTools = new Set([
+        ...pendingActions.map(a => a.toolName),
+        ...actions.map(a => a.toolName),
+        ...executedResults.map(r => r.toolName),
+      ]);
+      const hasSaveAction = allExecutedTools.has('save_note') || allExecutedTools.has('search_and_save_note');
+      if (!hasSaveAction) {
+        const userWantedSave = /(?:salv[ae]|guard[ae]|anot[ae]|registre).*(?:nota|notas|receita|bloco)/i.test(prompt) ||
+          /(?:coloque|bota|adicione).*(?:nas? notas?|no bloco)/i.test(prompt);
+        const llmPromisedSave = /(?:vou|indo|irei|já vou|acabei de|vou corrigir e|vou salvar|vou guardar|vou anotar|salvando|guardando|anotando).*(?:salvar|guardar|anotar|nota|receita)/i.test(spokenAnswer) ||
+          /(?:salvo|salva) nas notas/i.test(spokenAnswer) ||
+          /(?:salvando|anotando) (?:a receita|o conteúdo|a nota)/i.test(spokenAnswer);
+
+        if (userWantedSave || llmPromisedSave) {
+          console.log('[Guardião Etapa 7] Salvamento requisitado ou prometido sem emissão de ferramenta. Executando save_note...');
+          const lastMem = workingMemory.getLastContent();
+          const isRecipe = /receita|ingrediente|preparo|bolo|torta|prato/i.test(prompt) ||
+            (lastMem && /receita|ingrediente|preparo/i.test(lastMem.content + ' ' + (lastMem.title || ''))) ||
+            /receita|ingrediente|preparo/i.test(spokenAnswer);
+
+          let contentToSave = '';
+          let titleToSave = '';
+
+          const cleanSpokenCandidate = this.extractActionTags(spokenAnswer).cleanText.trim();
+          if (cleanSpokenCandidate.length > 120 && (!llmPromisedSave || /ingrediente|preparo|passo/i.test(cleanSpokenCandidate))) {
+            contentToSave = cleanSpokenCandidate;
+            titleToSave = (prompt.replace(/^(?:jarvis|ok jarvis|por favor jarvis)[,\s]*/i, '').slice(0, 40) || 'Nota rápida').trim();
+          } else if (lastMem?.content) {
+            contentToSave = lastMem.content;
+            titleToSave = lastMem.title || 'Nota rápida';
+          }
+
+          const saveArgs = {
+            title: titleToSave || 'Nota rápida',
+            content: contentToSave,
+            kind: isRecipe ? 'recipe' : 'note',
+          };
+
+          callbacks.onToolCall?.('save_note', saveArgs);
+          const saveRes = await this.executeOsTool('save_note', saveArgs);
+          if (this.isToolFailure(saveRes)) {
+            toolErrors.push({ toolName: 'save_note', error: saveRes.message || String(saveRes) });
+          } else if (saveRes?.message) {
+            executedResults.push({ toolName: 'save_note', message: saveRes.message, ok: true });
+          }
+        }
+      }
+
       // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
       let outputText = cleanSpoken;
       if (!outputText.trim() && executedResults.length > 0) {
@@ -3200,6 +3346,11 @@ export class JarvisStreamService {
       }
       if (!outputText.trim()) {
         outputText = this.extractActionTags(fullText).cleanText.trim();
+      }
+      if (!outputText.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
+        const firstAct = actions[0] || pendingActions[0];
+        const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
+        outputText = `Comando ${toolName} executado com sucesso, senhor.`;
       }
       if (!cleanSpoken.trim() && outputText.trim()) {
         cb.onToken?.(outputText, outputText);
@@ -3549,6 +3700,28 @@ export class JarvisStreamService {
     let toolPrefixMessage = '';
     let screenImagePart: { inlineData: { mimeType: string; data: string } } | null = null;
 
+    // FASE 0.0: Loop Encadeado Pesquisa + Salvamento em Notas (Etapa 7)
+    if (localTool?.toolName === 'search_and_save_note') {
+      callbacks.onToolCall?.('search_and_save_note', localTool.args);
+      const isRecipe = localTool.args.kind === 'recipe' || /receita/i.test(localTool.args.title || '');
+      const introMsg = isRecipe
+        ? `Vou pesquisar a receita de ${localTool.args.title?.replace(/^receita de /i, '') || 'bolo'} e salvá-la nas suas notas rápidas, senhor.`
+        : `Vou pesquisar sobre ${localTool.args.title || 'o assunto'} e salvá-la nas suas notas rápidas, senhor.`;
+      cb.onToken?.(introMsg, introMsg);
+      await this.speakTextFallback(introMsg, cb);
+
+      const outcome = await this.executeOsTool('search_and_save_note', localTool.args, 'user');
+      const finalMsg = outcome.ok
+        ? `Receita "${outcome.data?.title || localTool.args.title}" pesquisada e salva com sucesso no bloco de notas, com ingredientes, modo de preparo e fontes consultadas, senhor.`
+        : `Senhor, não consegui salvar a nota da pesquisa: ${outcome.message}`;
+
+      this.toolContext = '';
+      cb.onToken?.(finalMsg, finalMsg);
+      callbacks.onComplete?.(finalMsg, this.currentQuery);
+      await this.speakTextFallback(finalMsg, cb);
+      return;
+    }
+
     // FASE 0: Horário local do sistema (resposta imediata sem latência e 100% precisa)
     if (localTool?.toolName === 'get_system_time') {
       const msg = this.formatSpokenTime();
@@ -3851,6 +4024,55 @@ export class JarvisStreamService {
         }
       }
 
+      // Guardião contra Promessa Vazia de Salvamento (Etapa 7)
+      const allExecutedToolsAudio = new Set([
+        ...pendingActions.map(a => a.toolName),
+        ...actions.map(a => a.toolName),
+        ...executedResults.map(r => r.toolName),
+      ]);
+      const hasSaveActionAudio = allExecutedToolsAudio.has('save_note') || allExecutedToolsAudio.has('search_and_save_note');
+      if (!hasSaveActionAudio) {
+        const userWantedSave = /(?:salv[ae]|guard[ae]|anot[ae]|registre).*(?:nota|notas|receita|bloco)/i.test(merged) ||
+          /(?:coloque|bota|adicione).*(?:nas? notas?|no bloco)/i.test(merged);
+        const llmPromisedSave = /(?:vou|indo|irei|já vou|acabei de|vou corrigir e|vou salvar|vou guardar|vou anotar|salvando|guardando|anotando).*(?:salvar|guardar|anotar|nota|receita)/i.test(spokenAnswer) ||
+          /(?:salvo|salva) nas notas/i.test(spokenAnswer) ||
+          /(?:salvando|anotando) (?:a receita|o conteúdo|a nota)/i.test(spokenAnswer);
+
+        if (userWantedSave || llmPromisedSave) {
+          console.log('[Guardião Etapa 7 Audio] Salvamento requisitado ou prometido sem emissão de ferramenta. Executando save_note...');
+          const lastMem = workingMemory.getLastContent();
+          const isRecipe = /receita|ingrediente|preparo|bolo|torta|prato/i.test(merged) ||
+            (lastMem && /receita|ingrediente|preparo/i.test(lastMem.content + ' ' + (lastMem.title || ''))) ||
+            /receita|ingrediente|preparo/i.test(spokenAnswer);
+
+          let contentToSave = '';
+          let titleToSave = '';
+
+          const cleanSpokenCandidate = this.extractActionTags(spokenAnswer).cleanText.trim();
+          if (cleanSpokenCandidate.length > 120 && (!llmPromisedSave || /ingrediente|preparo|passo/i.test(cleanSpokenCandidate))) {
+            contentToSave = cleanSpokenCandidate;
+            titleToSave = (merged.replace(/^(?:jarvis|ok jarvis|por favor jarvis)[,\s]*/i, '').slice(0, 40) || 'Nota rápida').trim();
+          } else if (lastMem?.content) {
+            contentToSave = lastMem.content;
+            titleToSave = lastMem.title || 'Nota rápida';
+          }
+
+          const saveArgs = {
+            title: titleToSave || 'Nota rápida',
+            content: contentToSave,
+            kind: isRecipe ? 'recipe' : 'note',
+          };
+
+          cb.onToolCall?.('save_note', saveArgs);
+          const saveRes = await this.executeOsTool('save_note', saveArgs);
+          if (this.isToolFailure(saveRes)) {
+            toolErrors.push({ toolName: 'save_note', error: saveRes.message || String(saveRes) });
+          } else if (saveRes?.message) {
+            executedResults.push({ toolName: 'save_note', message: saveRes.message, ok: true });
+          }
+        }
+      }
+
       // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
       let outputSpoken = cleanSpoken;
       if (!outputSpoken.trim() && executedResults.length > 0) {
@@ -3858,6 +4080,11 @@ export class JarvisStreamService {
       }
       if (!outputSpoken.trim()) {
         outputSpoken = this.extractActionTags(spokenAnswer).cleanText.trim();
+      }
+      if (!outputSpoken.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
+        const firstAct = actions[0] || pendingActions[0];
+        const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
+        outputSpoken = `Comando ${toolName} executado com sucesso, senhor.`;
       }
       if (!cleanSpoken.trim() && outputSpoken.trim()) {
         cb.onToken?.(outputSpoken, outputSpoken);

@@ -837,11 +837,13 @@ export class ToolRegistryService {
             ctx.appendToScratchpad?.(`[Busca "${query}"]: ${resText.slice(0, 800)}`);
             ctx.workingMemory?.appendSearch?.(query, resText);
             const isRecipe = /receita|ingrediente|preparo|modo de fazer/i.test(query + ' ' + resText);
+            const sources = ctx.workingMemory?.extractSourcesFromText?.(resText) || [];
             ctx.workingMemory?.setLastContent?.(resText, {
               query,
               type: 'search_result',
               title: `Pesquisa: ${query}`,
               kind: isRecipe ? 'recipe' : 'reference',
+              sources,
             });
           }
           return resText;
@@ -1262,10 +1264,30 @@ export class ToolRegistryService {
         const hasIntentInCurrentQuery =
           !content && (ctx.workingMemory?.hasSaveIntent?.(ctx.currentQuery || '') ?? false);
 
+        const last = ctx.workingMemory?.getLastContent?.();
         if (!content && (isExplicitUseLast || hasIntentInCurrentQuery)) {
-          const last = ctx.workingMemory?.getLastContent?.();
           if (last && last.content && last.content.trim().length > 0) {
-            content = last.content.trim();
+            const alreadyStructured = /(?:ingredientes\s*(?:da|de|:)|##\s*ingredientes|modo\s+de\s+preparo|passo\s+a\s+passo)/i.test(last.content);
+            if (last.type === 'search_result' && !alreadyStructured && ctx.generateNonStreaming) {
+              try {
+                const dishOrTopic = last.query || last.title || 'receita ou pesquisa';
+                const isRecipe = (last.kind === 'recipe' || kind === 'recipe') || /receita|ingrediente|preparo|modo de fazer|bolo|torta|prato/i.test(dishOrTopic + ' ' + last.content);
+                const promptStructure = isRecipe
+                  ? `Gere a receita completa e detalhada em Markdown a partir das seguintes informações de pesquisa obtidas: "${last.content}". Inclua obrigatoriamente ## Ingredientes (com quantidades precisas) e ## Modo de Preparo (passo a passo detalhado). Responda APENAS com o texto da receita em Markdown, sem introduções e sem cumprimentos.`
+                  : `Gere uma síntese estruturada e completa em Markdown a partir das seguintes informações de pesquisa: "${last.content}". Organize com títulos e tópicos claros. Responda APENAS com o texto da nota em Markdown, sem introduções e sem cumprimentos.`;
+                const generated = await ctx.generateNonStreaming(promptStructure, 2000);
+                if (generated && generated.trim().length > 0) {
+                  content = generated.trim();
+                }
+              } catch {}
+            }
+            if (!content) {
+              content = last.content.trim();
+            }
+            if (title === 'Sem título') {
+              const candidateTitle = last.title?.replace(/^Pesquisa:\s*/i, '') || last.query || 'Nota de Pesquisa';
+              title = candidateTitle.charAt(0).toUpperCase() + candidateTitle.slice(1);
+            }
           }
         }
 
@@ -1309,6 +1331,19 @@ export class ToolRegistryService {
           return ToolOutcome.failure('Conteúdo da nota não especificado — não salvei.', 'EMPTY_CONTENT');
         }
 
+        // Citação de fontes (Etapa 7 - Requisito 2)
+        const availableSources = (last?.sources && last.sources.length > 0)
+          ? last.sources
+          : (ctx.workingMemory?.extractSourcesFromText?.(last?.content || content) || []);
+
+        if (availableSources.length > 0 && !/Fontes Consultadas/i.test(content)) {
+          const sourcesList = availableSources
+            .slice(0, 5)
+            .map((s: { title: string; url: string }) => `- [${s.title}](${s.url})`)
+            .join('\n');
+          content = `${content}\n\n---\n### 🌐 Fontes Consultadas\n${sourcesList}`;
+        }
+
         const res = await ctx.electronAPI?.notesCreate?.({ title, content, kind });
         if (!res?.success) {
           return ToolOutcome.failure(`Falha ao salvar nota: ${res?.error || 'erro desconhecido'}`, 'SAVE_FAILED');
@@ -1347,6 +1382,67 @@ export class ToolRegistryService {
           kind,
           length: content.length,
         });
+      },
+    });
+
+    // ----------------------------------------------------
+    // 4.1 PESQUISA E SALVAMENTO ENCADEADO (LOOP DE AGENTE - ETAPA 7)
+    // ----------------------------------------------------
+    this.register({
+      name: 'search_and_save_note',
+      description: 'Pesquisa informações ou receitas na web e sintetiza o resultado completo com ingredientes, preparo e fontes diretamente no bloco de notas.',
+      category: 'escrita',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          searchQuery: { type: 'string', description: 'Termo de pesquisa na web' },
+          query: { type: 'string', description: 'Termo de pesquisa na web' },
+          title: { type: 'string', description: 'Título da nota' },
+          kind: { type: 'string', enum: ['note', 'recipe', 'document', 'reference'], description: 'Tipo da nota' },
+          saveAs: { type: 'string', description: 'Formato ou tipo de salvamento' },
+        },
+      },
+      execute: async (args, ctx) => {
+        const searchQuery = (args.searchQuery || args.query || '').trim();
+        if (!searchQuery) return ToolOutcome.failure('Termo de pesquisa não informado.', 'MISSING_PARAM');
+
+        // Passo 1: Executa busca web
+        const searchTool = this.get('search_web');
+        if (!searchTool) return ToolOutcome.failure('Ferramenta search_web não disponível.', 'TOOL_NOT_FOUND');
+        const searchOutcome = await searchTool.execute({ query: searchQuery }, ctx);
+        if (!searchOutcome.ok) {
+          return ToolOutcome.failure(`Falha na pesquisa web: ${searchOutcome.message}`, searchOutcome.errorCode);
+        }
+
+        // Passo 2: Sintetiza e grava nota via save_note
+        const isRecipe = (args.kind === 'recipe') || /receita|bolo|torta|prato|ingrediente|culin[aá]ria/i.test(searchQuery);
+        let title = (args.title || '').trim();
+        if (!title) {
+          const cleanQuery = searchQuery.replace(/^(?:uma?\s+)?(?:receita(?:\s+(?:de|do|da))?|guia(?:\s+(?:de|do|da))?|sobre)\s+/i, '').trim();
+          title = isRecipe
+            ? `Receita de ${cleanQuery.charAt(0).toUpperCase() + cleanQuery.slice(1)}`
+            : cleanQuery.charAt(0).toUpperCase() + cleanQuery.slice(1);
+        }
+
+        const saveTool = this.get('save_note');
+        if (!saveTool) return ToolOutcome.failure('Ferramenta save_note não disponível.', 'TOOL_NOT_FOUND');
+
+        const saveOutcome = await saveTool.execute({
+          title,
+          kind: isRecipe ? 'recipe' : (args.kind || 'note'),
+          useLastContent: true,
+        }, ctx);
+
+        if (!saveOutcome.ok) {
+          return ToolOutcome.failure(`Pesquisa concluída, mas falhou ao salvar nota: ${saveOutcome.message}`, saveOutcome.errorCode);
+        }
+
+        return ToolOutcome.success(
+          `Pesquisa realizada e nota "${title}" salva com sucesso no bloco de notas com fontes consultadas, senhor.`,
+          saveOutcome.data
+        );
       },
     });
 

@@ -134,13 +134,51 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ mode = 'panel', onClos
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div className="prose prose-invert prose-sm max-w-none
-                              prose-headings:text-cyan-200 prose-headings:font-mono
-                              prose-strong:text-cyan-100 prose-em:text-slate-300
-                              prose-code:text-amber-300 prose-code:bg-slate-900 prose-code:px-1 prose-code:rounded
-                              prose-li:text-slate-200 prose-p:text-slate-200
-                              prose-a:text-cyan-400 prose-hr:border-slate-700">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              <div className="text-slate-100 text-xs leading-relaxed max-w-none space-y-2">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    h1: ({ node, ...props }) => <h1 className="text-base font-bold text-cyan-300 my-2.5 font-mono" {...props} />,
+                    h2: ({ node, ...props }) => <h2 className="text-sm font-bold text-emerald-300 my-2 font-mono" {...props} />,
+                    h3: ({ node, ...props }) => <h3 className="text-xs font-bold text-cyan-200 my-1.5 font-mono" {...props} />,
+                    p: ({ node, ...props }) => <p className="text-xs text-slate-100 leading-relaxed my-1.5 font-sans" {...props} />,
+                    ul: ({ node, ...props }) => <ul className="list-disc list-inside space-y-1 my-1.5 text-slate-100 font-sans" {...props} />,
+                    ol: ({ node, ...props }) => <ol className="list-decimal list-inside space-y-1 my-1.5 text-slate-100 font-sans" {...props} />,
+                    li: ({ node, ...props }) => <li className="text-xs text-slate-100 leading-relaxed" {...props} />,
+                    strong: ({ node, ...props }) => <strong className="font-semibold text-cyan-100" {...props} />,
+                    em: ({ node, ...props }) => <em className="italic text-slate-200" {...props} />,
+                    hr: ({ node, ...props }) => <hr className="border-cyan-500/20 my-3" {...props} />,
+                    code: ({ node, className, children, ...props }: any) => {
+                      const isInline = !className && typeof children === 'string' && !children.includes('\n');
+                      return isInline ? (
+                        <code className="text-[11px] bg-slate-900 text-amber-300 px-1 py-0.5 rounded border border-slate-800 font-mono" {...props}>
+                          {children}
+                        </code>
+                      ) : (
+                        <pre className="bg-slate-900/90 text-amber-200 p-2.5 rounded border border-cyan-500/20 overflow-x-auto my-2 text-[11px] font-mono">
+                          <code className={className} {...props}>
+                            {children}
+                          </code>
+                        </pre>
+                      );
+                    },
+                    a: ({ node, href, children, ...props }) => (
+                      <a
+                        href={href}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          if (href) window.electronAPI?.openBrowser?.(href);
+                        }}
+                        className="text-cyan-400 underline underline-offset-2 hover:text-cyan-300 cursor-pointer transition-colors"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        {...props}
+                      >
+                        {children}
+                      </a>
+                    ),
+                  }}
+                >
                   {selected.content}
                 </ReactMarkdown>
               </div>
