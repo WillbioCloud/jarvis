@@ -238,6 +238,8 @@ export function extractDeterministicSpectralEmbedding(samples: Float32Array): nu
     spectralCentroids[f] = centroidDenom > 1e-12 ? (centroidNum / centroidDenom) * (sampleRate / fftSize) : 0;
 
     // Aplicação dos filtros triangulares Mel
+    let frameMaxMel = 1e-9;
+    const rawMel = new Float32Array(numMelBands);
     for (let m = 0; m < numMelBands; m++) {
       let melEnergy = 0;
       const startBin = binPoints[m];
@@ -256,7 +258,14 @@ export function extractDeterministicSpectralEmbedding(samples: Float32Array): nu
           melEnergy += powerSpec[k] * weight;
         }
       }
-      melEnergies[f][m] = Math.log(Math.max(1e-6, melEnergy));
+      rawMel[m] = melEnergy;
+      if (melEnergy > frameMaxMel) frameMaxMel = melEnergy;
+    }
+
+    // Normalização dinâmica para que faixas inativas tenham energia 0.0 (sem viés de log(1e-6))
+    for (let m = 0; m < numMelBands; m++) {
+      const normalized = rawMel[m] / frameMaxMel;
+      melEnergies[f][m] = Math.log1p(normalized * 50);
     }
   }
 

@@ -69,11 +69,10 @@ const PROGRAMMING_CONCEPT_KEYWORDS = new Set([
 
 const REALTIME_WEB_KEYWORDS = new Set([
   'cotação', 'cotacao', 'dólar', 'dolar', 'euro', 'bitcoin', 'btc', 'ibovespa', 'selic',
-  'previsão do tempo', 'previsao do tempo', 'clima', 'temperatura', 'chover', 'chuva',
+  'previsão', 'previsao', 'clima', 'temperatura', 'chover', 'chuva', 'tempo',
   'notícia', 'noticia', 'notícias', 'noticias', 'hoje', 'agora', 'últimas', 'ultimas',
-  'resultado do jogo', 'placar', 'campeonato', 'jogo de hoje', 'trânsito', 'transito',
-  'lançamento', 'lancamento', 'preço atual', 'preco atual', 'quanto tá', 'quanto ta',
-  'quem ganhou', 'quem venceu', 'eleição', 'eleicao', 'bolsa de valores'
+  'amanhã', 'amanha', 'ontem', 'resultado', 'placar', 'campeonato', 'jogo', 'trânsito', 'transito',
+  'lançamento', 'lancamento', 'preço', 'preco', 'eleição', 'eleicao', 'bolsa'
 ]);
 
 export class SystemOneEngine {
@@ -345,6 +344,9 @@ export class SystemOneEngine {
     let realtimeCount = 0;
     for (const w of words) {
       if (REALTIME_WEB_KEYWORDS.has(w)) realtimeCount++;
+    }
+    if (/previs[aã]o|cota[cç][aã]o|bolsa\s+de\s+valores|resultado\s+do\s+jogo|jogo\s+de\s+ontem|not[ií]cias?\s+de/i.test(clean)) {
+      realtimeCount += 2;
     }
 
     let progCount = 0;
