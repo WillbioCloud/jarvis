@@ -698,6 +698,32 @@ export class ToolRegistryService {
     });
 
     this.register({
+      name: 'get_self_knowledge',
+      description: 'Retorna a auto-descrição do JARVIS, suas capacidades dinâmicas reais, limites e estado operacional.',
+      category: 'leitura',
+      risk: 'read',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Pergunta ou aspecto de auto-conhecimento investigado' },
+        },
+      },
+      execute: async (args, ctx) => {
+        const { selfKnowledgeService } = await import('./persona/selfKnowledge.js');
+        const query = (args.query || args.q || '').trim();
+        let runtimeStatus: any = null;
+        if (ctx.electronAPI?.getRuntimeStatus) {
+          try {
+            runtimeStatus = await ctx.electronAPI.getRuntimeStatus();
+          } catch {}
+        }
+        const answer = selfKnowledgeService.answer(query, runtimeStatus);
+        return ToolOutcome.success(answer.speechResponse, answer.data);
+      },
+    });
+
+    this.register({
       name: 'diagnose_last_failure',
       description: 'Analisa o erro mais recente do sistema e fornece causa provável e recomendação.',
       category: 'leitura',

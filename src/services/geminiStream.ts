@@ -1351,6 +1351,17 @@ export class JarvisStreamService {
       return { toolName: 'get_system_time', args: {} };
     }
 
+    // === AUTO-CONHECIMENTO E LIMITES (Etapa 6 - SDD T10) ===
+    if (
+      /(?:quem\s+[eé]\s+voc[eê]|o\s+que\s+(?:voc[eê]\s+)?[eé]|sua\s+identidade)\b/i.test(text) ||
+      /(?:o\s+que\s+(?:voc[eê]\s+)?(?:faz|pode\s+fazer)|quais\s+(?:s[aã]o\s+)?(?:as\s+)?(?:suas\s+)?capacidades)\b/i.test(text) ||
+      /(?:o\s+que\s+(?:voc[eê]\s+)?n[aã]o\s+(?:faz|pode)|quais\s+(?:s[aã]o\s+)?(?:os\s+)?(?:seus\s+)?limites|suas\s+restri[cç][oõ]es)\b/i.test(text) ||
+      /(?:que\s+ferramentas?\s+voc[eê]\s+tem|liste\s+(?:as\s+)?ferramentas?|quais\s+ferramentas?)\b/i.test(text) ||
+      /^(?:quem\s+[eé]\s+voc[eê]|o\s+que\s+voc[eê]\s+faz|suas\s+capacidades|seus\s+limites)\??$/i.test(text)
+    ) {
+      return { toolName: 'get_self_knowledge', args: { query: text } };
+    }
+
     // === NOTAS: abrir painel ===
     // Pedido de abrir/mostrar/ver/listar notas sempre abre o painel visual (show_notes)
     if (
