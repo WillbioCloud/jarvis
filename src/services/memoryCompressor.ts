@@ -510,6 +510,9 @@ export class MemoryCompressorService {
       }
     }
 
+    // Etapa 5.6 (Sub-tarefa 5.6.3): Extração Cognitiva Autônoma (conhecimentos, comportamento e comercial)
+    this.ingestAutonomousCognitiveInsights(cleanUser, jarvisReply);
+
     // Digest episódico
     const compressedTurn = `U:${this.pruneTokens(cleanUser)}->J:${this.pruneTokens(jarvisReply)}`;
     this.store.episodicDigest.push(compressedTurn);
@@ -518,6 +521,155 @@ export class MemoryCompressorService {
     }
 
     this.saveLocal();
+  }
+
+  /**
+   * Extrator Cognitivo Autônomo (Etapa 5.6 - Sub-tarefa 5.6.3):
+   * Captura conhecimentos, técnicas, noções de arte/design, pontos de atenção comportamentais
+   * e aspectos comerciais sem depender de comandos explícitos "lembre que".
+   */
+  public ingestAutonomousCognitiveInsights(userText: string, jarvisReply: string): void {
+    const cleanUser = userText.trim();
+    if (cleanUser.length < 5) return;
+
+    // 1. NOÇÕES TÉCNICAS E CONHECIMENTOS (c: 'conhecimentos')
+    // Ex: "estava pintando uma maçã e esqueci da iluminação", "contraste de valor define o volume", "shaders glsl"
+    const isArtOrTechnique =
+      /(?:pintando|desenhando|ilustrando|pintura|desenho|ilustra[çc][ãa]o|quadro|ma[çc][ãa]|natureza\s+morta)\b/i.test(cleanUser) ||
+      /(?:ilumina[çc][ãa]o|luz\s+e\s+sombra|contraste\s+de\s+valor|ponto\s+de\s+fuga|perspectiva|paleta\s+de\s+cor|shaders?|glsl)\b/i.test(cleanUser);
+
+    if (isArtOrTechnique) {
+      if (/(?:ilumina[çc][ãa]o|luz|sombra|fonte\s+de\s+luz)/i.test(cleanUser)) {
+        this.upsertAtom(
+          'conhec_artes_iluminacao',
+          'Definir direção e intensidade da fonte de luz antes de aplicar cores e sombras em ilustrações e pinturas',
+          9,
+          'conhecimentos',
+          'Noção: Iluminação e Luz',
+          ['artes', 'pintura', 'iluminacao', 'luz', 'desenho'],
+          {
+            pinned: true,
+            source: 'agent',
+            hierarchyPath: ['Senhor', 'Conhecimentos', 'Noções', 'Artes', 'Pintura'],
+            parentKey: 'cat_conhecimentos',
+          }
+        );
+
+        // Deriva regra de conduta comportamental para o Jarvis
+        this.upsertAtom(
+          'regra_conduta_artes',
+          'Perguntar sobre a direção da iluminação e intensidade de luz antes de opinar sobre cores em criações artísticas',
+          9,
+          'preferencias',
+          'Conduta: Foco em Iluminação',
+          ['conduta', 'artes', 'iluminacao', 'jarvis'],
+          {
+            pinned: true,
+            source: 'agent',
+            hierarchyPath: ['Senhor', 'Preferências', 'Conduta do Jarvis'],
+            parentKey: 'cat_preferencias',
+          }
+        );
+      } else if (/(?:contraste|valor|volume)/i.test(cleanUser)) {
+        this.upsertAtom(
+          'conhec_artes_contraste',
+          'Contraste de valor tonal define o volume e a tridimensionalidade das formas',
+          9,
+          'conhecimentos',
+          'Noção: Contraste e Volume',
+          ['artes', 'volume', 'contraste', 'design'],
+          {
+            pinned: true,
+            source: 'agent',
+            hierarchyPath: ['Senhor', 'Conhecimentos', 'Noções', 'Artes', 'Fundamentos'],
+            parentKey: 'cat_conhecimentos',
+          }
+        );
+      }
+    }
+
+    // 2. DEFEITOS, HÁBITOS E PONTOS DE ATENÇÃO (c: 'comportamento')
+    // Ex: "esqueci de novo", "sempre esqueço da iluminação", "sou perfeccionista demais", "travei no projeto", "procrastinando"
+    const isForgetful = /(?:esqueci|esquecendo|sempre\s+esque[çc]o|vivo\s+esquecendo|tenho\s+esquecido)\s+(?:de\s+)?([^.,;!?]+)/i.exec(cleanUser);
+    if (isForgetful && isForgetful[1]) {
+      const topic = isForgetful[1].trim();
+      const slug = this.generateSemanticKey('atencao', topic);
+      this.upsertAtom(
+        slug,
+        `Ponto de atenção do Senhor: tendência a esquecer de ${topic}. Jarvis deve agir como lembrete preventivo assertivo.`,
+        10,
+        'comportamento',
+        `Atenção: ${this.generateTitle(topic)}`,
+        ['comportamento', 'atencao', 'esquecimento', 'habito'],
+        {
+          pinned: true,
+          source: 'agent',
+          hierarchyPath: ['Senhor', 'Comportamento', 'Pontos de Atenção'],
+          parentKey: 'cat_comportamento',
+        }
+      );
+    }
+
+    const isScopeOrPerfectionism = /(?:perfeccionis(?:mo|ta)|escopo\s+demais|adicionando\s+coisa\s+demais|travei\s+no\s+projeto|procrastin(?:ando|a[çc][ãa]o)|enrolando\s+pra\s+terminar)/i.test(cleanUser);
+    if (isScopeOrPerfectionism) {
+      this.upsertAtom(
+        'comport_atencao_perfeccionismo',
+        'Tendência a perfeccionismo e expansão de escopo que atrasa entregas; Jarvis deve cobrar fechamento de versão e entregas parciais',
+        10,
+        'comportamento',
+        'Atenção: Perfeccionismo e Escopo',
+        ['comportamento', 'escopo', 'prazos', 'perfeccionismo'],
+        {
+          pinned: true,
+          source: 'agent',
+          hierarchyPath: ['Senhor', 'Comportamento', 'Pontos de Atenção'],
+          parentKey: 'cat_comportamento',
+        }
+      );
+    }
+
+    // 3. COMERCIAL, VENDAS E CLIENTES (c: 'comercial')
+    // Ex: "receio de cobrar", "medo de passar o preço", "não sei quanto cobrar do cliente", "proposta parada", "cliente sumiu"
+    const isCommercialHesitation =
+      /(?:receio|medo|vergonha|inseguran[çc]a|d[uú]vida)\s+(?:de\s+)?(?:cobrar|passar\s+o\s+pre[çc]o|mandar\s+a\s+proposta|pedir\s+adiantado|pedir\s+o\s+valor)/i.test(cleanUser) ||
+      /(?:n[aã]o\s+sei\s+quanto\s+cobrar|quanto\s+devo\s+cobrar)/i.test(cleanUser);
+
+    if (isCommercialHesitation) {
+      this.upsertAtom(
+        'comercial_postura_vendas',
+        'Insegurança recorrente na precificação e envio de propostas; Jarvis deve incentivar cobrança justa, envio imediato e clareza de honorários',
+        9,
+        'comercial',
+        'Postura Comercial: Cobrança e Envio',
+        ['comercial', 'vendas', 'preco', 'proposta', 'clientes'],
+        {
+          pinned: true,
+          source: 'agent',
+          hierarchyPath: ['Senhor', 'Comportamento', 'Comercial'],
+          parentKey: 'cat_comercial',
+        }
+      );
+    }
+
+    const clientProposalMatch = /(?:proposta\s+d[eo]|or[çc]amento\s+d[eo]|cliente)\s+([A-Za-zÀ-ÿ0-9_\-\s]{3,25})/i.exec(cleanUser);
+    if (clientProposalMatch && clientProposalMatch[1] && /(?:pendente|parada|aguardando|enviar|fechar)/i.test(cleanUser)) {
+      const clientName = clientProposalMatch[1].trim();
+      const slug = this.generateSemanticKey('cli', clientName);
+      this.upsertAtom(
+        slug,
+        `Proposta ou negociação em aberto com ${clientName}. Exige acompanhamento ativo e cobrança de retorno.`,
+        8,
+        'comercial',
+        `Cliente: ${this.generateTitle(clientName)}`,
+        ['comercial', 'cliente', 'proposta', 'negociacao'],
+        {
+          pinned: true,
+          source: 'agent',
+          hierarchyPath: ['Senhor', 'Comportamento', 'Comercial', 'Clientes'],
+          parentKey: 'cat_comercial',
+        }
+      );
+    }
   }
 
   public upsertAtom(
