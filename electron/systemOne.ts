@@ -467,7 +467,7 @@ export class SystemOneEngine {
 
     // 2. Reflexão Cognitiva, Planejamento de Projetos, Prazos, Estratégia Comercial, Clientes, Precificação, Análise de Hábitos/Defeitos, Extração de Memória
     const isCognitive =
-      /(?:planej|prazo|entrega|projeto|cliente|proposta|pre[cç]o|cobrar|venda|comercial|neg[oó]cio|estrat[eé]gia|meta|h[aá]bito|defeito|gargalo|bloqueio|esquec|procrastin|mem[oó]ria|sinapse|grafo|perfil|comportamento)/i.test(clean) ||
+      /(?:reflit|reflex|dilema|filos[oó]f|planej|prazo|entrega|projeto|cliente|proposta|pre[cç]o|cobrar|venda|comercial|neg[oó]cio|estrat[eé]gia|meta|h[aá]bito|defeito|gargalo|bloqueio|esquec|procrastin|mem[oó]ria|sinapse|grafo|perfil|comportamento)/i.test(clean) ||
       hint === 'cognitive_reflection' ||
       hint === 'project_auditor';
 
@@ -487,7 +487,7 @@ export class SystemOneEngine {
 
     // 3. Criatividade, Artes, Pintura, Iluminação, Design, Histórias, Redação Longa, Receitas Detalhadas
     const isCreative =
-      /(?:arte|pintura|desenh|ilumina[cç][aã]o|cor|cores|paleta|design|ilustra[cç][aã]o|hist[oó]ria|redig|redija|ensaio|poema|receita|culin[aá]ria|literatura|fic[cç][aã]o|criativ)/i.test(clean) ||
+      /(?:arte|pintura|desenh|ilumina[cç][aã]o|cor|cores|paleta|design|ilustra[cç][aã]o|hist[oó]ria|redig|redija|escreva|cr[oô]nic|poema|po[eé]t|conto|narrativ|ensaio|receita|culin[aá]ria|literatura|fic[cç][aã]o|criativ)/i.test(clean) ||
       hint === 'creative_writing';
 
     if (isCreative) {
@@ -505,8 +505,10 @@ export class SystemOneEngine {
     }
 
     // 4. Confirmações Curtas, Triagem Rápida, Classificações
+    const normQuick = clean.replace(/[,.!?]/g, ' ').trim().replace(/\s+/g, ' ');
     const isQuick =
-      clean.length <= 15 && /^(?:sim|n[aã]o|ok|confirmo|cancela|pode|certo|entendi|fechar|abrir|status|horas?)\??$/i.test(clean);
+      normQuick.length <= 25 &&
+      /^(?:sim|n[aã]o|ok|confirmo|confirmado|sim confirmo|ok confirmo|pode ser|cancela|cancelado|pode|certo|entendi|fechar|abrir|status|horas?)$/i.test(normQuick);
 
     if (isQuick || hint === 'quick_classification') {
       const lat = Date.now() - t0;
