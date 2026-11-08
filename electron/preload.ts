@@ -326,6 +326,16 @@ const electronAPI = {
   // Persistência Centralizada de Memória (Etapa 4.4 - D6)
   memoryLoad: (): Promise<any> => ipcRenderer.invoke('memory:load'),
   memorySave: (data: any): Promise<any> => ipcRenderer.invoke('memory:save', data),
+
+  // Biometria Vocal (Etapa 5.5 - Sub-tarefa 5.5.1)
+  voiceEnroll: (wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'guest'): Promise<any> =>
+    ipcRenderer.invoke('voice:enroll', wavBuffer, profileName, role),
+  voiceVerify: (wavBuffer: ArrayBuffer): Promise<any> =>
+    ipcRenderer.invoke('voice:verify', wavBuffer),
+  voiceStatus: (): Promise<any> =>
+    ipcRenderer.invoke('voice:status'),
+  voiceReset: (profileId?: string): Promise<any> =>
+    ipcRenderer.invoke('voice:reset', profileId),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

@@ -105,6 +105,10 @@ export interface ElectronAPI {
   getRuntimeStatus?: () => Promise<any>;
   memoryLoad?: () => Promise<{ success: boolean; data?: any; needMigration?: boolean; corrupted?: boolean; error?: string }>;
   memorySave?: (data: any) => Promise<{ success: boolean; error?: string }>;
+  voiceEnroll?: (wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'guest') => Promise<{ success: boolean; profile?: any; error?: string }>;
+  voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
+  voiceStatus?: () => Promise<{ engine: string; modelLoaded: boolean; ownerEnrolled: boolean; profilesCount: number; profiles: any[]; lastSpeaker?: string; lastScore?: number; verifyThreshold: number }>;
+  voiceReset?: (profileId?: string) => Promise<{ success: boolean; deletedCount: number }>;
 }
 
 declare global {

@@ -8,6 +8,7 @@ import { registerSpotifyIPC } from './spotify';
 import { registerRemindersIPC, startReminderLoop } from './reminders';
 import { registerNotesIPC } from './notes';
 import { loadMemoryFromDisk, saveMemoryToDisk } from './memory';
+import { speakerAuth } from './speakerAuth';
 import { logger } from './log';
 import {
   createInitialAmbientSttState,
@@ -1283,6 +1284,23 @@ function setupIPC() {
   ipcMain.handle('memory:save', (_e, data: any) => {
     return saveMemoryToDisk(data, app.getPath('userData'));
   });
+
+  // Biometria Vocal (Etapa 5.5 - Sub-tarefa 5.5.1)
+  ipcMain.handle('voice:enroll', async (_e, wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'guest') => {
+    return speakerAuth.enrollVoiceSample(wavBuffer, profileName, role);
+  });
+
+  ipcMain.handle('voice:verify', async (_e, wavBuffer: ArrayBuffer) => {
+    return speakerAuth.verifySpeaker(wavBuffer);
+  });
+
+  ipcMain.handle('voice:status', () => {
+    return speakerAuth.getVoiceStatus();
+  });
+
+  ipcMain.handle('voice:reset', async (_e, profileId?: string) => {
+    return speakerAuth.resetVoiceprints(profileId);
+  });
 }
 
 /**
@@ -1330,6 +1348,7 @@ function check30DayMemoryLifecycle() {
 }
 
 app.whenReady().then(() => {
+  speakerAuth.setUserDataDir(app.getPath('userData'));
   setupIPC();
 
   // Wake word 24/7: evita que o sistema suspenda o renderer em background
