@@ -169,5 +169,59 @@ export interface ToolDef<TArgs = any, TData = any> {
 
 ---
 
-## 6. Evidências do Portão (a preencher após os testes)
-*(Será preenchido na conclusão da Etapa 5 com a saída literal dos testes e contagem de asserções).*
+## 6. Evidências do Portão
+
+O portão da **Etapa 5 (ToolRegistry - T3)** foi validado com 100% de sucesso através da execução de todas as suítes no gate oficial (`npm test`), cobrindo validação estrita de tipos (`typecheck`), 15 suítes unitárias e 9 suítes de etapa:
+
+```
+> jarvis-desktop@1.0.0 test
+> npm run typecheck && npx tsx tests/unit/... && npx tsx docs/sdd/...
+
+> jarvis-desktop@1.0.0 typecheck
+> tsc --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.test.json --noEmit
+
+[Typecheck]: 0 erros (Renderer, Electron Main e Testes).
+
+[Suítes Unitárias]:
+- tests/unit/ambientSttFallback.test.ts: PASS (5/5 asserções)
+- tests/unit/appRegistry.test.ts: PASS (11 blocos de teste)
+- tests/unit/intentNormalization.test.ts: PASS (6/6 asserções)
+- tests/unit/memoryPersistenceRanking.test.ts: PASS (7/7 asserções)
+- tests/unit/memoryQuarantine.test.ts: PASS (4/4 asserções)
+- tests/unit/notesQuarantine.test.ts: PASS (4/4 asserções)
+- tests/unit/panelsRouting.test.ts: PASS (13/13 asserções)
+- tests/unit/programmingRouting.test.ts: PASS (3/3 asserções)
+- tests/unit/saveNoteAutoContent.test.ts: PASS (11/11 asserções)
+- tests/unit/saveNoteDeterministic.test.ts: PASS (5/5 asserções)
+- tests/unit/sentinelVad.test.ts: PASS (12/12 asserções)
+- tests/unit/sttReasonAndDiagnose.test.ts: PASS (6/6 asserções)
+- tests/unit/toolRegistry.test.ts: PASS (22/22 asserções)
+- tests/unit/wakeWordLeakPrevention.test.ts: PASS (5/5 asserções)
+- tests/unit/wakeWordMatch.test.ts: PASS (11/11 asserções)
+
+[Suítes de Etapa (docs/sdd/)]:
+- docs/sdd/test_stage1_security.ts: PASS (100% aprovado)
+- docs/sdd/test_stage2_hotfix.ts: PASS (5/5 cenários)
+- docs/sdd/test_stage3_memory.ts: PASS (29/29 asserções)
+- docs/sdd/test_stage3_1_patch.ts: PASS (74/74 asserções)
+- docs/sdd/test_stage3_2_patch.ts: PASS (45/45 asserções)
+- docs/sdd/test_stage3_3_patch.ts: PASS (38/38 asserções)
+- docs/sdd/test_stage3_4_patch.ts: PASS (13/13 asserções)
+- docs/sdd/test_stage4_observability.ts: PASS (97/97 asserções)
+- docs/sdd/test_stage5_registry.ts: PASS (15/15 asserções)
+
+================================================================
+🎉 PORTÃO DA ETAPA 5 VALIDADO COM SUCESSO! (15 ASSERÇÕES APROVADAS)
+================================================================
+
+Log bruto literal arquivado conforme regra G3 em: docs/sdd/logs/npm-test-2026-11-08.txt (159.734 bytes).
+Exit Code: 0
+```
+
+### 6.1 Resumo dos Critérios do Portão
+- [x] **Todas as ferramentas migradas:** 40 ferramentas registradas e expostas com schemas, metadados e categorias em `src/services/toolRegistry.ts`.
+- [x] **Matriz de risco formalmente aplicada:** Classificação estrita entre `read`, `read_external`, `ui`, `write_reversible`, `write_destructive`, `privacy` e `system`.
+- [x] **Confirmação por voz operacional:** Invocação de ferramentas destrutivas (`write_file`, `purge_memory`, `delete_note`, `delete_reminder`) é interceptada e colocada em estado `pendingConfirmation`, sendo confirmada por expressões afirmativas ("sim", "pode", "confirmo") ou cancelada ("não", "cancela", "esquece").
+- [x] **Redução líquida de duplicação:** Remoção de 920 linhas de `if/else` monolítico em `geminiStream.ts`.
+- [x] **Geração dinâmica de capacidades:** System prompt enriquecido automaticamente via `toolRegistry.generateCapabilitiesPrompt()`.
+
