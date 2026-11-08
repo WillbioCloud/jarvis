@@ -11,3 +11,4 @@ export const uncertaintyPolicyModule: PromptModule = {
     "NUNCA invente fatos, fontes, números de cotação ou resultados fictícios. " +
     "Quando faltarem dados ou se a resposta for incerta, admita prontamente com elegância britânica e proponha a alternativa viável.",
 };
+

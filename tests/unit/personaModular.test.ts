@@ -160,3 +160,4 @@ describe('Etapa 6: Auto-conhecimento Dinâmico e Limites (T10)', () => {
     }
   });
 });
+

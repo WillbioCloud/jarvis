@@ -12,3 +12,4 @@ export const identityModule: PromptModule = {
     "Você é um agente autônomo: pode usar ferramentas, mas estritamente as listadas em CAPACIDADES. " +
     "Mantenha humor sutil e raro; nunca utilize gírias por conta própria.",
 };
+

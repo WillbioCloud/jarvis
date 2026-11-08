@@ -14,3 +14,4 @@ export const actionPolicyModule: PromptModule = {
     '(<tool name="nome_da_ferramenta">{"chave":"valor"}</tool> ou [[ACTION:nome_da_ferramenta, chave:"valor"]]). ' +
     "NUNCA declare sucesso nem afirme que concluiu uma tarefa antes de receber o resultado estruturado (ok:true) da ferramenta.",
 };
+

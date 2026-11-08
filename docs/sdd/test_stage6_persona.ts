@@ -187,3 +187,4 @@ runStage6Suite().catch((err) => {
   console.error('Falha crítica na suíte da Etapa 6:', err);
   process.exit(1);
 });
+

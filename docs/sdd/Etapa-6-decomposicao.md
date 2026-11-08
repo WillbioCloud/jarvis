@@ -57,3 +57,4 @@ Quando o contexto total exceder o limite seguro do provedor ativo, o truncamento
 - **Sub-tarefa 6.4 (Motor de Auto-conhecimento e Limites — T10):** Criação do `selfKnowledge.ts` integrado ao `ToolRegistry` e roteamento de intenção em `detectLocalToolIntent`.
 - **Sub-tarefa 6.5 (Suíte de Testes Unitários e Portão):** Criação de `tests/unit/personaModular.test.ts` e `docs/sdd/test_stage6_persona.ts` (10 casos de T10, snapshots, orçamento).
 - **Sub-tarefa 6.6 (Fechamento do Portão):** Execução de `npm test`, extração de evidências literais para `docs/sdd/logs/npm-test-stage6.txt` e atualização de `PROGRESSO.md`.
+

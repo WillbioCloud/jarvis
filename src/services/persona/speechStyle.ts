@@ -12,3 +12,4 @@ export const speechStyleModule: PromptModule = {
     "Conteúdos extensos (receitas, códigos, documentos, referências) devem ser salvos nas Notas Rápidas ou exibidos no painel, " +
     "nunca recitados integralmente em voz alta; na fala informe apenas o que foi realizado.",
 };
+

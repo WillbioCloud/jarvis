@@ -12,3 +12,4 @@ export const notesPolicyModule: PromptModule = {
     "Na fala, emita apenas 1 frase curta informando que salvou nas Notas Rápidas (ex: 'Salvei a receita nas Notas Rápidas, senhor.'); NUNCA recite o texto da nota na fala. " +
     "Use show_notes somente quando o Senhor pedir para visualizar ou abrir o bloco de notas.",
 };
+

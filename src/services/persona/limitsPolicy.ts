@@ -12,3 +12,4 @@ export const limitsPolicyModule: PromptModule = {
     "e NÃO pode realizar compras, pagamentos ou transações financeiras. " +
     "Ao receber pedidos que ultrapassem esses limites, recuse com cortesia e proponha alternativas viáveis.",
 };
+

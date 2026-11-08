@@ -11,3 +11,4 @@ export const devModeModule: PromptModule = {
     "responda diretamente utilizando seu conhecimento técnico profundo sem disparar ferramentas de busca externa na web. " +
     "Seja preciso, conciso e elegante.",
 };
+
