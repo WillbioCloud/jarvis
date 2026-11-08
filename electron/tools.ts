@@ -934,10 +934,98 @@ export async function get_active_window(): Promise<ToolResult<{ title: string }>
 }
 
 /**
+ * Verifica se um host ou IP é privado/local (anti-SSRF).
+ */
+export function isPrivateHost(hostname: string): boolean {
+  if (!hostname || typeof hostname !== 'string') return true;
+  const h = hostname.trim().toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0') return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
+  return false;
+}
+
+/**
+ * Busca e extrai o conteúdo textual de uma URL pública na web com proteção anti-SSRF.
+ */
+export async function fetch_url(urlStr: string): Promise<ToolResult<{ url: string; length: number; text: string }>> {
+  try {
+    const raw = (urlStr || '').trim();
+    if (!raw) {
+      return { success: false, error: 'URL não informada.' };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return { success: false, error: 'URL inválida ou malformada.' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { success: false, error: 'Protocolo não suportado: apenas HTTP e HTTPS são permitidos.' };
+    }
+    if (isPrivateHost(parsed.hostname)) {
+      return { success: false, error: 'Acesso bloqueado por segurança: requisições para a rede local ou loopback não são permitidas (anti-SSRF).' };
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch(parsed.toString(), {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 JarvisAgent/2.0',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7',
+      },
+    });
+    clearTimeout(timeout);
+
+    if (!resp.ok) {
+      return { success: false, error: `Servidor retornou status HTTP ${resp.status} (${resp.statusText})` };
+    }
+
+    const html = await resp.text();
+    const stripped = html
+      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+      .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
+      .replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, '')
+      .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const maxLen = 3500;
+    const cleanText = stripped.length > maxLen ? stripped.slice(0, maxLen) + '... [conteúdo truncado]' : stripped;
+
+    return {
+      success: true,
+      message: cleanText || 'A página foi acessada mas nenhum texto legível foi extraído.',
+      data: {
+        url: parsed.toString(),
+        length: cleanText.length,
+        text: cleanText,
+      },
+    };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      return { success: false, error: 'Tempo limite esgotado ao tentar acessar a URL (timeout de 8s).' };
+    }
+    return { success: false, error: `Falha ao obter URL: ${err?.message || err}` };
+  }
+}
+
+/**
  * Registra os listeners IPC para todas as ferramentas nativas.
  */
 export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
   ipc.handle('tools:open_browser', async (_event, url: string) => open_browser(url));
+  ipc.handle('tools:fetch_url', async (_event, url: string) => fetch_url(url));
   ipc.handle('tools:read_file', async (_event, filePath: string) => read_file(filePath));
   ipc.handle('tools:launch_app', async (_event, appName: string, origin?: 'model' | 'user') => launch_app(appName, origin || 'model'));
   ipc.handle('apps:find', async (_event, alias: string) => {
@@ -967,6 +1055,8 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
     switch (toolName) {
       case 'open_browser':
         return await open_browser(args?.url || args?.target);
+      case 'fetch_url':
+        return await fetch_url(args?.url || args?.target || args?.link);
       case 'read_file':
         return await read_file(args?.filePath || args?.path);
       case 'write_file':

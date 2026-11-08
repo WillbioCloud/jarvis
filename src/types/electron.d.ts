@@ -30,6 +30,7 @@ export interface ToolResult<T = unknown> {
 
 export interface ElectronAPI {
   openBrowser: (url: string) => Promise<ToolResult>;
+  fetchUrl?: (url: string) => Promise<ToolResult<{ url: string; length: number; text: string }>>;
   readFile: (filePath: string) => Promise<ToolResult<string>>;
   writeFile: (filePath: string, content: string) => Promise<ToolResult>;
   launchApp: (appName: string, origin?: 'model' | 'user') => Promise<ToolResult>;
@@ -79,6 +80,7 @@ export interface ElectronAPI {
   listReminders?: () => Promise<any[]>;
   dismissReminder?: (id: string) => Promise<any>;
   deleteReminder?: (id: string) => Promise<any>;
+  updateReminder?: (id: string, patch: any) => Promise<any>;
   onProactiveReminder?: (callback: (data: { title?: string; message: string }) => void) => () => void;
   onRemindersUpdated?: (callback: (reminders: any[]) => void) => () => void;
   openRemindersPanel?: () => Promise<any>;

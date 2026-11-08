@@ -33,6 +33,10 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:open_browser', url);
   },
 
+  fetchUrl: (url: string): Promise<ToolResult<{ url: string; length: number; text: string }>> => {
+    return ipcRenderer.invoke('tools:fetch_url', url);
+  },
+
   readFile: (filePath: string): Promise<ToolResult<string>> => {
     return ipcRenderer.invoke('tools:read_file', filePath);
   },
@@ -259,6 +263,7 @@ const electronAPI = {
   listReminders: (): Promise<any[]> => ipcRenderer.invoke('reminders:list'),
   dismissReminder: (id: string): Promise<any> => ipcRenderer.invoke('reminders:dismiss', id),
   deleteReminder: (id: string): Promise<any> => ipcRenderer.invoke('reminders:delete', id),
+  updateReminder: (id: string, patch: any): Promise<any> => ipcRenderer.invoke('reminders:update', { id, ...patch }),
   onProactiveReminder: (callback: (data: { title?: string; message: string }) => void) => {
     const handler = (_event: any, data: any) => callback(data);
     ipcRenderer.on('jarvis:proactive-reminder', handler);

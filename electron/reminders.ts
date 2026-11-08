@@ -149,6 +149,24 @@ export function registerRemindersIPC(
     return { success: true };
   });
 
+  ipc.handle('reminders:update', (_event, { id, title, message, dueAt, type }: {
+    id: string; title?: string; message?: string; dueAt?: number; type?: 'reminder' | 'appointment';
+  }) => {
+    let reminders = loadReminders();
+    const idx = reminders.findIndex(r => r.id === id || r.title.toLowerCase() === id.toLowerCase());
+    if (idx === -1) {
+      return { success: false, error: 'Lembrete não encontrado.' };
+    }
+    if (title !== undefined) reminders[idx].title = title;
+    if (message !== undefined) reminders[idx].content = message;
+    if (dueAt !== undefined) reminders[idx].dueAt = dueAt;
+    if (type !== undefined) reminders[idx].type = type;
+    saveReminders(reminders);
+    const win = mainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send('reminders:updated', loadReminders());
+    return { success: true, data: reminders[idx] };
+  });
+
   ipc.handle('reminders:delete', (_event, id: string) => {
     let reminders = loadReminders();
     reminders = reminders.filter(r => r.id !== id);
