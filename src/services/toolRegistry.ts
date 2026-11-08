@@ -131,6 +131,8 @@ export interface ToolExecutionContext {
   generateNonStreaming?: (prompt: string, maxTokens?: number) => Promise<string>;
   window?: any;
   dispatchCustomEvent?: (name: string, detail?: any) => void;
+  speakerVerification?: { verified: boolean; speaker?: string; score?: number; ownerEnrolled?: boolean };
+  lastAudioBuffer?: ArrayBuffer | null;
 }
 
 export interface ToolDef<TArgs = any, TData = any> {
@@ -276,7 +278,21 @@ export class ToolRegistryService {
           window.dispatchEvent(new CustomEvent(eventName, { detail }));
         }
       }),
+      speakerVerification: customContext.speakerVerification,
+      lastAudioBuffer: customContext.lastAudioBuffer,
     };
+
+    // 0. Blindagem Biométrica Vocal (Etapa 5.5 - Sub-tarefa 5.5.3)
+    if (tool.risk === 'write_destructive' && context.speakerVerification) {
+      const sv = context.speakerVerification;
+      if (sv.ownerEnrolled === true && sv.verified === false) {
+        return ToolOutcome.failure(
+          'Acesso negado: a biometria vocal não corresponde à voz autorizada do Senhor.',
+          'BIOMETRIC_MISMATCH',
+          { speaker: sv.speaker, score: sv.score }
+        );
+      }
+    }
 
     // 1. Verificação de risco e confirmação por voz/nativa (precede validação para barrar ações sensíveis antes de qualquer execução)
     if (tool.requiresConfirmation !== false && !context.confirmed) {
@@ -299,6 +315,8 @@ export class ToolRegistryService {
         } else if (normName === 'write_file') {
           const filePath = rawArgs.filePath || rawArgs.path || 'arquivo';
           confirmationMsg = `Gravação direta de arquivos via tags bloqueada por segurança, senhor. Esta ação de escrita em disco exige confirmação explícita do senhor. O senhor autoriza a gravação do arquivo em "${filePath}"?`;
+        } else if (normName === 'reset_voiceprint') {
+          confirmationMsg = 'A exclusão do perfil biométrico vocal exige confirmação explícita do senhor. O senhor confirma que deseja apagar o perfil de voz cadastrado no Jarvis?';
         }
 
         return ToolOutcome.failure(confirmationMsg, 'CONFIRMATION_REQUIRED', {
@@ -339,6 +357,8 @@ export class ToolRegistryService {
         return `excluir a nota "${args.title || args.id || 'selecionada'}" do bloco de notas`;
       case 'delete_reminder':
         return `cancelar o lembrete "${args.title || args.id || 'selecionado'}" da agenda`;
+      case 'reset_voiceprint':
+        return 'remover os perfis de biometria vocal do sistema';
       case 'extend_memory':
         return 'estender o histórico de memória por mais 30 dias';
       default:
@@ -1748,6 +1768,82 @@ export class ToolRegistryService {
           );
         }
         return ToolOutcome.failure('Não consegui ler a janela ativa.', 'WINDOW_FAILED');
+      },
+    });
+
+    // === BIOMETRIA VOCAL (Etapa 5.5 - Sub-tarefa 5.5.3) ===
+    this.register({
+      name: 'enroll_voice',
+      description: 'Cadastra ou atualiza o perfil biométrico vocal do Senhor usando a amostra de áudio capturada na sessão.',
+      category: 'sistema',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          profileName: { type: 'string', description: 'Nome do perfil (padrão: "Senhor")' },
+          role: { type: 'string', enum: ['owner', 'guest'], description: 'Função do perfil' },
+        },
+      },
+      execute: async (args, ctx) => {
+        const audioBuf = ctx.lastAudioBuffer;
+        if (!audioBuf || (audioBuf as any).byteLength < 500) {
+          return ToolOutcome.failure('Nenhuma amostra de áudio recente capturada para cadastro biométrico.', 'NO_AUDIO_SAMPLE');
+        }
+        const profileName = args.profileName || 'Senhor';
+        const role = args.role || 'owner';
+        const res = await ctx.electronAPI?.voiceEnroll?.(audioBuf, profileName, role);
+        if (res?.success) {
+          return ToolOutcome.success(
+            `Perfil biométrico vocal de "${profileName}" cadastrado com sucesso, senhor. Amostras fundidas: ${res.profile?.samplesCount || 1}.`,
+            res.profile
+          );
+        }
+        return ToolOutcome.failure(res?.error || 'Falha ao cadastrar biometria vocal.', 'ENROLL_FAILED');
+      },
+    });
+
+    this.register({
+      name: 'verify_voice_status',
+      description: 'Verifica o status atual da biometria vocal, incluindo perfil reconhecido, similaridade e configurações.',
+      category: 'sistema',
+      risk: 'read',
+      requiresConfirmation: false,
+      execute: async (_args, ctx) => {
+        const res = await ctx.electronAPI?.voiceStatus?.();
+        if (res) {
+          const enrolled = res.ownerEnrolled ? 'Configurado (ativo)' : 'Não cadastrado';
+          const lastInfo = res.lastSpeaker ? ` Último locutor identificado: ${res.lastSpeaker} (${Math.round((res.lastScore || 0) * 100)}% de similaridade).` : '';
+          return ToolOutcome.success(
+            `Status da biometria vocal: Motor ${res.engine}, perfil do Senhor: ${enrolled}.${lastInfo} Total de perfis: ${res.profilesCount}.`,
+            res
+          );
+        }
+        return ToolOutcome.failure('Não foi possível obter o status da biometria vocal.', 'STATUS_FAILED');
+      },
+    });
+
+    this.register({
+      name: 'reset_voiceprint',
+      description: 'Remove perfis biométricos de voz cadastrados no sistema.',
+      category: 'sistema',
+      risk: 'write_destructive',
+      requiresConfirmation: 'voice',
+      argsSchema: {
+        type: 'object',
+        properties: {
+          profileId: { type: 'string', description: 'ID do perfil específico para excluir (ou omita para excluir todos)' },
+        },
+      },
+      execute: async (args, ctx) => {
+        const res = await ctx.electronAPI?.voiceReset?.(args.profileId);
+        if (res?.success) {
+          return ToolOutcome.success(
+            `Perfis biométricos de voz removidos com sucesso (${res.deletedCount} removidos).`,
+            res
+          );
+        }
+        return ToolOutcome.failure('Falha ao remover perfis de voz.', 'RESET_FAILED');
       },
     });
   }
