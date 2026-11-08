@@ -1,0 +1,1443 @@
+Command exited with code 0.
+
+Command output:
+
+> jarvis-desktop@1.0.0 test
+> npm run typecheck && npx tsx tests/unit/ambientSttFallback.test.ts && npx tsx tests/unit/appRegistry.test.ts && npx tsx tests/unit/intentNormalization.test.ts && npx tsx tests/unit/memoryPersistenceRanking.test.ts && npx tsx tests/unit/memoryQuarantine.test.ts && npx tsx tests/unit/notesQuarantine.test.ts && npx tsx tests/unit/panelsRouting.test.ts && npx tsx tests/unit/programmingRouting.test.ts && npx tsx tests/unit/saveNoteAutoContent.test.ts && npx tsx tests/unit/saveNoteDeterministic.test.ts && npx tsx tests/unit/sentinelVad.test.ts && npx tsx tests/unit/speakerAuth.test.ts && npx tsx tests/unit/sttReasonAndDiagnose.test.ts && npx tsx tests/unit/systemOne.test.ts && npx tsx tests/unit/toolRegistry.test.ts && npx tsx tests/unit/wakeWordLeakPrevention.test.ts && npx tsx tests/unit/wakeWordMatch.test.ts && npx tsx docs/sdd/test_stage1_security.ts && npx tsx docs/sdd/test_stage2_hotfix.ts && npx tsx docs/sdd/test_stage3_memory.ts && npx tsx docs/sdd/test_stage3_1_patch.ts && npx tsx docs/sdd/test_stage3_2_patch.ts && npx tsx docs/sdd/test_stage3_3_patch.ts && npx tsx docs/sdd/test_stage3_4_patch.ts && npx tsx docs/sdd/test_stage4_observability.ts && npx tsx docs/sdd/test_stage5_registry.ts && npx tsx docs/sdd/test_stage5_5_biometrics_system1.ts
+
+
+> jarvis-desktop@1.0.0 typecheck
+> tsc --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.test.json --noEmit
+
+=== TESTES UNITÁRIOS: STT Ambient Fallback Cloudflare -> Groq (Etapa 4.5 - E3) ===
+
+--- 1. CF ok + vazio -> Groq é chamado com log específico ---
+[STT Ambient] Cloudflare vazio, tentando Groq
+[STT Ambient] Provedor Groq respondeu com sucesso.
+  ✅ [PASS] CF ok + vazio aciona Groq e emite log esperado
+
+--- 2. CF ok + whitespace -> Groq é chamado ---
+[STT Ambient] Cloudflare vazio, tentando Groq
+[STT Ambient] Provedor Groq respondeu com sucesso.
+  ✅ [PASS] CF ok + whitespace aciona Groq
+
+--- 3. CF ok + texto -> Groq NÃO é chamado ---
+[STT Ambient] Provedor Cloudflare respondeu com sucesso.
+  ✅ [PASS] CF ok + texto conclui diretamente sem chamar Groq
+
+--- 4. CF falhou (cooldown) -> Groq é chamado ---
+[STT Ambient] Provedor Cloudflare falhou (cooldown).
+[STT Ambient] Provedor Groq respondeu com sucesso.
+  ✅ [PASS] CF falha aciona fallback para Groq
+
+--- 5. CF ok + vazio, Groq http_429 -> sttRes.ok === true e não incrementa falhas (F3) ---
+[STT Ambient] Cloudflare vazio, tentando Groq
+[STT Ambient] Provedor Groq falhou (http_429).
+  ✅ [PASS] CF ok + vazio e Groq falha mantém ok: true e consecutiveFailures === 0
+
+TODOS OS TESTES DE STT AMBIENT FALLBACK (E3) PASSARAM COM SUCESSO!
+=== TESTES UNITÁRIOS: App Launcher Registry (Etapa 4.4 - D7 / 4.5 - E2) ===
+
+--- 1. Inicialização do Registro com Padrões Seguros ---
+
+--- 2. Busca por Aliases ---
+
+--- 3. Validação Anti-Injeção Estrita ---
+
+--- 4. Execução Estrita com shell: false ---
+(node:30684) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+--- 5. Tratamento de Exit Codes (Explorer vs Outros) ---
+
+--- 6. Confirmação Nativa para App Desabilitado ---
+
+--- 7. App Desconhecido NÃO Cadastra nem Executa (E2.a & g: "porta") ---
+
+--- 8. Roteamento de Intenção Local "abra/abrir/inicie X" ---
+
+--- 9. Blacklist Estrita de Interpretadores Proibidos (E2.b & g) ---
+
+--- 10. Intent "abra X" só vira launch_app se X casar alias do registro (E2.d & g) ---
+
+--- 11. Mesclagem de Padrões sem Sobrescrever Edições do Usuário (E2.e) ---
+
+TODOS OS TESTES DE REGISTRO DE APLICATIVOS (E2) PASSARAM COM SUCESSO!
+=== TESTES UNITÁRIOS: Normalização de Entrada e Roteamento de Intenções (Etapa 4.5 - E1) ===
+
+--- 1. Normalização de Strings com Pontuação e Vocativo ---
+  ✅ [PASS] normalizeIntentPrompt normaliza pontuação, múltiplos espaços e vocativo jarvis
+
+--- 2. Casos Obrigatórios de Roteamento de detectLocalToolIntent (E1) ---
+  ✅ [PASS] "Abra o League of Legends." -> launch_app
+  ✅ [PASS] "Salve isso." -> save_note
+  ✅ [PASS] "Jarvis, salve um texto de teste." -> save_note
+  ✅ [PASS] "Anote nas notas: comprar leite." -> save_note
+  ✅ [PASS] "Abra o bloco de notas." -> show_notes
+
+TODOS OS TESTES DE NORMALIZAÇÃO E ROTEAMENTO (E1) PASSARAM COM SUCESSO!
+(node:30304) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== TESTES UNITÁRIOS: PERSISTÊNCIA E RANKING DE MEMÓRIA (D6) ===
+
+--- 1. Carregamento e Persistência via IPC ---
+[Memory] 2 átomos carregados do disco (userData/jarvis_memory.json).
+[Memory] 2 átomos carregados do disco (userData/jarvis_memory.json).
+  ✅ [PASS] Carregou átomos do armazenamento principal
+  ✅ [PASS] Átomo "pref_cafe" recuperado com sucesso
+  ✅ [PASS] Salvamento disparado no processo principal (memorySave)
+  ✅ [PASS] Novo átomo persistido no disco via IPC
+
+--- 2. Migração única de localStorage -> disco ---
+[Memory] Migração única concluída: localStorage -> userData/jarvis_memory.json.
+[Memory] Migração única concluída: localStorage -> userData/jarvis_memory.json.
+  ✅ [PASS] Dados do localStorage migrados e gravados no disco via IPC
+  ✅ [PASS] Átomo legado "legado_autor" migrado
+  ✅ [PASS] Chave legada do localStorage removida após migração
+
+--- 3. Ranking por termos em comum + Pinned ---
+[Memory] injetados=4 de 4
+  ✅ [PASS] Fato de café injetado no prompt para consulta sobre café
+  ✅ [PASS] Fato fixado sempre incluído no bloco permanente
+[Memory] injetados=4 de 4
+  ✅ [PASS] Fato de python injetado no prompt para consulta sobre python
+
+--- 4. Teto de Caracteres (2500 chars) e Log de Injeção ---
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_12" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_13" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_14" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_15" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_16" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_17" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_18" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_19" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_20" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_21" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_22" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_23" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_24" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_25" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_26" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_27" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_28" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_29" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_30" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_31" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_32" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_33" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_34" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_35" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_36" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_37" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_38" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_39" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "fato_longo_11" para nova chave "fato_longo_40" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[Memory] injetados=15 de 15
+  ✅ [PASS] Bloco de memória gerado
+  ✅ [PASS] Respeitou teto de caracteres (atual: 2048 chars <= 2600 chars)
+  ✅ [PASS] Contém seção permanente
+
+--- 5. executeOsTool save_memory com log ---
+[Memory] Migração única concluída: localStorage -> userData/jarvis_memory.json.
+[Tool] save_memory ok=true errorCode=none argsChars=74
+  ✅ [PASS] save_memory executado com sucesso (ok: true)
+  ✅ [PASS] Mensagem confirma salvamento na memória
+
+--- 6. Ausência de dual-write em saveLocal (E6) ---
+  ✅ [PASS] saveLocal NÃO deve mais gravar em localStorage (dual-write removido)!
+  ✅ [PASS] saveLocal persiste exclusivamente no disco via IPC, sem dual-write
+
+--- 7. Limite de Caracteres do Fato (400 chars) (E6) ---
+  ✅ [PASS] Átomo deve ter sido inserido
+  ✅ [PASS] Fato de 350 chars NÃO deve ser truncado em 160 chars!
+  ✅ [PASS] Átomo deve ter sido inserido
+  ✅ [PASS] Fato que excede 400 chars é truncado exatamente em 400 chars (e não 160)!
+  ✅ [PASS] Limite de caracteres do fato foi expandido para 400 caracteres com sucesso
+
+--- 8. Fato explícito "lembre que X" sobrevive a reinício (E6) ---
+  ✅ [PASS] Deve detectar intenção de gravação de memória
+  ✅ [PASS] toolName deve ser save_memory
+[Tool] save_memory ok=true errorCode=none argsChars=96
+  ✅ [PASS] save_memory executado com sucesso
+  ✅ [PASS] Dados foram salvos no disco
+[Memory] 10 átomos carregados do disco (userData/jarvis_memory.json).
+[Memory] 10 átomos carregados do disco (userData/jarvis_memory.json).
+  ✅ [PASS] Fato explícito DEVE sobreviver ao reinício e ser carregado do disco!
+  ✅ [PASS] source deve ser explicit
+  ✅ [PASS] pinned deve ser true
+  ✅ [PASS] Fato explícito "lembre que X" sobrevive a reinício e é recarregado do disco
+
+--- 6. Bloqueio de gravação antes do load resolver (F4) ---
+  ✅ [PASS] isLoaded deve ser false enquanto o load estiver pendente
+  ✅ [PASS] memorySave NÃO deve ser chamado antes do load resolver (gravação bloqueada)
+  ✅ [PASS] Nenhum dado salvo em disco antes do load
+[Memory] 2 átomos carregados do disco (userData/jarvis_memory.json).
+(node:6792) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✅ [PASS] isLoaded deve ser true após load resolver
+  ✅ [PASS] memorySave deve ser disparado após o load resolver com o save pendente
+  ✅ [PASS] Disco preservou átomo preexistente (não foi sobrescrito por sementes)
+  ✅ [PASS] Átomo inserido durante a pendência foi incluído com sucesso no salvamento
+  ✅ [PASS] upsertAtom antes do load resolver não sobrescreve o disco
+
+============================================================
+🎉 TODOS OS TESTES DE PERSISTÊNCIA E RANKING (E6) PASSARAM!
+============================================================
+=== TESTES UNITÁRIOS: Quarentena de Memória Corrompida e Escrita Atômica (Etapa 4.6 - G1) ===
+
+--- 1. Arquivo Inexistente ---
+  ✅ [PASS] Arquivo inexistente retorna needMigration: true e data: null
+
+--- 2. Escrita Atômica Saudável e Leitura Íntegra ---
+  ✅ [PASS] Dados salvos e recuperados atomicamente com sucesso
+
+--- 3. JSON Corrompido: Quarentena e Nenhum Overwrite (G1) ---
+  ✅ [PASS] Arquivo corrompido movido para quarentena sem exceção não tratada
+[Memory] Memória em disco corrompida e movida para quarentena. Iniciando com sementes padrão.
+[Memory] Memória em disco corrompida e movida para quarentena. Iniciando com sementes padrão.
+  ✅ [PASS] Serviço reinicializado com sementes e quarentena protegida contra overwrite
+
+--- 4. Save Interrompido Não Deixa Arquivo Truncado (G1) ---
+[Memory IPC] Erro ao salvar memória no disco: Falha simulada durante escrita no arquivo temporário
+  ✅ [PASS] Save interrompido manteve jarvis_memory.json 100% íntegro e sem truncamento
+
+TODOS OS TESTES DE QUARENTENA E ESCRITA ATÔMICA DE MEMÓRIA (G1) PASSARAM COM SUCESSO!
+
+(node:27032) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== TESTES UNITÁRIOS: Quarentena de Arquivo Corrompido em Notes (Etapa 4.5 - E4) ===
+
+--- 1. Arquivo Inexistente ---
+  ✅ [PASS] Arquivo inexistente retorna array vazio
+
+--- 2. Arquivo com JSON Válido ---
+  ✅ [PASS] JSON válido carregado com sucesso
+
+--- 3. JSON Corrompido: Quarentena e Inicialização Limpa ---
+  ✅ [PASS] Arquivo corrompido foi movido para quarentena e lista vazia foi iniciada
+
+--- 4. Gravação pós-quarentena cria novo arquivo limpo ---
+  ✅ [PASS] Gravação pós-quarentena funciona perfeitamente
+
+TODOS OS TESTES DE QUARENTENA DE NOTAS (E4) PASSARAM COM SUCESSO!
+=== TESTES UNITÁRIOS: ROTEAMENTO DE PAINÉIS E CONFIRMAÇÃO ACK (A4) ===
+
+--- 1. Roteamento de Notas: abrir/mostrar/ver vs ler/dizer/falar ---
+  ✅ [PASS] "abra as minhas notas" acionou show_notes com sucesso
+  ✅ [PASS] "mostre as minhas notas" acionou show_notes com sucesso
+  ✅ [PASS] "abrir as minhas notas" acionou show_notes com sucesso
+  ✅ [PASS] "mostre minhas notas" acionou show_notes com sucesso
+  ✅ [PASS] "ver minhas notas" acionou show_notes com sucesso
+  ✅ [PASS] "listar minhas notas" acionou show_notes com sucesso
+  ✅ [PASS] "abra o bloco de notas" acionou show_notes com sucesso
+  ✅ [PASS] "mostre o painel de notas rápidas" acionou show_notes com sucesso
+  ✅ [PASS] "leia as minhas notas" acionou list_notes com sucesso
+  ✅ [PASS] "diga minhas notas" acionou list_notes com sucesso
+  ✅ [PASS] "fale as notas" acionou list_notes com sucesso
+  ✅ [PASS] "leia o bloco de notas" acionou list_notes com sucesso
+
+--- 2. Roteamento de Lembretes/Agenda: abrir/mostrar vs ler/dizer/falar ---
+  ✅ [PASS] "mostre os lembretes" acionou show_reminders com sucesso
+  ✅ [PASS] "abra a agenda" acionou show_reminders com sucesso
+  ✅ [PASS] "abrir os lembretes" acionou show_reminders com sucesso
+  ✅ [PASS] "mostre os meus compromissos" acionou show_reminders com sucesso
+  ✅ [PASS] "quais são os meus lembretes" acionou show_reminders com sucesso
+  ✅ [PASS] "ver a agenda" acionou show_reminders com sucesso
+  ✅ [PASS] "abrir o painel da agenda" acionou show_reminders com sucesso
+  ✅ [PASS] "leia os lembretes" acionou list_reminders com sucesso
+  ✅ [PASS] "diga os meus compromissos" acionou list_reminders com sucesso
+  ✅ [PASS] "fale a agenda" acionou list_reminders com sucesso
+  ✅ [PASS] "tem algum lembrete" acionou list_reminders com sucesso
+
+--- 3. Promoção automática de list_* para show_* no executeOsTool ---
+(node:25012) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[Tool] show_notes ok=true errorCode=none argsChars=2
+  ✅ [PASS] list_notes promovido para show_notes executou openNotesPanel
+  ✅ [PASS] Retornou ok: true
+  ✅ [PASS] Mensagem confirma abertura do painel
+[Tool] show_reminders ok=true errorCode=none argsChars=2
+  ✅ [PASS] list_reminders promovido para show_reminders executou openRemindersPanel
+  ✅ [PASS] Retornou ok: true
+  ✅ [PASS] Mensagem confirma abertura do painel de agenda
+
+--- 4. Falha quando o painel não confirma abertura ---
+[Tool] show_notes ok=false errorCode=PANEL_OPEN_FAILED argsChars=2
+  ✅ [PASS] Sem confirmação ACK do painel, retorna ok: false
+  ✅ [PASS] errorCode é PANEL_OPEN_FAILED
+
+============================================================
+🎉 TODOS OS TESTES DE ROTEAMENTO DE PAINÉIS (A4) PASSARAM!
+============================================================
+=== TESTES UNITÁRIOS: DÚVIDAS DE PROGRAMAÇÃO E APINEX (B2) ===
+
+--- 1. Detecção de Intenção de Programação ---
+  ✅ [PASS] Detectou programação em: "como fazer uma função recursiva em typescript?"
+  ✅ [PASS] Detectou programação em: "escreva um script python para ordenar uma lista"
+  ✅ [PASS] Detectou programação em: "qual o erro neste código: ```const a = 1;```?"
+  ✅ [PASS] Detectou programação em: "como criar uma query sql com inner join?"
+  ✅ [PASS] Detectou programação em: "me ajuda a resolver um bug no react"
+  ✅ [PASS] Detectou programação em: "como implementar um endpoint no node express?"
+  ✅ [PASS] Detectou programação em: "por que dá erro neste algoritmo de ordenação?"
+  ✅ [PASS] Detectou programação em: "refatore esta classe em c#"
+  ✅ [PASS] NÃO detectou falso positivo em: "qual a previsão do tempo para amanhã?"
+  ✅ [PASS] NÃO detectou falso positivo em: "que horas são?"
+  ✅ [PASS] NÃO detectou falso positivo em: "salve um texto de teste"
+  ✅ [PASS] NÃO detectou falso positivo em: "abra o google chrome"
+  ✅ [PASS] NÃO detectou falso positivo em: "adicione um lembrete para beber água às 15 horas"
+  ✅ [PASS] NÃO detectou falso positivo em: "pesquise receita de bolo de fubá"
+
+--- 2. Sanitização de Código Markdown para TTS ---
+  ✅ [PASS] TTS NÃO contém linha de definição de função em python
+  ✅ [PASS] TTS NÃO contém corpo de código
+  ✅ [PASS] TTS contém frase elegante informando que o código foi exibido no painel
+  ✅ [PASS] TTS preserva explicação textual complementar
+
+--- 3. Verificação de Parâmetros de Chamada ao Apinex ---
+[Memory] injetados=8 de 8
+[PromptBuilder] identity=540ch tools=6921ch rules=2819ch dynamic=782ch -> total=11062ch (cortes de ferramentas: 0)
+[Jarvis] Chaves ElevenLabs ausentes.
+[Jarvis] Acionando motor prioritário Apinex AI (free/qwen-3.8-max, maxTokens=4096)...
+[Contexto] histórico=0 msgs
+[Memory] injetados=8 de 8
+[PromptBuilder] identity=540ch tools=6921ch rules=2819ch dynamic=782ch -> total=11062ch (cortes de ferramentas: 0)
+[Jarvis] Transmitindo via Apinex (modelo: free/qwen-3.8-max, maxTokens=4096) com prompt ultra-comprimido...
+(node:908) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[PERF] 1º Token LLM: 91.2ms (Modo Texto)
+[Jarvis] Chaves ElevenLabs ausentes.
+[Jarvis] WS expirou durante tool — reconectando para streaming...
+[Jarvis] Chaves ElevenLabs ausentes.
+  ✅ [PASS] Modelo de código enviado ao Apinex é free/qwen-3.8-max (atual: free/qwen-3.8-max)
+  ✅ [PASS] maxTokens >= 1500 (atual: 4096)
+  ✅ [PASS] Código completo recebido e preservado no fullText para renderização no HUD
+
+============================================================
+🎉 TODOS OS TESTES DE PROGRAMAÇÃO E APINEX (B2) PASSARAM!
+============================================================
+=== TESTES UNITÁRIOS: SAVE_NOTE COM GERAÇÃO AUTOMÁTICA E LOG (A5) ===
+
+--- 1. Reprodução com log: "salve um texto de teste" ---
+[WorkingMemory] Conteúdo recente armazenado: "Texto de teste" (61 chars, kind=note)
+[Tool] save_note ok=true errorCode=none argsChars=26
+  ✅ [PASS] Caso 1: outcome1.ok === true
+  ✅ [PASS] Caso 1: Nota foi salva via notesCreate
+  ✅ [PASS] Caso 1: Título correto
+  ✅ [PASS] Caso 1: Conteúdo gerado e preenchido na nota
+  ✅ [PASS] Caso 1: Mensagem confirma salvamento
+
+--- 2. Reprodução com log: "salve uma receita de bolo" ---
+[WorkingMemory] Conteúdo recente armazenado: "Receita de bolo" (153 chars, kind=recipe)
+[Tool] save_note ok=true errorCode=none argsChars=43
+  ✅ [PASS] Caso 2: outcome2.ok === true
+  ✅ [PASS] Caso 2: Nota de receita salva via notesCreate
+  ✅ [PASS] Caso 2: Título correto
+  ✅ [PASS] Caso 2: kind === recipe
+  ✅ [PASS] Caso 2: Conteúdo da receita gerado e preenchido
+  ✅ [PASS] Caso 2: Mensagem confirma salvamento
+
+--- 3. save_note sem tema nem conteúdo -> EMPTY_CONTENT ---
+[Tool] save_note ok=false errorCode=EMPTY_CONTENT argsChars=2
+  ✅ [PASS] Caso 3: outcome3.ok === false
+  ✅ [PASS] Caso 3: errorCode === EMPTY_CONTENT
+  ✅ [PASS] Caso 3: Mensagem informa que não salvou
+
+--- 4. Falha na gravação do backend (notesCreate erro) ---
+[Tool] save_note ok=false errorCode=SAVE_FAILED argsChars=26
+  ✅ [PASS] Caso 4: outcome4.ok === false
+  ✅ [PASS] Caso 4: errorCode === SAVE_FAILED
+  ✅ [PASS] Caso 4: Mensagem reporta erro
+
+============================================================
+🎉 TODOS OS TESTES DE SAVE_NOTE COM AUTO-GERAÇÃO PASSARAM!
+============================================================
+(node:20364) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== TESTES UNITÁRIOS: SAVE_NOTE DETERMINÍSTICO E RE-LEITURA NO DISCO (D5) ===
+
+--- 1. Intenção determinística em detectLocalToolIntent ---
+  ✅ [PASS] Frase "salve isso" detectada
+  ✅ [PASS] Frase "salve isso" roteada para save_note
+  ✅ [PASS] Frase "salve isso" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "salva isso" detectada
+  ✅ [PASS] Frase "salva isso" roteada para save_note
+  ✅ [PASS] Frase "salva isso" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "salvar isso" detectada
+  ✅ [PASS] Frase "salvar isso" roteada para save_note
+  ✅ [PASS] Frase "salvar isso" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "salve isso nas notas" detectada
+  ✅ [PASS] Frase "salve isso nas notas" roteada para save_note
+  ✅ [PASS] Frase "salve isso nas notas" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "salva isso na nota" detectada
+  ✅ [PASS] Frase "salva isso na nota" roteada para save_note
+  ✅ [PASS] Frase "salva isso na nota" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "anote isso no bloco" detectada
+  ✅ [PASS] Frase "anote isso no bloco" roteada para save_note
+  ✅ [PASS] Frase "anote isso no bloco" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "anota isso no bloco de notas" detectada
+  ✅ [PASS] Frase "anota isso no bloco de notas" roteada para save_note
+  ✅ [PASS] Frase "anota isso no bloco de notas" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "guarde isso" detectada
+  ✅ [PASS] Frase "guarde isso" roteada para save_note
+  ✅ [PASS] Frase "guarde isso" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "guarda isso nas notas" detectada
+  ✅ [PASS] Frase "guarda isso nas notas" roteada para save_note
+  ✅ [PASS] Frase "guarda isso nas notas" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "registre isso" detectada
+  ✅ [PASS] Frase "registre isso" roteada para save_note
+  ✅ [PASS] Frase "registre isso" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "registra isso" detectada
+  ✅ [PASS] Frase "registra isso" roteada para save_note
+  ✅ [PASS] Frase "registra isso" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "salve nas notas" detectada
+  ✅ [PASS] Frase "salve nas notas" roteada para save_note
+  ✅ [PASS] Frase "salve nas notas" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase "guarde nas notas" detectada
+  ✅ [PASS] Frase "guarde nas notas" roteada para save_note
+  ✅ [PASS] Frase "guarde nas notas" tem flag useLastContent: 'true'
+  ✅ [PASS] Frase de receita "salve uma receita de bolo" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Kind é recipe
+  ✅ [PASS] Topic "receita de bolo" contém "receita de bolo"
+  ✅ [PASS] Frase de receita "salve a receita de bolo de cenoura" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Kind é recipe
+  ✅ [PASS] Topic "receita de bolo de cenoura" contém "receita de bolo de cenoura"
+  ✅ [PASS] Frase de receita "anote a receita de risoto" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Kind é recipe
+  ✅ [PASS] Topic "receita de risoto" contém "receita de risoto"
+  ✅ [PASS] Frase de receita "guarde receita de torta de maçã" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Kind é recipe
+  ✅ [PASS] Topic "receita de torta de maçã" contém "receita de torta de maçã"
+  ✅ [PASS] Frase de receita "registre a receita de pão caseiro" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Kind é recipe
+  ✅ [PASS] Topic "receita de pão caseiro" contém "receita de pão caseiro"
+  ✅ [PASS] Frase de texto "salve um texto de teste" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Topic "Texto de teste" contém "Texto de teste"
+  ✅ [PASS] Frase de texto "salve o texto de teste" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Topic "Texto de teste" contém "Texto de teste"
+  ✅ [PASS] Frase de texto "guarde um texto sobre inteligência artificial" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Topic "inteligência artificial" contém "inteligência artificial"
+  ✅ [PASS] Frase de texto "registre um artigo sobre automação" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Topic "automação" contém "automação"
+  ✅ [PASS] Frase explícita "anote nas notas: comprar leite" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Conteúdo explícito "comprar leite" === "comprar leite"
+  ✅ [PASS] Frase explícita "salve na nota: comprar café" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Conteúdo explícito "comprar café" === "comprar café"
+  ✅ [PASS] Frase explícita "guarde nas notas que preciso viajar amanhã" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Conteúdo explícito "preciso viajar amanhã" === "preciso viajar amanhã"
+  ✅ [PASS] Frase explícita "registre uma nota: reunião às 15 horas" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Conteúdo explícito "reunião às 15 horas" === "reunião às 15 horas"
+  ✅ [PASS] Frase explícita "anota: comprar ovos" detectada
+  ✅ [PASS] Roteada para save_note
+  ✅ [PASS] Conteúdo explícito "comprar ovos" === "comprar ovos"
+
+--- 2. Re-leitura de verificação em jarvis_notes.json após gravar ---
+[WorkingMemory] Conteúdo recente armazenado: "Nota Teste 1" (29 chars, kind=note)
+[Tool] save_note ok=true errorCode=none argsChars=66
+  ✅ [PASS] Gravação confirmada com ok: true
+  ✅ [PASS] Mensagem confirma salvamento com "salva"
+[Tool] save_note ok=false errorCode=PERSISTENCE_VERIFICATION_FAILED argsChars=80
+  ✅ [PASS] Sem confirmação na re-leitura, outcome.ok === false
+  ✅ [PASS] Retorna errorCode PERSISTENCE_VERIFICATION_FAILED
+  ✅ [PASS] NÃO afirma que salvou
+
+============================================================
+🎉 TODOS OS TESTES DE SAVE_NOTE DETERMINÍSTICO (D5) PASSARAM!
+============================================================
+(node:22968) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== TESTES UNITÁRIOS: SENTINEL VAD STATE MACHINE (A1) ===
+
+--- TESTE 1: Envelope de "Jarvis" (~600ms com 2 quedas curtas) ---
+  ✅ [PASS] Silêncio inicial não ativa fala
+  ✅ [PASS] Sílaba "Jar" ativa hasSpokenInSentinel
+  ✅ [PASS] NUNCA zera hasSpokenInSentinel no primeiro tick baixo (histerese ativa)
+  ✅ [PASS] Continua ativo durante segunda oscilação curta
+  ✅ [PASS] Permanece retido durante os primeiros 100ms de silêncio
+  ✅ [PASS] Permanece retido aos 200ms de silêncio
+  ✅ [PASS] onSpeechValid foi disparado com sucesso
+  ✅ [PASS] Duração estimada da fala foi de 600ms (esperado 600ms)
+  ✅ [PASS] Nenhum descarte indevido ocorreu
+  ✅ [PASS] Estado resetado para repouso após confirmação de envio
+
+--- TESTE 2: Ruído transitório muito curto (<250ms) ---
+  ✅ [PASS] Ruído curto NÃO dispara envio para API
+  ✅ [PASS] Ruído curto é descartado localmente com motivo="curto"
+
+--- TESTE 3: Som excessivamente longo (>5500ms) ---
+  ✅ [PASS] Som muito longo NÃO dispara envio para API
+  ✅ [PASS] Som longo é descartado localmente com motivo="longo"
+
+============================================================
+🎉 TODOS OS TESTES DA MÁQUINA DE ESTADOS VAD (A1) PASSARAM!
+============================================================
+
+--- INICIANDO TESTES UNITÁRIOS DE BIOMETRIA VOCAL (SpeakerAuth) ---
+[1] Primitivos Matemáticos (L2 & Cosine Similarity)
+  ✓ Vetor normalizado possui norma L2 unitária
+  ✓ Vetores idênticos têm similaridade de cosseno 1.0
+  ✓ Vetores opostos têm similaridade de cosseno -1.0
+[2] Extração Acústica e Embedding 192d
+  ✓ Amostras PCM extraídas corretamente (9600 amostras)
+  ✓ Embedding possui exatamente 192 dimensões (obtido: 192)
+  ✓ Embedding espectral gerado é L2-normalizado
+[3] Comparação Acústica (Senhor vs Outro)
+    Score Senhor (amostra 1 x 2): 1.000
+    Score Impostor (Senhor x Outro): 0.419
+  ✓ Duas amostras do mesmo locutor têm similaridade >= 0.80 (obtido: 1.000)
+  ✓ Amostras de locutores distintos têm similaridade < 0.60 (obtido: 0.419)
+[4] Motor SpeakerAuth: Enrollment e Verification
+  ✓ ownerEnrolled é false antes de cadastrar
+  ✓ verifySpeaker reporta ownerEnrolled false em bootstrap
+  ✓ verifySpeaker opera em modo permissivo se nenhum perfil cadastrado
+  ✓ Cadastro da amostra biométrica do Senhor bem-sucedido
+  ✓ samplesCount do perfil é 1
+  ✓ Segundo cadastro do Senhor funde no centroide
+  ✓ samplesCount do perfil atualizado para 2
+  ✓ Locutor legítimo verificado com sucesso (score: 1)
+  ✓ Nome do locutor identificado é "Senhor"
+  ✓ Score de similaridade atende ao limiar padrão de 0.78
+  ✓ Impostor bloqueado com sucesso (score: 0.42)
+  ✓ Score do impostor é inferior ao limiar
+[5] Quarentena e Persistência Atômica
+[SpeakerAuth] Arquivo de biometria corrompido! Quarentena: C:\Users\willbio\AppData\Local\Temp\jarvis-voice-test-d1Nr3Q\jarvis_voiceprints.corrupt-1794120836562.json Expected double-quoted property name in JSON at position 23 (line 1 column 24)
+  ✓ Motor inicia limpo após quarentena
+  ✓ Arquivo corrompido foi movido para quarentena (jarvis_voiceprints.corrupt-1794120836562.json)
+[6] Proteção no ToolRegistry com BIOMETRIC_MISMATCH
+  ✓ purge_memory bloqueada para locutor não verificado
+  ✓ Código de erro é BIOMETRIC_MISMATCH (obtido: BIOMETRIC_MISMATCH)
+  ✓ Mensagem informa recusa biométrica
+  ✓ write_file bloqueada para locutor não verificado
+  ✓ write_file retorna BIOMETRIC_MISMATCH
+[ChatHistoryService] Ciclo de memória renovado por mais 30 dias.
+[ChatHistoryService] Limpeza concluída: 0 mensagens antigas removidas.
+  ✓ Locutor verificado não recebe BIOMETRIC_MISMATCH
+  ✓ Ferramenta de leitura (read) não sofre bloqueio biométrico
+[7] Novas Ferramentas no ToolRegistry (enroll_voice, verify_voice_status, reset_voiceprint)
+  ✓ enroll_voice está registrada no registry
+  ✓ verify_voice_status está registrada no registry
+  ✓ reset_voiceprint está registrada no registry
+  ✓ reset_voiceprint classificada como write_destructive
+  ✓ reset_voiceprint exige confirmação por voz
+
+✅ TODOS OS TESTES UNITÁRIOS DE BIOMETRIA VOCAL FORAM APROVADOS!
+(node:21020) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== TESTES UNITÁRIOS: STT ESTRUTURADO E DIAGNÓSTICO REAL (A3) ===
+
+--- 1. Transcrição vazia (silêncio) não é falha no contador real ---
+  ✅ [PASS] Estado inicial ok: true
+  ✅ [PASS] Estado inicial com 0 falhas
+  ✅ [PASS] Contador real acumulou 3 falhas consecutivas
+  ✅ [PASS] Estado marcado como ok: false durante falhas
+  ✅ [PASS] Reason registrado como cooldown
+  ✅ [PASS] Transcrição vazia de silêncio possui ok: true no estado real
+  ✅ [PASS] Transcrição vazia (silêncio) ZERA o contador de falhas consecutivas ambient
+  ✅ [PASS] Provedor atualizado corretamente para groq
+
+--- 2. Diagnóstico de escuta surda usando reason real ---
+  ✅ [PASS] Detectou falha
+  ✅ [PASS] Causa provável cita cooldown Cloudflare diretamente (atual: "escuta em segundo plano surda: STT indisponível (cooldown Cloudflare).")
+  ✅ [PASS] Causa provável cita 429 Groq diretamente (atual: "escuta em segundo plano surda: STT indisponível (429 Groq).")
+  ✅ [PASS] Causa provável cita chave ausente diretamente (atual: "escuta em segundo plano surda: STT indisponível (chave ausente).")
+  ✅ [PASS] Após recuperação com ok: true, diagnóstico não reporta mais falha de STT ambient
+
+--- 3. Validação de mic vs microfone vs palavras normais ---
+  ✅ [PASS] Mensagem contendo sub-palavra "Error: dynamic linking failed with code 1" NÃO foi diagnosticada como microfone
+  ✅ [PASS] Mensagem contendo sub-palavra "comic reader component crashed with permission denied" NÃO foi diagnosticada como microfone
+  ✅ [PASS] Mensagem contendo sub-palavra "microservices gateway permission denied" NÃO foi diagnosticada como microfone
+  ✅ [PASS] Mensagem contendo sub-palavra "academic paper permission denied" NÃO foi diagnosticada como microfone
+  ✅ [PASS] Mensagem com termo real de microfone "permissão do mic foi negada pelo usuário" foi diagnosticada corretamente como microfone
+  ✅ [PASS] Mensagem com termo real de microfone "acesso ao mic bloqueado no sistema operacional" foi diagnosticada corretamente como microfone
+  ✅ [PASS] Mensagem com termo real de microfone "NotAllowedError: permission denied to audio capture" foi diagnosticada corretamente como microfone
+  ✅ [PASS] Mensagem com termo real de microfone "microfone bloqueado nas configurações de privacidade" foi diagnosticada corretamente como microfone
+
+============================================================
+🎉 TODOS OS TESTES DE STT E DIAGNÓSTICO (A3) PASSARAM!
+============================================================
+
+--- INICIANDO TESTES UNITÁRIOS DO SISTEMA 1 (LAYA) ---
+[1] Operador Noul(state, question)
+  ✓ Noul detecta afirmação como true
+  ✓ Probabilidade afirmativa alta (obtido: 0.95)
+  ✓ Latência do Noul < 50ms (obtido: 0ms)
+  ✓ Noul detecta negação como false
+  ✓ Probabilidade negativa alta (obtido: 0.95)
+  ✓ Noul detecta necessidade de busca em tempo real
+  ✓ Probabilidade de tempo real alta (obtido: 0.98)
+  ✓ Noul detecta que conceito estável não necessita de busca na web
+  ✓ Probabilidade de não-busca alta (obtido: 0.96)
+[2] Operador Choice(state, choices)
+  ✓ Choice seleciona chat_llm para pergunta técnica (obtido: chat_llm)
+  ✓ Confiança de chat_llm calibrada (obtido: 0.9)
+  ✓ Latência do Choice < 50ms (obtido: 0ms)
+  ✓ Choice seleciona search_web para busca explícita (obtido: search_web)
+[3] Operador Score(state, rubric)
+  ✓ Score de relevância adequado (obtido: 0.5)
+  ✓ Latência do Score < 50ms (obtido: 0ms)
+[4] Resolução do Diagnóstico D7 em decideToolRoute()
+  ✓ Query "o que é um closure em JS?" roteada para 'chat_llm' (obtido: chat_llm)
+  ✓ Query "o que é um closure em JS?" tem needsWebSearch = false
+  ✓ Latência de decisão < 50ms (0ms)
+  ✓ Query "como funciona recursão?" roteada para 'chat_llm' (obtido: chat_llm)
+  ✓ Query "como funciona recursão?" tem needsWebSearch = false
+  ✓ Latência de decisão < 50ms (0ms)
+  ✓ Query "o que é hoisting em javascript?" roteada para 'chat_llm' (obtido: chat_llm)
+  ✓ Query "o que é hoisting em javascript?" tem needsWebSearch = false
+  ✓ Latência de decisão < 50ms (0ms)
+  ✓ Query "qual o conceito de debounce e throttle?" roteada para 'chat_llm' (obtido: chat_llm)
+  ✓ Query "qual o conceito de debounce e throttle?" tem needsWebSearch = false
+  ✓ Latência de decisão < 50ms (0ms)
+  ✓ Query "quem foi Alan Turing?" roteada para 'chat_llm' (obtido: chat_llm)
+  ✓ Query "quem foi Alan Turing?" tem needsWebSearch = false
+  ✓ Latência de decisão < 50ms (0ms)
+  ✓ Query "explique o que é polimorfismo em orientação a objetos" roteada para 'chat_llm' (obtido: chat_llm)
+  ✓ Query "explique o que é polimorfismo em orientação a objetos" tem needsWebSearch = false
+  ✓ Latência de decisão < 50ms (0ms)
+  ✓ Query "o que é uma promise em typescript?" roteada para 'chat_llm' (obtido: chat_llm)
+  ✓ Query "o que é uma promise em typescript?" tem needsWebSearch = false
+  ✓ Latência de decisão < 50ms (0ms)
+  ✓ Query "cotação do dólar hoje" roteada para 'search_web' (obtido: search_web)
+  ✓ Query "cotação do dólar hoje" tem needsWebSearch = true
+  ✓ Query "qual a previsão do tempo para amanhã?" roteada para 'search_web' (obtido: search_web)
+  ✓ Query "qual a previsão do tempo para amanhã?" tem needsWebSearch = true
+  ✓ Query "notícias de agora sobre tecnologia" roteada para 'search_web' (obtido: search_web)
+  ✓ Query "notícias de agora sobre tecnologia" tem needsWebSearch = true
+  ✓ Query "quem ganhou o jogo de ontem?" roteada para 'search_web' (obtido: search_web)
+  ✓ Query "quem ganhou o jogo de ontem?" tem needsWebSearch = true
+  ✓ Query "pesquise na internet o resultado do jogo" roteada para 'search_web' (obtido: search_web)
+  ✓ Query "pesquise na internet o resultado do jogo" tem needsWebSearch = true
+[5] Integração com detectLocalToolIntent sem Regressões
+  ✓ D7 Corrigido: "o que é um closure em JS?" não vira search_web no detectLocalToolIntent (retorna null para ir ao LLM)
+  ✓ D7 Corrigido: "como funciona recursão?" não vira search_web
+  ✓ Busca legítima em tempo real aciona search_web normalmente
+  ✓ Fast-path get_system_time intacto
+  ✓ Fast-path show_notes intacto
+  ✓ Fast-path set_mode intacto
+[6] Status do Motor Sistema 1
+  ✓ Total de chamadas computadas (19)
+  ✓ Média de latência < 50ms (obtido: 0.1ms)
+    Total de chamadas: 19, Latência média: 0.1ms
+
+✅ TODOS OS TESTES UNITÁRIOS DO SISTEMA 1 FORAM APROVADOS!
+(node:21296) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== TESTES UNITÁRIOS: ToolRegistry e Matriz de Risco (Etapa 5 - T3) ===
+
+--- 1. Registro e Consulta de Ferramentas ---
+  ✅ [PASS] 43 ferramentas cadastradas no ToolRegistry
+  ✅ [PASS] Todas as 34 ferramentas essenciais e novas cadastradas
+
+--- 2. Validação de Argumentos por JSON Schema ---
+  ✅ [PASS] Parâmetro obrigatório ausente bloqueado com MISSING_PARAM
+  ✅ [PASS] Valor fora de enum rejeitado com INVALID_PARAM
+  ✅ [PASS] Ferramenta desconhecida rejeitada com UNKNOWN_TOOL
+
+--- 3. Matriz de Risco e Confirmação por Voz ---
+  ✅ [PASS] Matriz de risco atribuída corretamente às ferramentas destrutivas
+  ✅ [PASS] write_file não confirmado armazena pendingConfirmation e exige autorização
+  ✅ [PASS] isConfirmationAffirmative detecta afirmações e ignora outras frases
+  ✅ [PASS] isConfirmationNegative detecta recusas e cancelamentos
+  ✅ [PASS] executePendingConfirmation executou write_file após confirmação e limpou pendência
+
+--- 4. purge_memory com Confirmação por Voz ---
+  ✅ [PASS] purge_memory suspenso aguardando confirmação explícita
+  ✅ [PASS] purge_memory executado com sucesso após confirmação
+  ✅ [PASS] clearPendingConfirmation descarta ação pendente com sucesso
+
+--- 5. Novas Ferramentas de Notas (search, update, delete) ---
+  ✅ [PASS] search_notes localizou a receita de bolo de laranja
+  ✅ [PASS] update_note atualizou o título da nota
+  ✅ [PASS] delete_note excluiu a nota n2 após confirmação vocal
+
+--- 6. Novas Ferramentas de Agenda (update, delete) ---
+  ✅ [PASS] update_reminder atualizou o compromisso
+  ✅ [PASS] delete_reminder removeu o lembrete após confirmação
+
+--- 7. recall_last_content ---
+[WorkingMemory] Conteúdo recente armazenado: "Pão de Queijo" (42 chars, kind=recipe)
+  ✅ [PASS] recall_last_content recuperou o conteúdo da workingMemory com sucesso
+
+--- 8. fetch_url e Proteção Anti-SSRF ---
+  ✅ [PASS] fetch_url bloqueou endereço IP privado local (anti-SSRF)
+  ✅ [PASS] fetch_url retornou texto de página web pública
+
+--- 9. Geração Dinâmica de Capacidades para o Prompt ---
+  ✅ [PASS] generateCapabilitiesPrompt gera documentação dinâmica de todas as ferramentas
+
+============================================================
+🎉 TODOS OS TESTES UNITÁRIOS DO TOOLREGISTRY PASSARAM COM SUCESSO!
+============================================================
+
+(node:23516) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== TESTES UNITÁRIOS: Prevenção de Memory Leak em Web Audio (Etapa 4.4 - D8) ===
+
+--- 1. Inicialização e criação de nós de áudio ---
+[WakeWord] Microfone reconectado, iniciando loop de análise...
+[WakeWord] Sentinela ativo (tick loop iniciado).
+--- 2. Chamada de pause() desconecta source e analyser ---
+--- 3. Chamada de resume() recria nós sem reutilizar os antigos descartados ---
+[WakeWord] Microfone reconectado, iniciando loop de análise...
+[WakeWord] Sentinela ativo (tick loop iniciado).
+--- 4. Chamada subsequente de pause() desconecta os novos nós sem vazamento ---
+--- 5. Chamada de stop() garante desconexão e encerramento ---
+[WakeWord] Microfone reconectado, iniciando loop de análise...
+[WakeWord] Sentinela ativo (tick loop iniciado).
+
+TODOS OS TESTES DE PREVENÇÃO DE LEAK WEB AUDIO (D8) PASSARAM COM SUCESSO!
+=== TESTES UNITÁRIOS: FILTRO DE WAKE WORD E FALSOS DISPAROS (A2) ===
+
+--- 1. Citações de Jarvis no meio do enunciado (NÃO disparam) ---
+  ✅ [PASS] Jarvis após 8 palavras não dispara
+  ✅ [PASS] Jarvis após 3 palavras não dispara
+  ✅ [PASS] Jarvis precedido por 3 palavras não dispara
+
+--- 2. Disparos válidos no início do enunciado ---
+  ✅ [PASS] "Jarvis" dispara com resto vazio
+  ✅ [PASS] "Jarvis." (ponto final do Whisper) dispara com resto vazio
+  ✅ [PASS] "ei Jarvis, que horas são?" dispara com resto "que horas são"
+  ✅ [PASS] "e ai Jarvis" (2 palavras de prefixo permitido) dispara
+  ✅ [PASS] "olá Jarvis, anote a receita" dispara com resto correto
+  ✅ [PASS] "fala Jarvis" dispara
+
+--- 3. Prefixos "o"/"ou" e "jarbas" rejeitados ---
+  ✅ [PASS] "o jarbas" rejeitado (jarbas removido e prefixo "o" não aceito)
+  ✅ [PASS] "ou jarvis" rejeitado (prefixo "ou" proibido)
+  ✅ [PASS] "o jarvis" rejeitado (prefixo "o" proibido)
+  ✅ [PASS] "jarbas" isolado rejeitado
+
+--- 4. Exigência de resto curto ---
+  ✅ [PASS] Discurso longo de 18 palavras após Jarvis rejeitado localmente
+
+============================================================
+🎉 TODOS OS TESTES DE FILTRO DE WAKE WORD (A2) PASSARAM!
+============================================================
+=== VALIDAÇÃO DE SEGURANÇA — ETAPA 1.1 (PATCH CURTO) ===
+
+--- TESTE 1: extractActionTags REAL ---
+[Jarvis Security] Tag de ferramenta 'purge_memory' rejeitada (fora da allowlist autorizada).
+[Jarvis Security] Tag de ferramenta 'write_file' rejeitada (fora da allowlist autorizada).
+[Jarvis Security] Tag de ferramenta 'evil_tool' rejeitada (fora da allowlist autorizada).
+✔ extractActionTags REAL bloqueou com sucesso: purge_memory, write_file e evil_tool!
+
+--- TESTE 2: TESTES POSITIVOS (chrome, calc, spotify, downloads, extend_memory user) ---
+(node:18212) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ launch_app("chrome") positivo: Aplicativo 'Google Chrome' iniciado com sucesso.
+✔ launch_app("calc") positivo: Aplicativo 'Calculadora' iniciado com sucesso.
+✔ launch_app("spotify") positivo: Aplicativo 'Spotify' iniciado com sucesso.
+✔ read_file em Downloads positivo: Arquivo 'downloads_test.txt' lido com sucesso (30 caracteres).
+[ChatHistoryService] Ciclo de memória renovado por mais 30 dias.
+[Tool] extend_memory ok=true errorCode=none argsChars=2
+✔ executeOsTool("extend_memory", {}, "user") positivo: ToolOutcome {
+  ok: true,
+  message: 'Histórico e memórias preservados com sucesso por mais 30 dias, senhor.',
+  errorCode: undefined,
+  data: undefined
+}
+[Tool] extend_memory ok=false errorCode=BLOCKED argsChars=2
+✔ executeOsTool("extend_memory", {}, "model") bloqueado adequadamente: ToolOutcome {
+  ok: false,
+  message: 'A extensão da memória de 30 dias pode ser acionada diretamente pelo senhor via comando vocal ou pelo botão no painel.',
+  errorCode: 'BLOCKED',
+  data: undefined
+}
+[Tool] purge_memory ok=false errorCode=CONFIRMATION_REQUIRED argsChars=2
+✔ executeOsTool("purge_memory") bloqueado conforme Etapa 5: ToolOutcome {
+  ok: false,
+  message: 'A exclusão do histórico exige confirmação explícita do senhor. O senhor confirma que deseja apagar permanentemente todas as memórias e conversas do Jarvis?',
+  errorCode: 'CONFIRMATION_REQUIRED',
+  data: {
+    toolName: 'purge_memory',
+    requiresConfirmation: 'voice',
+    risk: 'write_destructive'
+  }
+}
+[Tool] write_file ok=false errorCode=CONFIRMATION_REQUIRED argsChars=24
+✔ executeOsTool("write_file") bloqueado conforme Etapa 5: ToolOutcome {
+  ok: false,
+  message: 'Gravação direta de arquivos via tags bloqueada por segurança, senhor. Esta ação de escrita em disco exige confirmação explícita do senhor. O senhor autoriza a gravação do arquivo em "teste.txt"?',
+  errorCode: 'CONFIRMATION_REQUIRED',
+  data: {
+    toolName: 'write_file',
+    requiresConfirmation: 'voice',
+    risk: 'write_destructive'
+  }
+}
+
+--- TESTE 3: launch_app (ALIASES EXATOS & CONTROLE DE SHELL) ---
+✔ cmd barrado para origin="model": Execução bloqueada por segurança: o comando/interpretador 'cmd' é um aplicativo não permitido e estritamente proibido, senhor.
+✔ cmd bloqueado até Etapa 5 (mitigação de origin): Execução bloqueada por segurança: o comando/interpretador 'cmd' é um aplicativo não permitido e estritamente proibido, senhor.
+✔ powershell barrado para origin="model": Execução bloqueada por segurança: o comando/interpretador 'powershell' é um aplicativo não permitido e estritamente proibido, senhor.
+✔ powershell bloqueado até Etapa 5 (mitigação de origin): Execução bloqueada por segurança: o comando/interpretador 'powershell' é um aplicativo não permitido e estritamente proibido, senhor.
+✔ Alias parcial "calc_malicioso" rejeitado (sem includes perigosos): Aplicativo 'calc_malicioso' não cadastrado; adicione em apps.json (não permitido ou não reconhecido por motivos de segurança), senhor.
+
+--- TESTE 4: open_browser (HOST:PORTA & PROTOCOLOS) ---
+✔ open_browser("localhost:8080") aceito como: http://localhost:8080/
+✔ open_browser("127.0.0.1:3000/dashboard") aceito como: http://127.0.0.1:3000/dashboard
+✔ open_browser("file://...") bloqueado: Apenas protocolos HTTP e HTTPS são permitidos para navegação externa.
+
+--- TESTE 5: PATH VALIDATION (FORA DA RAIZ, USERDATA, PREFIXO IRMÃO, SENSÍVEL) ---
+✔ Leitura fora da raiz bloqueada: Acesso bloqueado: leitura permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.
+✔ Leitura em userData bloqueada: Acesso bloqueado: leitura permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.
+✔ Prefixo irmão ("jarvis-sibling") bloqueado por path.relative: Acesso bloqueado: leitura permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.
+✔ Todos os padrões sensíveis (.env, .ssh, .aws, credentials, .npmrc, .pfx, cookies) bloqueados na leitura!
+✔ Extensões bloqueadas (.lnk, .js, .jse, .wsf, .hta, .reg, .url) validadas em write_file!
+✔ Escrita na pasta Startup bloqueada: Gravação bloqueada por segurança: não é permitido gravar na pasta Startup.
+
+🎉 TODOS OS TESTES DA ETAPA 1.1 (PATCH CURTO) FORAM APROVADOS COM 100% DE SUCESSO!
+================================================================
+INICIANDO BATERIA DE TESTES DA ETAPA 2 (HOTFIX DE SALVAMENTO)
+================================================================
+
+TESTE 1: H1 - Orçamento e Preservação da Lista de Ferramentas...
+[Memory] injetados=8 de 8
+[PromptBuilder] identity=540ch tools=6921ch rules=2819ch dynamic=782ch -> total=11062ch (cortes de ferramentas: 0)
+[Memory] injetados=8 de 8
+[PromptBuilder] identity=540ch tools=6921ch rules=2819ch dynamic=4894ch -> total=15174ch (cortes de ferramentas: 0)
+  -> PASSOU: Ferramentas e identidade 100% presentes sem cortes arbitrarios.
+
+TESTE 2: H3 - Parser Robusto de Tags (Legado e v2)...
+  -> PASSOU: Parser dual aceita Markdown complexo, checklists [ ], links e JSON v2.
+
+TESTE 3: H4 - Retorno Real de executeOsTool e Detecção de Falha...
+[WorkingMemory] Conteúdo recente armazenado: "Bolo de Cenoura" (71 chars, kind=recipe)
+[Tool] save_note ok=true errorCode=none argsChars=127
+[Tool] save_note ok=false errorCode=SAVE_FAILED argsChars=133
+  -> PASSOU: executeOsTool captura erro real de notesCreate e classifica falhas.
+
+TESTE 4: H9/D11 - Verificação de Falso Sucesso no App.tsx...
+  -> PASSOU: Fallback 'Comando processado com sucesso.' removido do App.tsx.
+
+TESTE 5: H2 - Parametrização de max_tokens nos Provedores...
+  -> PASSOU: max_tokens parametrizado para suportar respostas longas (>600 e 2048 tokens).
+
+================================================================
+🎉 TODOS OS TESTES DA ETAPA 2 (HOTFIX DE SALVAMENTO) PASSARAM!
+================================================================
+(node:24256) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+================================================================
+ INICIANDO SUÍTE DE TESTES: ETAPA 3 (H5 & H6 - MEMÓRIA)
+================================================================
+
+--- TESTE 1: H5 - Fluxo "Pesquise X" -> "salve" ---
+[WorkingMemory] Memória de trabalho limpa.
+[WorkingMemory] Conteúdo recente armazenado: "Receita de Bolo de Cenoura com Cobertura de Chocolate" (1076 chars, kind=recipe)
+✅ SUCESSO: Conteúdo recente foi armazenado com sucesso no workingMemory
+✅ SUCESSO: Conteúdo armazenado preserva tamanho completo (1076 chars)
+✅ SUCESSO: Categoria detectada é recipe
+✅ SUCESSO: Bloco de contexto identifica intenção de salvamento e injeta tag de conteúdo recente
+✅ SUCESSO: Bloco de contexto contém o título exato da receita pesquisada
+✅ SUCESSO: Bloco de contexto contém o texto completo da receita (sem cortes)
+[WorkingMemory] Conteúdo recente armazenado: "Bolo de Cenoura com Cobertura" (1076 chars, kind=recipe)
+[Tool] save_note ok=true errorCode=none argsChars=79
+✅ SUCESSO: save_note executou com sucesso usando fallback do workingMemory
+✅ SUCESSO: Conteúdo salvo na nota contém os ingredientes e passos completos da receita
+✅ SUCESSO: Nota salva no disco preserva os 1076 caracteres originais
+
+--- TESTE 2: H6 - 40 Átomos Gravados Não Apagam os Explícitos ---
+✅ SUCESSO: Átomo explícito "user_nome" cadastrado e marcado como pinned
+✅ SUCESSO: Átomo explícito "user_tratamento" cadastrado e marcado como pinned
+✅ SUCESSO: Átomo explícito "stack_core" cadastrado e marcado como pinned
+✅ SUCESSO: Átomo explícito "regra_comportamento" cadastrado e marcado como pinned
+✅ SUCESSO: Átomo explícito "nota_cafe" cadastrado e marcado como pinned
+Gravando 40 átomos voláteis e heurísticos no grafo...
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_foco_1" para nova chave "temp_foco_3" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_tarefa_2" para nova chave "temp_tarefa_4" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_foco_1" para nova chave "temp_foco_5" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_tarefa_2" para nova chave "temp_tarefa_6" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_foco_1" para nova chave "temp_foco_7" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_tarefa_2" para nova chave "temp_tarefa_8" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_foco_1" para nova chave "temp_foco_9" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_tarefa_2" para nova chave "temp_tarefa_10" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "temp_foco_1" para nova chave "temp_foco_11" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+✅ SUCESSO: Átomo explícito "user_nome" CONTINUA 100% PRESERVADO após 40 inserções volumosas!
+✅ SUCESSO: Átomo explícito "user_nome" mantém status pinned === true intacto
+✅ SUCESSO: Átomo explícito "user_tratamento" CONTINUA 100% PRESERVADO após 40 inserções volumosas!
+✅ SUCESSO: Átomo explícito "user_tratamento" mantém status pinned === true intacto
+✅ SUCESSO: Átomo explícito "stack_core" CONTINUA 100% PRESERVADO após 40 inserções volumosas!
+✅ SUCESSO: Átomo explícito "stack_core" mantém status pinned === true intacto
+✅ SUCESSO: Átomo explícito "regra_comportamento" CONTINUA 100% PRESERVADO após 40 inserções volumosas!
+✅ SUCESSO: Átomo explícito "regra_comportamento" mantém status pinned === true intacto
+✅ SUCESSO: Átomo explícito "nota_cafe" CONTINUA 100% PRESERVADO após 40 inserções volumosas!
+✅ SUCESSO: Átomo explícito "nota_cafe" mantém status pinned === true intacto
+✅ SUCESSO: Total de átomos respeita teto máximo configurado (36 <= 50)
+
+--- TESTE 3: Deduplicação Semântica por Similaridade entre Heurísticos ---
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "heu_cafe_base" para nova chave "heu_cafe_novo" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+✅ SUCESSO: Deduplicação ativada: atualizou átomo existente de café sem criar duplicata (encontrado 1)
+
+--- TESTE 4: TTL e Expiração no WorkingMemory ---
+[WorkingMemory] Conteúdo recente armazenado: "Efêmero" (45 chars, kind=note)
+✅ SUCESSO: Conteúdo obtido com sucesso antes do TTL expirar
+(node:9964) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[WorkingMemory] lastContent expirado (0s > 0s TTL).
+✅ SUCESSO: Conteúdo retorna null com sucesso após expiração do TTL
+[WorkingMemory] Memória de trabalho limpa.
+[Scratchpad] Memória temporária de sessão e working memory limpas.
+✅ SUCESSO: clearScratchpad limpa workingMemory completamente
+
+================================================================
+ TODOS OS 29/29 TESTES DA ETAPA 3 PASSARAM COM SUCESSO!
+================================================================
+
+=== INICIANDO SUÍTE DE TESTES ETAPA 3.1 (PATCH DE RIGOR) ===
+
+--- 1) executeOsTool estruturado & isToolFailure ---
+  [PASS] ToolOutcome.success retorna ok: true
+  [PASS] ToolOutcome.success preserva mensagem
+  [PASS] ToolOutcome.failure retorna ok: false
+  [PASS] ToolOutcome.failure inclui errorCode
+  [PASS] isToolFailure detecta ToolOutcome com ok: false
+  [PASS] isToolFailure detecta frase obrigatória: "não salvei a nota pois faltou ..."
+  [PASS] isToolFailure detecta frase obrigatória: "conteúdo da nota não especific..."
+  [PASS] isToolFailure detecta frase obrigatória: "ferramenta desconhecida..."
+  [PASS] isToolFailure detecta frase obrigatória: "ação bloqueada por política de..."
+  [PASS] isToolFailure detecta frase obrigatória: "não encontrei o arquivo solici..."
+  [PASS] isToolFailure detecta frase obrigatória: "Senhor, não consegui executar ..."
+  [PASS] isToolFailure detecta frase obrigatória: "Erro interno no subsistema..."
+  [PASS] isToolFailure detecta frase obrigatória: "Falha ao instanciar processo..."
+  [PASS] isToolFailure detecta frase obrigatória: "Exceção capturada na execução..."
+  [PASS] isToolFailure detecta string real de erro: "Ferramenta desconhecida ou blo..."
+  [PASS] isToolFailure detecta string real de erro: "Acesso bloqueado: escrita perm..."
+  [PASS] isToolFailure detecta string real de erro: "Conteúdo da nota não especific..."
+  [PASS] isToolFailure detecta string real de erro: "Aplicativo não encontrado ou n..."
+  [PASS] Nenhum lembrete em string legada NÃO é falso positivo de falha
+  [PASS] Nenhum lembrete em ToolOutcome com ok: true NÃO é falha
+  [PASS] isToolFailure NÃO acusa falso positivo em: "Nota salva com sucesso."
+  [PASS] isToolFailure NÃO acusa falso positivo em: "Lembrete adicionado com sucesso."
+  [PASS] isToolFailure NÃO acusa falso positivo em: "Pesquisa realizada com sucesso."
+  [PASS] isToolFailure NÃO acusa falso positivo em: "Aplicativo iniciado com sucesso."
+
+--- 2) extractActionTags com proteção a tags abertas e truncamento ---
+  [PASS] Detecta tag [[ACTION: não fechada
+  [PASS] Não executa ação com JSON truncado
+  [PASS] cleanText NÃO contém [[ACTION:
+  [PASS] cleanText NÃO vaza conteúdo truncado para TTS/UI
+  [PASS] cleanText preserva texto anterior limpo
+  [PASS] Detecta <tool> não fechada
+  [PASS] Não executa <tool> com tag incompleta
+  [PASS] cleanText NÃO vaza tag <tool não fechada
+  [PASS] cleanText mantém apenas texto narrativo
+  [PASS] Tag fechada não acusa hasUnclosedTag
+  [PASS] Extrai ação fechada corretamente
+
+--- 4) workingMemory sanitização e orçamento ---
+[WorkingMemory] Conteúdo recente armazenado: "Sem título" (64 chars, kind=note)
+  [PASS] toolPrefixMessage é removido de workingMemory
+  [PASS] Conteúdo real mantido após remoção de prefixo
+[WorkingMemory] Conteúdo recente armazenado: "busca" (5000 chars, kind=note)
+  [PASS] buildContextBlock inclui cabeçalho
+  [PASS] buildContextBlock respeita limite aproximado de 3000ch (atual: 2998)
+  [PASS] Contém aviso de truncamento para tokens
+  [PASS] Detecta "salve isso"
+  [PASS] Detecta "guarde isto"
+  [PASS] Detecta "anote isso"
+  [PASS] NÃO detecta falso positivo em "o que é isso?"
+  [PASS] NÃO detecta falso positivo em "qual o lembrete..."
+  [PASS] NÃO detecta falso positivo em "isso é interessante"
+
+--- 5) memoryCompressor heurísticas, negações, dedupe e limites ---
+  [PASS] Ignora sentenças com negação ("não gosto de", "nunca prefiro")
+  [PASS] Átomo de preferência afirmativa foi extraído
+  [PASS] Heurística tem source: heuristic
+  [PASS] Heurística tem pinned: false
+  [PASS] Heurística tem weight <= 7 (atual: 7)
+  [PASS] Heurística possui TTL / expiresAt definido
+  [PASS] Átomo explícito preservado
+  [PASS] Heurístico NÃO sobrescreve nem degrada explícito fixado
+  [PASS] Primeiro heurístico inserido
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "heu_backend_alpha" para nova chave "heu_backend_beta" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+  [PASS] Deduplicação unificou heurísticos idênticos da mesma source
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+  [PASS] Teto de 80 fixados respeitado rigorosamente (atual: 80)
+
+--- 6) H6 Refeito: 40 Fatos Distintos e Proteção de Pinned ---
+  [PASS] 5 átomos explícitos fixados inseridos com sucesso
+  [PASS] Exatamente 40 tópicos distintos preparados
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+[MemoryCompressor] Evicção de voláteis executada: mantidos 5 fixados e 40 voláteis (total: 45)
+  [PASS] Capacidade máxima respeitada após evicção (total: 45 <= 50)
+  [PASS] Todos os 5 fatos explícitos/fixados sobreviveram à evicção (5/5)
+  [PASS] Fato explícito fixado "exp_nome" preservado no grafo
+  [PASS] Fato explícito fixado "exp_profissao" preservado no grafo
+  [PASS] Fato explícito fixado "exp_cidade" preservado no grafo
+  [PASS] Fato explícito fixado "exp_stack" preservado no grafo
+  [PASS] Fato explícito fixado "exp_os" preservado no grafo
+
+--- 8) Segurança em tools.ts & Mock de spawn em launch_app ---
+  [PASS] list_directory bloqueia AppData
+  [PASS] list_directory retorna mensagem de bloqueio
+  [PASS] open_folder bloqueia .ssh
+  [PASS] open_folder retorna mensagem de bloqueio
+  [PASS] launch_app reporta falha se pid for indefinido
+  [PASS] launch_app retorna erro explicativo quando processo não inicia
+(node:30360) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  [PASS] launch_app reporta sucesso quando spawn retorna pid válido
+  [PASS] launch_app retorna o pid do processo iniciado
+
+============================================================
+TOTAL DE TESTES: 74
+PASSARAM: 74
+FALHARAM:  0
+============================================================
+
+=== INICIANDO SUÍTE DE TESTES ETAPA 3.2 ===
+
+--- 1) isToolFailure: rigor estruturado e falsos positivos eliminados ---
+  [PASS] Resultado de busca contendo as palavras "erro" e "falha" NÃO é considerado falha quando ok: true
+  [PASS] show_reminders sem itens ("Nenhum lembrete pendente. Painel aberto.") NÃO é considerado falha
+  [PASS] search_memory vazio ("Nenhum fato relevante encontrado...") NÃO é considerado falha
+  [PASS] list_notes vazio NÃO é considerado falha
+  [PASS] ToolOutcome com ok: false é corretamente classificado como falha
+  [PASS] String legada com startsWith "Erro" é falha
+  [PASS] String legada com startsWith "Acesso bloqueado" é falha
+  [PASS] String legada contendo "erro" no meio do texto NÃO é falha
+
+--- 2) Streaming TTS: loop real de stream emite prosa anterior antes de fechar tag longa ---
+[Memory] injetados=8 de 8
+[PromptBuilder] identity=540ch tools=6921ch rules=2819ch dynamic=782ch -> total=11062ch (cortes de ferramentas: 0)
+(node:31120) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[PERF] 1º Token LLM: 68.9ms (Modo Texto)
+[Jarvis Security] Tag de ferramenta 'save_note {"title": "Torta"' rejeitada (fora da allowlist autorizada).
+[Jarvis Security] Tag de ferramenta 'save_note {"title": "Torta"' rejeitada (fora da allowlist autorizada).
+[Jarvis Security] Tag de ferramenta 'save_note {"title": "Torta"' rejeitada (fora da allowlist autorizada).
+[Jarvis Security] Tag de ferramenta 'save_note {"title": "Torta"' rejeitada (fora da allowlist autorizada).
+[Jarvis Security] Tag de ferramenta 'save_note {"title": "Torta"' rejeitada (fora da allowlist autorizada).
+  [PASS] Loop real de stream emitiu chunk de áudio para o WebSocket
+  [PASS] No 1º ws.send para o TTS, exatamente 1 chunk do modelo foi consumido (atual: 1), provando que a prosa saiu antes do fechamento da tag
+  [PASS] Prosa inicial foi enviada para o TTS imediatamente no primeiro chunk antes do fechamento da tag
+
+--- 3) save_note via executeOsTool REAL ---
+[WorkingMemory] Memória de trabalho limpa.
+[WorkingMemory] Conteúdo recente armazenado: "Bolo de Cenoura" (69 chars, kind=recipe)
+[Tool] save_note ok=true errorCode=none argsChars=35
+  [PASS] save_note com nota curta ditada executa com sucesso
+  [PASS] Nota curta "4821" NÃO foi substituída pelo bolo de cenoura
+[Tool] save_note ok=false errorCode=EMPTY_CONTENT argsChars=25
+  [PASS] save_note sem content e sem intenção de salvar anterior falha
+  [PASS] Retorna errorCode EMPTY_CONTENT
+[WorkingMemory] Conteúdo recente armazenado: "Bolo Salvo" (69 chars, kind=note)
+[Tool] save_note ok=true errorCode=none argsChars=46
+  [PASS] save_note com useLastContent: "true" (string) executa com sucesso
+  [PASS] Recuperou receita do workingMemory via flag useLastContent: "true"
+[WorkingMemory] Conteúdo recente armazenado: "Bolo pelo Salve Isso" (69 chars, kind=note)
+[Tool] save_note ok=true errorCode=none argsChars=32
+  [PASS] save_note sem content com consulta "salve isso" executa com sucesso
+  [PASS] Recuperou receita anterior pois consulta tinha intenção de salvar
+
+--- 4) lastContent limpo, search_result protegido e instruções no prompt ---
+[WorkingMemory] Memória de trabalho limpa.
+[WorkingMemory] Conteúdo recente armazenado: "Clima SP" (61 chars, kind=note)
+  [PASS] workingMemory contém item de busca web (type: search_result)
+  [PASS] buildContextBlock instrui o modelo a compor nota em Markdown a partir do search_result
+[WorkingMemory] Conteúdo recente armazenado: "Risoto" (68 chars, kind=note)
+  [PASS] buildContextBlock instrui o modelo a emitir save_note com useLastContent:true para generated_content
+
+--- 5) memoryCompressor: migração sem expirar dados e chave única para lembre-que ---
+  [PASS] Chaves geradas são distintas ("nota_prefiro_tomar" !== "nota_tenho_reuniao")
+  [PASS] Não utiliza chave estática "nota_explicita"
+  [PASS] Dois "lembre que" consecutivos mantiveram ambos os fatos no Grafo
+  [PASS] Fato 1 preservado
+  [PASS] Fato 2 preservado
+
+--- 6) hasSaveIntent: eliminação de saudações e falsos positivos ---
+  [PASS] "salve" isolado (cumprimento) retorna false
+  [PASS] "salve jarvis" retorna false
+  [PASS] "salve amigo" retorna false
+  [PASS] "como era" retorna false
+  [PASS] "qual era" retorna false
+  [PASS] "vou fazer" retorna false
+  [PASS] "anota: comprar ovos" (nova nota direta) retorna false
+  [PASS] "salve isso" retorna true
+  [PASS] "guarde isto" retorna true
+  [PASS] "anote a receita" retorna true
+  [PASS] "salvar resultado" retorna true
+
+--- 7) Chamada real ao Gemini SDK & Validação de processo em launch_app ---
+  [PASS] list_directory bloqueia AppData do usuário dinamicamente
+  [PASS] Mensagem de bloqueio retornada
+  [PASS] open_folder bloqueia .ssh do usuário dinamicamente
+  [PASS] launch_app NÃO reporta sucesso se cmd sair com código de erro
+  [PASS] Retorna mensagem indicando código de erro do processo
+  [PASS] launch_app reporta sucesso quando evento spawn dispara e exitCode é 0
+  [PASS] Retorna pid do processo instanciado com sucesso
+
+============================================================
+TOTAL DE TESTES: 45
+PASSARAM: 45
+FALHARAM:  0
+============================================================
+
+=== INICIANDO SUÍTE DE TESTES ETAPA 3.3 ===
+
+--- 1) hasSaveIntent & workingMemory ---
+  [PASS] "gostei, vou fazer sábado, salva isso" retorna true (sem veto indevido por "vou fazer")
+  [PASS] "pode salvar nas notas" retorna true
+  [PASS] "guarda isso na nota" retorna true
+  [PASS] "salva no bloco" retorna true
+  [PASS] "salve" isolado retorna false (saudação)
+  [PASS] "como era a receita?" retorna false (pergunta sem ação de salvar)
+  [PASS] "vou fazer amanhã" retorna false (sem ação de salvar)
+[WorkingMemory] Memória de trabalho limpa.
+[WorkingMemory] Conteúdo recente armazenado: "Migração Tailwind" (57 chars, kind=document)
+  [PASS] Bloco conciso instrui explicitamente emitir save_note com useLastContent:true
+
+--- 2) Raízes autorizadas (Pictures, Music, Videos) ---
+  [PASS] "open_folder('imagens')" NÃO é bloqueado por restrição de segurança
+  [PASS] "open_folder('músicas')" NÃO é bloqueado por restrição de segurança
+  [PASS] "open_folder('vídeos')" NÃO é bloqueado por restrição de segurança
+
+--- 3) Mitigação de forja de origin em shells ---
+  [PASS] launch_app('cmd', 'user') é rejeitado por segurança
+  [PASS] Retorna erro de aplicativo não permitido
+  [PASS] launch_app('powershell', 'user') é rejeitado por segurança
+  [PASS] launch_app('terminal', 'user') é rejeitado por segurança
+
+--- 4) write_file com allowlist estrita ---
+  [PASS] write_file rejeita .mjs
+  [PASS] Informa que extensão não é permitida
+  [PASS] write_file rejeita .py
+  [PASS] write_file rejeita .sh
+  [PASS] write_file bloqueia criação de .json na pasta do projeto
+  [PASS] Informa restrição de .json no projeto
+(node:23328) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  [PASS] write_file grava com sucesso arquivo .txt
+
+--- 5) isSensitivePath e falso positivo de cookies eliminado ---
+  [PASS] "receita de cookies.docx" NÃO é considerado sensível
+  [PASS] "fotos_de_cookies.jpg" NÃO é considerado sensível
+  [PASS] ".env" é considerado sensível
+  [PASS] ".env.local" é considerado sensível
+  [PASS] "id_rsa" é considerado sensível
+  [PASS] "id_ed25519" é considerado sensível
+  [PASS] Arquivo exato "Cookies" é sensível
+  [PASS] "credentials.json" é considerado sensível
+  [PASS] "credentials" sem extensão é sensível
+
+--- 6) launch_app: exit code e timeout ---
+  [PASS] launch_app rejeita quando exitCode é 1
+  [PASS] Retorna mensagem de código de saída com erro
+
+--- 7) memoryCompressor: limite de nome e separação de seções ---
+  [PASS] user_nome capturado
+  [PASS] Nome capturado estritamente como "Ricardo" (atual: "Ricardo") sem vazar a frase inteira
+[Memory] injetados=2 de 2
+  [PASS] Bloco contém seção dedicada [MEMÓRIA PERMANENTE DO USUÁRIO]
+  [PASS] Bloco contém seção dedicada [FATOS OBSERVADOS / CONTEXTO RECENTE] para heurísticas
+  [PASS] Heurísticas de foco NÃO estão rotuladas sob [MEMÓRIA PERMANENTE DO USUÁRIO]
+
+============================================================
+TOTAL DE TESTES: 38
+PASSARAM: 38
+FALHARAM:  0
+============================================================
+
+=== INICIANDO SUÍTE DE TESTES ETAPA 3.4 ===
+
+--- 1) workingMemory: hasReferenceIntent & Fluxo de Referência ---
+[WorkingMemory] Memória de trabalho limpa.
+  [PASS] hasReferenceIntent retorna false quando não há conteúdo recente
+[WorkingMemory] Conteúdo recente armazenado: "Receita de Bolo de Fubá Cremoso" (208 chars, kind=recipe)
+  [PASS] hasReferenceIntent detecta "gostei, vou fazer sábado"
+  [PASS] hasReferenceIntent detecta termos como "adorei", "curti", "quero tentar"
+  [PASS] Fluxo: "pesquise receita de bolo" -> "gostei, vou fazer sábado" injeta bloco COMPLETO e instrui compor Markdown
+  [PASS] No bloco conciso para search_result, NÃO instruir useLastContent:true
+[WorkingMemory] Conteúdo recente armazenado: "Relatório IA" (79 chars, kind=document)
+  [PASS] No bloco conciso para generated_content, continua instruindo useLastContent:true
+
+--- 2) launch_app: comandos com start "" e tolerância de exit code ---
+  [PASS] launch_app aceita exit code 1 para explorer
+  [PASS] launch_app rejeita exit code 1 para outros apps que não explorer
+  [PASS] launch_app bloqueia app inexistente por segurança
+
+--- 3) memoryCompressor: limites 80 fixados + 40 voláteis e dedupe restrito ---
+  [PASS] Dedupe por similaridade NÃO afeta átomos explícitos com chaves diferentes
+[MemoryCompressor] Deduplicação ativada: fato similar encontrado "heu_stack_vue1" para nova chave "heu_stack_vue2" (source: heuristic, similaridade >= 0.8). Atualizando existente.
+  [PASS] Dedupe por similaridade funciona entre heurísticos da mesma categoria
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+[MemoryCompressor] AVISO: Teto de átomos fixados atingido (81 > 80). Descartando fixados excedentes menos relevantes.
+  [PASS] Teto de 80 fixados com 85 fatos realmente distintos
+  [PASS] Voláteis ainda entram e coexistem quando há 55 fixados
+
+============================================================
+TOTAL DE TESTES: 13
+PASSARAM: 13
+FALHARAM:  0
+============================================================
+
+(node:21420) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+======================================================
+🧪 INICIANDO SUÍTE DE TESTES DA ETAPA 4 (OBSERVABILIDADE)
+======================================================
+
+--- 1. Assinatura do console-message (Moderno Electron 45+ vs Legado) ---
+  ✅ [PASS] Capturou mensagem emitida no formato moderno Electron 45+
+  ✅ [PASS] Mensagem preservada exatamente
+  ✅ [PASS] Nível mapeado para "info"
+  ✅ [PASS] Linha e arquivo de origem preservados
+  ✅ [PASS] Nível "error" moderno preservado corretamente
+  ✅ [PASS] Formato legado com número 3 mapeado para nível "error"
+  ✅ [PASS] Mensagem do formato legado capturada
+  ✅ [PASS] Número de linha do formato legado capturado
+  ✅ [PASS] Formato legado com número 2 mapeado para nível "warn"
+Falha de teste: Error: boom
+    at runStage4Tests (C:\Users\willbio\Desktop\jarvis\docs\sdd\test_stage4_observability.ts:82:19)
+    at fs (C:\Users\willbio\Desktop\jarvis\docs\sdd\test_stage4_observability.ts:478:1)
+    at Object.<anonymous> (C:\Users\willbio\Desktop\jarvis\docs\sdd\test_stage4_observability.ts:481:2)
+    at Module._compile (node:internal/modules/cjs/loader:1968:14)
+    at Object.transformer (C:\Users\willbio\AppData\Local\npm-cache\_npx\fd45a72a545557e9\node_modules\tsx\dist\register-B1c7OH6V.cjs:22:2188)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at loadCJSModuleWithModuleLoad (node:internal/modules/esm/translators:377:15)
+    at ModuleWrap.<anonymous> (node:internal/modules/esm/translators:249:9)
+  ✅ [PASS] console.error com Error exibe mensagem e stack trace
+Objeto circular: <ref *1> { name: 'jarvis', self: [Circular *1] }
+  ✅ [PASS] Objeto circular não lança exceção e formata [Circular]
+Informação operacional
+  ✅ [PASS] console.info interceptado com nível info
+Depuração técnica
+  ✅ [PASS] console.debug interceptado com nível debug
+
+--- 2. Redação Estrita de Segredos e Credenciais ---
+  ✅ [PASS] Segredo exato removido da mensagem
+  ✅ [PASS] Substituído por [REDACTED_SECRET]
+  ✅ [PASS] Token Bearer JWT removido
+  ✅ [PASS] Bearer token substituído por token redigido
+  ✅ [PASS] Chave sk-... removida
+  ✅ [PASS] Padrão sk-... substituído por sk-[REDACTED]
+  ✅ [PASS] Token cfut_... removido
+  ✅ [PASS] Padrão cfut_... substituído por cfut_[REDACTED]
+  ✅ [PASS] Parâmetro api_key removido
+  ✅ [PASS] Parâmetro api_key substituído por [REDACTED]
+  ✅ [PASS] Chave com padrão AIza removida
+  ✅ [PASS] Padrão AIza substituído por AIza[REDACTED]
+  ✅ [PASS] Chave gsk_ Groq removida
+  ✅ [PASS] Padrão gsk_ substituído por gsk_[REDACTED]
+  ✅ [PASS] Chave tvly- Tavily removida
+  ✅ [PASS] Padrão tvly- substituído por tvly-[REDACTED]
+  ✅ [PASS] Token hf_ Hugging Face removido
+  ✅ [PASS] Padrão hf_ substituído por hf_[REDACTED]
+  ✅ [PASS] Chave sk_ ElevenLabs removida
+  ✅ [PASS] Padrão sk_ substituído por sk_[REDACTED]
+  ✅ [PASS] Parâmetro ?key= na URL removido
+  ✅ [PASS] Parâmetro ?key= substituído por [REDACTED]
+  ✅ [PASS] Parâmetro &key= na URL removido
+  ✅ [PASS] Parâmetro &key= substituído por [REDACTED]
+  ✅ [PASS] Cabeçalho x-api-key removido
+  ✅ [PASS] Cabeçalho x-api-key substituído
+  ✅ [PASS] Cabeçalho xi-api-key removido
+  ✅ [PASS] Cabeçalho xi-api-key substituído
+  ✅ [PASS] Palavras cotidianas comuns não sofrem redação indevida
+
+--- 3. Ring Buffer com Limite de 2000 e Filtros ---
+  ✅ [PASS] Buffer respeita capacidade máxima de 2000 entradas (atual: 2000)
+  ✅ [PASS] As 50 primeiras entradas foram descartadas pelo descarte FIFO
+  ✅ [PASS] A última entrada inserida é a mais recente
+  ✅ [PASS] Filtro por level="error" retorna apenas entradas de erro
+  ✅ [PASS] Filtro por module retorna apenas o módulo especificado
+  ✅ [PASS] Filtro por limit: 5 retorna exatamente 5 entradas
+  ✅ [PASS] Arquivo de log em disco foi atualizado pelo flush
+  ✅ [PASS] Linha acumulada gravada com sucesso em disco após flush
+
+--- 4. Resumo e Diagnóstico de Falhas Recentes ---
+  ✅ [PASS] Quando não há erros, reporta hasFailure: false
+  ✅ [PASS] Resposta polida contendo tratamento "senhor"
+  ✅ [PASS] Alerta recente (warn) considerado pelo diagnóstico
+  ✅ [PASS] Identificou falha
+  ✅ [PASS] Causa provável aponta Rate Limit HTTP 429
+  ✅ [PASS] Sugere cooldown ou fallback
+  ✅ [PASS] Identificou limite diário de neurônios da Cloudflare
+  ✅ [PASS] Sugere redirecionamento para Groq ou espera
+  ✅ [PASS] Identificou instabilidade de modelo na Apinex
+  ✅ [PASS] Identificou ausência de chave Groq
+  ✅ [PASS] Identificou falha de autenticação HTTP 401 no Gemini
+  ✅ [PASS] Causa provável aponta SearXNG na porta 8080
+  ✅ [PASS] ECONNREFUSED sem 8080 classificado como erro de rede
+  ✅ [PASS] ENOTFOUND classificado como erro de rede
+  ✅ [PASS] Identificou bloqueio de permissão do microfone
+  ✅ [PASS] EACCES de arquivo NÃO é diagnosticado como microfone
+  ✅ [PASS] EACCES diagnosticado como permissão de arquivo
+  ✅ [PASS] permission denied sem menção a mic/microfone NÃO vira microfone
+  ✅ [PASS] Identificou falha na escuta em segundo plano
+  ✅ [PASS] Causa cita escuta em segundo plano surda
+  ✅ [PASS] Motivo identifica cooldown Cloudflare
+  ✅ [PASS] Causa cita escuta em segundo plano surda por chave ausente
+  ✅ [PASS] Motivo identifica chave ausente
+  ✅ [PASS] Causa cita escuta em segundo plano surda por 429 Groq
+  ✅ [PASS] Motivo identifica 429 Groq
+  ✅ [PASS] Causa provável aponta ElevenLabs
+  ✅ [PASS] Causa provável aponta falha ao persistir notas
+  ✅ [PASS] Fallback genérico cita módulo e mensagem
+
+--- 5. Integração com executeOsTool (read_logs, runtime_status, diagnose_last_failure) ---
+  ✅ [PASS] ALLOWED_ACTION_TOOLS inclui "read_logs"
+  ✅ [PASS] ALLOWED_ACTION_TOOLS inclui "runtime_status"
+  ✅ [PASS] ALLOWED_ACTION_TOOLS inclui "diagnose_last_failure"
+[Tool] read_logs ok=false errorCode=NO_ELECTRON argsChars=2
+  ✅ [PASS] read_logs sem Electron retorna ok:false
+[Tool] runtime_status ok=false errorCode=NO_ELECTRON argsChars=2
+  ✅ [PASS] runtime_status sem Electron retorna ok:false
+[Tool] diagnose_last_failure ok=false errorCode=NO_ELECTRON argsChars=2
+  ✅ [PASS] diagnose_last_failure sem Electron retorna ok:false
+[Tool] runtime_status ok=true errorCode=none argsChars=2
+  ✅ [PASS] runtime_status executou com sucesso (ok: true)
+  ✅ [PASS] runtime_status cita que STT não está configurado
+  ✅ [PASS] Mensagem NÃO contém o termo "normalmente" quando há itens fora
+[Tool] runtime_status ok=true errorCode=none argsChars=2
+  ✅ [PASS] runtime_status quando 100% saudável cita conformidade e provedores reais
+[Tool] read_logs ok=true errorCode=none argsChars=12
+  ✅ [PASS] read_logs executou com sucesso (ok: true)
+  ✅ [PASS] read_logs começa com prefixo de isolamento
+  ✅ [PASS] read_logs respeita limite total de 2000 caracteres (atual: 1015)
+  ✅ [PASS] todas as linhas de read_logs respeitam limite máximo de 200 caracteres
+[Tool] diagnose_last_failure ok=true errorCode=none argsChars=2
+  ✅ [PASS] diagnose_last_failure executou com sucesso (ok: true)
+  ✅ [PASS] Mensagem de diagnóstico estruturada
+[Tool] read_logs ok=true errorCode=none argsChars=2
+  ✅ [PASS] read_logs vazio retorna ok: true
+  ✅ [PASS] read_logs vazio mantém prefixo de segurança
+  ✅ [PASS] Mensagem amigável informando ausência de logs
+
+======================================================
+📊 RESULTADO FINAL DA ETAPA 4: 97 PASSOU | 0 FALHOU
+======================================================
+
+(node:1976) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+================================================================
+INICIANDO BATERIA DE TESTES DO PORTÃO DA ETAPA 5 (TOOLREGISTRY)
+================================================================
+
+--- TESTE 1: Verificação de Ferramentas Migradas e Categorizadas ---
+  ✅ [PASS] Total de ferramentas no registro: 43 (requisito >= 35)
+  ✅ [PASS] Todas as 39 ferramentas auditadas com categoria, risco e confirmação rigorosamente exatos
+
+--- TESTE 2: Matriz de Risco e Bloqueio Preventivo Sem Confirmação ---
+[Tool] write_file ok=false errorCode=CONFIRMATION_REQUIRED argsChars=68
+  ✅ [PASS] write_file bloqueado preventivamente com errorCode CONFIRMATION_REQUIRED e estado retido
+[Tool] purge_memory ok=false errorCode=CONFIRMATION_REQUIRED argsChars=2
+  ✅ [PASS] purge_memory bloqueado preventivamente com errorCode CONFIRMATION_REQUIRED e estado retido
+[Tool] delete_note ok=false errorCode=CONFIRMATION_REQUIRED argsChars=17
+  ✅ [PASS] delete_note bloqueado preventivamente aguardando confirmação vocal
+[Tool] delete_reminder ok=false errorCode=CONFIRMATION_REQUIRED argsChars=16
+  ✅ [PASS] delete_reminder bloqueado preventivamente aguardando confirmação vocal
+
+--- TESTE 3: Ciclo Completo de Confirmação por Voz para write_file ---
+[Tool] write_file ok=false errorCode=CONFIRMATION_REQUIRED argsChars=78
+  ✅ [PASS] Turno 1: Ação sensível de write_file suspensa com pendingConfirmation ativo
+[PERF] 1º Token LLM: 0.5ms (Modo Texto)
+  ✅ [PASS] Turno 2: Confirmação vocal afirmativa gravou arquivo em disco e limpou pendência
+[Tool] write_file ok=false errorCode=CONFIRMATION_REQUIRED argsChars=79
+[PERF] 1º Token LLM: 0.2ms (Modo Texto)
+  ✅ [PASS] Turno 3: Cancelamento vocal recusou a gravação e limpou pendência com segurança
+
+--- TESTE 4: Ciclo Completo de Confirmação por Voz para purge_memory ---
+[Tool] purge_memory ok=false errorCode=CONFIRMATION_REQUIRED argsChars=2
+  ✅ [PASS] purge_memory suspenso aguardando confirmação do usuário
+[ChatHistoryService] Ciclo de memória renovado por mais 30 dias.
+[ChatHistoryService] Limpeza concluída: 0 mensagens antigas removidas.
+[PERF] 1º Token LLM: 0.3ms (Modo Texto)
+  ✅ [PASS] Confirmação vocal "confirmo" executou purge_memory com sucesso e limpou pendência
+
+--- TESTE 5: Integração de Promoção e ToolOutcome ---
+(node:28584) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[Tool] show_notes ok=true errorCode=none argsChars=2
+  ✅ [PASS] executeOsTool promoveu list_notes para show_notes devido à intenção "abra as minhas notas"
+  ✅ [PASS] ToolOutcome implementa polimorfismo completo compatível com string e objeto estruturado
+
+--- TESTE 6: Geração Dinâmica de Capacidades no System Prompt ---
+[Memory] injetados=8 de 8
+[PromptBuilder] identity=540ch tools=6921ch rules=2819ch dynamic=782ch -> total=11062ch (cortes de ferramentas: 0)
+  ✅ [PASS] System prompt inclui capacidades geradas dinamicamente com 100% de coerência
+
+--- TESTE 7: Proteção da Allowlist de Tags de Ação ---
+  ✅ [PASS] ALLOWED_ACTION_TOOLS protege contra extração automática cega de ações destrutivas
+
+================================================================
+🎉 PORTÃO DA ETAPA 5 VALIDADO COM SUCESSO! (15 ASSERÇÕES APROVADAS)
+================================================================
+
+================================================================
+INICIANDO BATERIA DE TESTES DO PORTÃO DA ETAPA 5.5
+(BIOMETRIA VOCAL ECAPA-TDNN & MOTOR SISTEMA 1 LAYA)
+================================================================
+
+--- TESTE 1: Extração de Embedding 192d e Similaridade de Cosseno ---
+  ✅ [PASS] Dimensão exata do embedding: 192 floats
+  ✅ [PASS] Normalização Euclidiana L2 unitária comprovada
+  ✅ [PASS] Similaridade entre amostras do mesmo locutor: 1.000 >= 0.80
+  ✅ [PASS] Rejeição acústica de impostor: 0.273 < 0.60
+
+--- TESTE 2: Cadastro Vocal, Persistência Atômica e Quarentena ---
+  ✅ [PASS] Amostra biométrica do Senhor cadastrada com sucesso
+  ✅ [PASS] Locutor verificado: Senhor com score 100%
+  ✅ [PASS] Voz de terceiro/impostor rejeitada com verified: false
+[SpeakerAuth] Arquivo de biometria corrompido! Quarentena: C:\Users\willbio\AppData\Local\Temp\jarvis-gate5_5-C1BLr9\jarvis_voiceprints.corrupt-1794121042013.json Expected ',' or '}' after property value in JSON at position 24 (line 1 column 25)
+  ✅ [PASS] Quarentena automática de arquivo corrompido validada
+
+--- TESTE 3: Blindagem Biométrica Vocal no ToolRegistry ---
+  ✅ [PASS] Bloqueio biométrico imediato em purge_memory (BIOMETRIC_MISMATCH)
+  ✅ [PASS] Bloqueio biométrico imediato em write_file (BIOMETRIC_MISMATCH)
+[ChatHistoryService] Ciclo de memória renovado por mais 30 dias.
+[ChatHistoryService] Limpeza concluída: 0 mensagens antigas removidas.
+  ✅ [PASS] Execução autorizada para o perfil do Senhor verificado
+
+--- TESTE 4: Primitivos Sistema 1 LAYA (Noul, Choice, Score) ---
+  ✅ [PASS] Operador Noul() validado com latência de 0ms
+  ✅ [PASS] Operador Choice() validado (chat_llm) com latência de 1ms
+  ✅ [PASS] Operador Score() validado (0.5) com latência de 0ms
+
+--- TESTE 5: Resolução do Diagnóstico D7 (Roteamento Neural) ---
+  ✅ [PASS] Diagnóstico D7 resolvido: 4 perguntas conceituais fluem diretamente para o LLM sem busca indevida
+  ✅ [PASS] Consultas em tempo real ativam search_web com alta precisão
+
+--- TESTE 6: Verificação de Ferramentas de Biometria no Registry ---
+  ✅ [PASS] As 3 novas ferramentas de voz estão registradas com metadados e matriz de risco estrita
+
+--- TESTE 7: Observabilidade de Biometria e Sistema 1 ---
+  ✅ [PASS] Diagnóstico de falha biométrica operacional em diagnoseLastFailure
+
+================================================================
+🎉 PORTÃO DA ETAPA 5.5 VALIDADO COM SUCESSO! (18 ASSERÇÕES APROVADAS)
+================================================================
+
+(node:22616) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+(Use `node --trace-warnings ...` to show where the warning was created)

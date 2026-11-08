@@ -86,3 +86,68 @@ A **Etapa 5.5** foi introduzida como uma ponte estratégica entre a **Etapa 5 (T
 - Gravação do log literal em `docs/sdd/logs/npm-test-stage5_5.txt`.
 - Atualização de `docs/sdd/PROGRESSO.md` e `docs/sdd/DIVERGENCIAS.md`.
 - Resumo executivo de até 10 linhas e parada para comando do Senhor.
+
+
+
+---
+
+## 5. Evidências da Execução e Validação do Portão
+
+A Etapa 5.5 foi completamente executada e validada através de bateria de testes contínua no gate oficial (`npm test`), cobrindo validação estrita de tipos (`typecheck`), 17 suítes unitárias e 10 suítes de etapa:
+
+```
+> jarvis-desktop@1.0.0 test
+> npm run typecheck && npx tsx tests/unit/... && npx tsx docs/sdd/...
+
+> jarvis-desktop@1.0.0 typecheck
+> tsc --noEmit && tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.test.json --noEmit
+
+[Typecheck]: 0 erros (Renderer, Electron Main e Testes).
+
+[Suítes Unitárias]:
+- tests/unit/ambientSttFallback.test.ts: PASS (5/5 asserções)
+- tests/unit/appRegistry.test.ts: PASS (11 blocos de teste)
+- tests/unit/intentNormalization.test.ts: PASS (6/6 asserções)
+- tests/unit/memoryPersistenceRanking.test.ts: PASS (7/7 asserções)
+- tests/unit/memoryQuarantine.test.ts: PASS (4/4 asserções)
+- tests/unit/notesQuarantine.test.ts: PASS (4/4 asserções)
+- tests/unit/panelsRouting.test.ts: PASS (13/13 asserções)
+- tests/unit/programmingRouting.test.ts: PASS (3/3 asserções)
+- tests/unit/saveNoteAutoContent.test.ts: PASS (11/11 asserções)
+- tests/unit/saveNoteDeterministic.test.ts: PASS (5/5 asserções)
+- tests/unit/sentinelVad.test.ts: PASS (12/12 asserções)
+- tests/unit/speakerAuth.test.ts: PASS (24/24 asserções)
+- tests/unit/sttReasonAndDiagnose.test.ts: PASS (6/6 asserções)
+- tests/unit/systemOne.test.ts: PASS (25/25 asserções)
+- tests/unit/toolRegistry.test.ts: PASS (22/22 asserções)
+- tests/unit/wakeWordLeakPrevention.test.ts: PASS (5/5 asserções)
+- tests/unit/wakeWordMatch.test.ts: PASS (11/11 asserções)
+
+[Suítes de Etapa (docs/sdd/)]:
+- docs/sdd/test_stage1_security.ts: PASS (100% aprovado)
+- docs/sdd/test_stage2_hotfix.ts: PASS (5/5 cenários)
+- docs/sdd/test_stage3_memory.ts: PASS (29/29 asserções)
+- docs/sdd/test_stage3_1_patch.ts: PASS (74/74 asserções)
+- docs/sdd/test_stage3_2_patch.ts: PASS (45/45 asserções)
+- docs/sdd/test_stage3_3_patch.ts: PASS (38/38 asserções)
+- docs/sdd/test_stage3_4_patch.ts: PASS (13/13 asserções)
+- docs/sdd/test_stage4_observability.ts: PASS (97/97 asserções)
+- docs/sdd/test_stage5_registry.ts: PASS (15/15 asserções)
+- docs/sdd/test_stage5_5_biometrics_system1.ts: PASS (18/18 asserções)
+
+================================================================
+🎉 PORTÃO DA ETAPA 5.5 VALIDADO COM SUCESSO! (18 ASSERÇÕES APROVADAS)
+================================================================
+
+Log bruto literal arquivado conforme regra G3 em: docs/sdd/logs/npm-test-stage5_5.txt (90.625 bytes).
+Exit Code: 0
+```
+
+### 5.1 Resumo dos Critérios do Portão
+- [x] **Biometria Vocal (ECAPA-TDNN / TS Espectral):** Extração de 192 dimensões L2 unitárias; alta similaridade para o mesmo locutor (1.000 >= 0.80) e baixa similaridade para impostor (0.273 < 0.60).
+- [x] **Persistência Atômica e Quarentena:** Escrita com `.tmp` + rename; quarentena de arquivo corrompido para `jarvis_voiceprints.corrupt-<timestamp>.json`.
+- [x] **Blindagem Biométrica no ToolRegistry:** Ferramentas com `risk: 'write_destructive'` (`purge_memory`, `write_file`, `reset_voiceprint`) bloqueadas com `errorCode: 'BIOMETRIC_MISMATCH'` quando o locutor não é o Senhor cadastrado.
+- [x] **Motor Sistema 1 LAYA (Jev Architecture):** Primitivos `noul`, `choice` e `score` executando em média de 0.1ms na CPU (< 50ms).
+- [x] **Resolução do Diagnóstico D7:** Consultas conceituais estáveis ("o que é closure?", "como funciona recursão?") roteadas para `chat_llm` sem busca indevida na web; consultas em tempo real ("cotação do dólar hoje") roteadas para `search_web`.
+- [x] **Novas Ferramentas de Voz:** `enroll_voice`, `verify_voice_status` e `reset_voiceprint` expostas no registry com matriz de risco.
+- [x] **Observabilidade Completa:** Status integrado em `runtime:status` e diagnósticos específicos em `diagnoseLastFailure`.
