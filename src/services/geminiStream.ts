@@ -1407,7 +1407,36 @@ export class JarvisStreamService {
       return { toolName: 'list_notes', args: {} };
     }
 
-    // === SALVAR NOTAS: intenção local determinística (Etapa 4.4 - D5) ===
+    // === SALVAR NOTAS: intenção local determinística (Etapa 4.4 - D5 / Hotfix 5.6.2) ===
+    // 0. Pedido composto de geração + salvar em notas / bloco:
+    // Ex: "Quero que você produza para mim uma receita de bolo de cenoura e guarde essa receita nas notas rápidas"
+    // Ex: "Crie uma receita de bolo de cenoura e salve nas notas"
+    // Ex: "Gere um texto sobre inteligência artificial e anote nas notas"
+    const compoundNoteMatch = text.match(
+      /^(?:por\s+favor\s+|jarvis\s+)?(?:(?:quero|gostaria|desejo|pe[cç]o)\s+(?:que\s+(?:voc[eê]\s+)?)?)?(?:produz[ae]|produzir|cri[ae]|criar|fa[cç]a|fazer|escrev[ae]|escrever|ger[ae]|gerar|me\s+d[eê]|elabor[ae]|elaborar)\s+(?:para\s+mim\s+)?(?:uma?|o|a)?\s*(receita(?:\s+(?:de|do|da)\s+|\s+).+?|texto(?:\s+(?:sobre|de)\s*|\s+).+?)\s+(?:e\s+)?(?:guard[ae]|guardar|salv[ae]|salvar|anot[ae]|anotar|registr[ae]|registrar|coloc[ao]|coloqu[ae]|colocar|ponh[ae]|p[oô]r)\b.*?\b(?:notas?|bloco)/i
+    );
+    if (compoundNoteMatch && compoundNoteMatch[1]) {
+      const target = compoundNoteMatch[1].trim();
+      const rec = target.match(/^receita(?:\s+(?:de|do|da)\s+|\s+)(.+)$/i);
+      if (rec) {
+        const dish = rec[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)/i, '').trim();
+        const title = `Receita de ${dish.charAt(0).toUpperCase() + dish.slice(1)}`;
+        return {
+          toolName: 'save_note',
+          args: { title, topic: `receita de ${dish}`, kind: 'recipe' },
+        };
+      }
+      const txt = target.match(/^texto(?:\s+(?:sobre|de)\s*|\s+)(.+)$/i);
+      if (txt) {
+        const topic = txt[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)/i, '').trim();
+        const title = `Texto sobre ${topic.charAt(0).toUpperCase() + topic.slice(1)}`;
+        return {
+          toolName: 'save_note',
+          args: { title, topic, kind: 'note' },
+        };
+      }
+    }
+
     // "salve/anote/guarde/registre … (nota|nas notas|texto|receita|isso)"
     const savePrefixMatch = text.match(
       /^(?:por\s+favor\s+|jarvis\s+)?(?:salv[ae]|salvar|anot[ae]|anotar|guard[ae]|guardar|registr[ae]|registrar)\b\s*(.*)$/i
@@ -1415,18 +1444,20 @@ export class JarvisStreamService {
 
     if (savePrefixMatch) {
       const rest = savePrefixMatch[1].trim();
+      const cleanRest = rest.replace(/^(?:(?:em|na|nas|no|nos)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)(?:\s+r[aá]pidas?)?\s*(?:a|o|as|os|uma?|de)?\s*)/i, '').trim();
 
       // 1. "salve isso", "anote isso", "salve isso nas notas", "salve nas notas", "guarde no bloco"
       if (
         /^(?:iss?o|ist?o)(?:\s+(?:em|na|nas|no|nos)\s+(?:notas?|bloco(?:\s+de\s+notas?)?))?$/i.test(rest) ||
         /^(?:em|na|nas|no|nos)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)$/i.test(rest) ||
-        rest === ''
+        rest === '' ||
+        cleanRest === ''
       ) {
         return { toolName: 'save_note', args: { useLastContent: 'true' } };
       }
 
       // 2. Receita: "salve uma receita de bolo", "anote a receita de risoto", "guarde receita de bolo de cenoura"
-      const recipeMatch = rest.match(/^(?:uma?|a|o)?\s*receita(?:\s+(?:de|do|da)\s+|\s+)(.+)$/i);
+      const recipeMatch = rest.match(/^(?:uma?|a|o)?\s*receita(?:\s+(?:de|do|da)\s+|\s+)(.+)$/i) || cleanRest.match(/^(?:uma?|a|o)?\s*receita(?:\s+(?:de|do|da)\s+|\s+)(.+)$/i);
       if (recipeMatch) {
         const dish = recipeMatch[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)/i, '').trim();
         const title = `Receita de ${dish.charAt(0).toUpperCase() + dish.slice(1)}`;
@@ -1437,13 +1468,13 @@ export class JarvisStreamService {
       }
 
       // 3. Texto: "salve um texto de teste", "guarde um texto sobre inteligência artificial"
-      if (/texto\s+de\s+teste/i.test(rest)) {
+      if (/texto\s+de\s+teste/i.test(rest) || /texto\s+de\s+teste/i.test(cleanRest)) {
         return {
           toolName: 'save_note',
           args: { title: 'Texto de teste', topic: 'Texto de teste' },
         };
       }
-      const textMatch = rest.match(/^(?:um[a]?|o)?\s*(?:texto|artigo|resumo|redação|ensaio)(?:\s+(?:sobre|de)\s*|\s+)(.+)$/i);
+      const textMatch = rest.match(/^(?:um[a]?|o)?\s*(?:texto|artigo|resumo|redação|ensaio)(?:\s+(?:sobre|de)\s*|\s+)(.+)$/i) || cleanRest.match(/^(?:um[a]?|o)?\s*(?:texto|artigo|resumo|redação|ensaio)(?:\s+(?:sobre|de)\s*|\s+)(.+)$/i);
       if (textMatch) {
         const topic = textMatch[1].replace(/(?:nas?|nos?)\s+(?:notas?|bloco(?:\s+de\s+notas?)?)/i, '').trim();
         const title = `Texto sobre ${topic.charAt(0).toUpperCase() + topic.slice(1)}`;
@@ -2745,6 +2776,41 @@ export class JarvisStreamService {
   }
 
   /**
+   * Formata erros de ferramentas para verbalização polida e amigável em português (Hotfix 5.6.2)
+   */
+  public formatFriendlyToolError(toolName: string, rawError: string): string {
+    const FRIENDLY_TOOL_ACTIONS: Record<string, string> = {
+      save_note: 'salvar a nota',
+      list_directory: 'listar o diretório',
+      open_folder: 'abrir a pasta',
+      inspect_project_summary: 'inspecionar o projeto',
+      update_project_status: 'atualizar o status do projeto',
+      scan_workspace_projects: 'escanear os projetos',
+      read_file: 'ler o arquivo',
+      write_file: 'gravar o arquivo',
+      search_web: 'pesquisar na web',
+      search_memory: 'consultar a memória',
+      search_images: 'buscar imagens',
+      show_reminders: 'abrir a agenda',
+      list_reminders: 'listar os lembretes',
+      create_reminder: 'criar o lembrete',
+      create_appointment: 'agendar o compromisso',
+      enroll_voice: 'calibrar o perfil de voz',
+      verify_voice_status: 'verificar o status biométrico',
+      close_image_panel: 'fechar o painel de imagens',
+      close_notes_panel: 'fechar o bloco de notas',
+      close_reminders_panel: 'fechar a agenda',
+      geração: 'concluir o comando',
+    };
+    const actionDesc = FRIENDLY_TOOL_ACTIONS[toolName] || toolName.replace(/_/g, ' ');
+    const errDetail = (rawError || '')
+      .replace(/^(?:Erro|Falha|Exceção)(?:\s*ao\s*|\s*:\s*|\s*)/i, '')
+      .replace(/\.+$/, '')
+      .trim();
+    return `Senhor, não consegui ${actionDesc}: ${errDetail}.`;
+  }
+
+  /**
    * Pipeline de texto: Gemini Flash + ElevenLabs PCM WebSocket
    */
   public async streamQuery(prompt: string, callbacks: StreamCallbacks) {
@@ -3141,13 +3207,7 @@ export class JarvisStreamService {
 
       if (toolErrors.length > 0) {
         const firstErr = toolErrors[0];
-        const actionDesc = firstErr.toolName === 'save_note'
-          ? 'salvar a nota'
-          : firstErr.toolName === 'geração'
-          ? 'concluir o comando'
-          : firstErr.toolName;
-        const errDetail = firstErr.error.replace(/^(?:Erro|Falha|Exceção)(?:\s*ao\s*|\s*:\s*|\s*)/i, '');
-        const errorFeedback = `Senhor, não consegui ${actionDesc}: ${errDetail}.`;
+        const errorFeedback = this.formatFriendlyToolError(firstErr.toolName, firstErr.error);
         console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
         outputText = cleanSpoken ? `${cleanSpoken} (${errorFeedback})` : errorFeedback;
 
@@ -3805,13 +3865,7 @@ export class JarvisStreamService {
 
       if (toolErrors.length > 0) {
         const firstErr = toolErrors[0];
-        const actionDesc = firstErr.toolName === 'save_note'
-          ? 'salvar a nota'
-          : firstErr.toolName === 'geração'
-          ? 'concluir o comando'
-          : firstErr.toolName;
-        const errDetail = firstErr.error.replace(/^(?:Erro|Falha|Exceção)(?:\s*ao\s*|\s*:\s*|\s*)/i, '');
-        const errorFeedback = `Senhor, não consegui ${actionDesc}: ${errDetail}.`;
+        const errorFeedback = this.formatFriendlyToolError(firstErr.toolName, firstErr.error);
         console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
         outputSpoken = cleanSpoken ? `${cleanSpoken} (${errorFeedback})` : errorFeedback;
 

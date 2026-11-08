@@ -225,12 +225,25 @@ export class ToolRegistryService {
         const val = args[key];
         if (val === undefined || val === null) continue;
 
-        if (propDef.enum && !propDef.enum.includes(val)) {
-          return {
-            valid: false,
-            error: `Valor inválido para '${key}'. Esperado um de: [${propDef.enum.join(', ')}].`,
-            errorCode: 'INVALID_PARAM',
-          };
+        if (propDef.enum) {
+          let strVal = String(val).trim().toLowerCase();
+          // Normalização amigável de sinônimos em português para campos enum conhecidos (ex: kind em notas)
+          if (key === 'kind') {
+            if (/receita|recipe|culin[aá]ria|bolo|prato/i.test(strVal)) strVal = 'recipe';
+            else if (/doc|documento|document|relat[oó]rio|artigo|guia/i.test(strVal)) strVal = 'document';
+            else if (/ref|refer[eê]ncia|reference|pesquisa|link/i.test(strVal)) strVal = 'reference';
+            else if (/nota|note|lembrete|anota[cç][aã]o|r[aá]pida/i.test(strVal)) strVal = 'note';
+          }
+          const matchedEnum = propDef.enum.find((item) => String(item).toLowerCase() === strVal);
+          if (matchedEnum) {
+            args[key] = matchedEnum;
+          } else {
+            return {
+              valid: false,
+              error: `Valor inválido para '${key}'. Esperado um de: [${propDef.enum.join(', ')}].`,
+              errorCode: 'INVALID_PARAM',
+            };
+          }
         }
 
         if (propDef.type === 'number') {
@@ -258,6 +271,20 @@ export class ToolRegistryService {
 
     if (!tool) {
       return ToolOutcome.failure(`Ferramenta '${name}' desconhecida no registro do sistema.`, 'UNKNOWN_TOOL');
+    }
+
+    // Normalização flexível de 'kind' para save_note e update_note antes da validação de schema (Hotfix 5.6.2)
+    if ((normName === 'save_note' || normName === 'update_note') && rawArgs.kind !== undefined && rawArgs.kind !== null) {
+      const rawKind = String(rawArgs.kind).trim();
+      if (/receita|recipe|culin[aá]ria|bolo|prato/i.test(rawKind)) {
+        rawArgs.kind = 'recipe';
+      } else if (/doc|documento|document|relat[oó]rio|artigo|guia/i.test(rawKind)) {
+        rawArgs.kind = 'document';
+      } else if (/ref|refer[eê]ncia|reference|pesquisa|link/i.test(rawKind)) {
+        rawArgs.kind = 'reference';
+      } else {
+        rawArgs.kind = 'note';
+      }
     }
 
     // Monta contexto completo com fallbacks seguros
@@ -454,7 +481,14 @@ export class ToolRegistryService {
 
       lines.push(`**${catLabel}:**`);
       for (const t of catTools) {
-        const schemaProps = t.argsSchema?.properties ? Object.keys(t.argsSchema.properties) : [];
+        const schemaProps = t.argsSchema?.properties
+          ? Object.entries(t.argsSchema.properties).map(([k, p]) => {
+              if (p.enum && p.enum.length > 0) {
+                return `${k}(${p.enum.join('|')})`;
+              }
+              return k;
+            })
+          : [];
         const argsStr = schemaProps.length > 0 ? ` [args: ${schemaProps.join(', ')}]` : '';
         const confirmStr = t.requiresConfirmation ? ' (⚠️ Exige confirmação prévia)' : '';
         lines.push(`- \`${t.name}\`${argsStr}: ${t.description}${confirmStr}`);
@@ -1109,12 +1143,11 @@ export class ToolRegistryService {
         properties: {
           folderPath: { type: 'string', description: 'Atalho ou caminho da pasta (ex: downloads, desktop, documents)' },
         },
-        required: ['folderPath'],
       },
       execute: async (args, ctx) => {
-        const rawPath = (args.folderPath || args.path || '').trim();
+        let rawPath = (args.folderPath || args.path || args.dirPath || args.directory || '').toString().trim();
         if (!rawPath || /^(p|path|pasta|diret[oó]rio)$/i.test(rawPath)) {
-          return ToolOutcome.failure('Pasta não especificada.', 'MISSING_PARAM');
+          rawPath = 'desktop';
         }
         if (!ctx.electronAPI?.openFolder) {
           return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
@@ -1140,12 +1173,11 @@ export class ToolRegistryService {
         properties: {
           dirPath: { type: 'string', description: 'Caminho do diretório' },
         },
-        required: ['dirPath'],
       },
       execute: async (args, ctx) => {
-        const rawPath = (args.dirPath || args.path || '').trim();
+        let rawPath = (args.dirPath || args.path || args.folderPath || args.directory || '').toString().trim();
         if (!rawPath || /^(p|path|pasta|diret[oó]rio)$/i.test(rawPath)) {
-          return ToolOutcome.failure('Diretório não especificado.', 'MISSING_PARAM');
+          rawPath = 'desktop';
         }
         if (!ctx.electronAPI?.listDirectory) {
           return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
@@ -2020,11 +2052,21 @@ export class ToolRegistryService {
         },
       },
       execute: async (args, ctx) => {
-        const res = await ctx.electronAPI?.updateProjectStatus?.(args.projectNameOrId, args.status, {
+        let res = await ctx.electronAPI?.updateProjectStatus?.(args.projectNameOrId, args.status, {
           commercialBlocker: args.commercialBlocker,
           notes: args.notes,
           nextStrategicAction: args.nextStrategicAction,
         });
+
+        // Se não encontrou, dispara auto-scan para atualizar o índice em tempo real e tenta novamente (Hotfix 5.6.2)
+        if (!res && ctx.electronAPI?.scanProjects) {
+          await ctx.electronAPI.scanProjects();
+          res = await ctx.electronAPI.updateProjectStatus?.(args.projectNameOrId, args.status, {
+            commercialBlocker: args.commercialBlocker,
+            notes: args.notes,
+            nextStrategicAction: args.nextStrategicAction,
+          });
+        }
 
         if (!res) {
           return ToolOutcome.failure(`Projeto "${args.projectNameOrId}" não encontrado para atualização.`, 'NOT_FOUND');
@@ -2066,12 +2108,43 @@ export class ToolRegistryService {
         },
       },
       execute: async (args, ctx) => {
-        const allProjects = (await ctx.electronAPI?.listProjects?.()) || [];
+        let allProjects = (await ctx.electronAPI?.listProjects?.()) || [];
+        const normFuzzy = (s: string) =>
+          (s || '')
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]/g, '');
+
         if (args.projectNameOrId) {
-          const lower = args.projectNameOrId.toLowerCase();
-          const found = allProjects.find(
-            (p: any) => p.id === args.projectNameOrId || p.name.toLowerCase() === lower
-          );
+          const queryNorm = normFuzzy(args.projectNameOrId);
+
+          const matchProj = (p: any) => {
+            if (!p) return false;
+            if (p.id === args.projectNameOrId || p.name?.toLowerCase() === args.projectNameOrId.toLowerCase()) return true;
+            const pNameNorm = normFuzzy(p.name);
+            const pFolderNorm = normFuzzy(p.folderName);
+            const pIdNorm = normFuzzy(p.id);
+            return (
+              pNameNorm === queryNorm ||
+              pFolderNorm === queryNorm ||
+              pIdNorm === queryNorm ||
+              (pNameNorm && pNameNorm.includes(queryNorm)) ||
+              (pFolderNorm && pFolderNorm.includes(queryNorm)) ||
+              (queryNorm.length >= 3 && queryNorm.includes(pNameNorm)) ||
+              (queryNorm.length >= 3 && queryNorm.includes(pFolderNorm))
+            );
+          };
+
+          let found = allProjects.find(matchProj);
+
+          // Se não encontrou ou índice estava vazio, dispara auto-scan em tempo real (Hotfix 5.6.2)
+          if (!found && ctx.electronAPI?.scanProjects) {
+            const scanRes = await ctx.electronAPI.scanProjects();
+            allProjects = scanRes?.projectsFound || (await ctx.electronAPI.listProjects?.()) || [];
+            found = allProjects.find(matchProj);
+          }
+
           if (found) {
             return ToolOutcome.success(
               `Projeto ${found.name}: Status "${found.status}", stack [${found.stack.join(', ')}], ~${found.estimatedHoursInvested}h estimadas (${found.aiAgentAcceleratedDays} dias com Agentes IA). Caminho: ${found.path}.`,
@@ -2079,6 +2152,11 @@ export class ToolRegistryService {
             );
           }
           return ToolOutcome.failure(`Projeto "${args.projectNameOrId}" não encontrado no índice.`, 'NOT_FOUND');
+        }
+
+        if (allProjects.length === 0 && ctx.electronAPI?.scanProjects) {
+          const scanRes = await ctx.electronAPI.scanProjects();
+          allProjects = scanRes?.projectsFound || (await ctx.electronAPI.listProjects?.()) || [];
         }
 
         const intervention = await ctx.electronAPI?.getNextProjectIntervention?.();

@@ -1412,12 +1412,22 @@ function setupIPC() {
     return projectAuditor.scanWorkspace(overridePaths);
   });
 
-  ipcMain.handle('projects:list', () => {
-    return projectAuditor.getProjects();
+  ipcMain.handle('projects:list', async () => {
+    let projs = projectAuditor.getProjects();
+    if (projs.length === 0) {
+      await projectAuditor.scanWorkspace();
+      projs = projectAuditor.getProjects();
+    }
+    return projs;
   });
 
-  ipcMain.handle('projects:update-status', (_e, idOrName: string, status: any, details?: any) => {
-    return projectAuditor.updateProjectStatus(idOrName, status, details);
+  ipcMain.handle('projects:update-status', async (_e, idOrName: string, status: any, details?: any) => {
+    let updated = projectAuditor.updateProjectStatus(idOrName, status, details);
+    if (!updated) {
+      await projectAuditor.scanWorkspace();
+      updated = projectAuditor.updateProjectStatus(idOrName, status, details);
+    }
+    return updated;
   });
 
   ipcMain.handle('projects:next-intervention', () => {

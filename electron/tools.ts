@@ -111,6 +111,7 @@ function isPathAllowed(targetPath: string): boolean {
     if (isSensitivePath(canonicalTarget)) return false;
 
     // Raízes autorizadas: Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos e Raiz do projeto (userData e home inteira NÃO permitidos)
+    const home = getAppPathSafe('home');
     const allowedRoots = [
       getAppPathSafe('desktop'),
       getAppPathSafe('documents'),
@@ -119,6 +120,10 @@ function isPathAllowed(targetPath: string): boolean {
       getAppPathSafe('music'),
       getAppPathSafe('videos'),
       getProjectRoot(),
+      path.join(home, 'OneDrive', 'Desktop'),
+      path.join(home, 'OneDrive', 'Área de Trabalho'),
+      path.join(home, 'OneDrive', 'Documents'),
+      path.join(home, 'OneDrive', 'Documentos'),
     ];
 
     for (const root of allowedRoots) {
@@ -400,36 +405,133 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
 }
 
 /**
+ * Resolve caminhos de diretório do usuário de forma inteligente e tolerante (Hotfix 5.6.2):
+ * - Trata vazios, aspas, '~/', './', 'Desktop/', 'área de trabalho' e prefixos alucinados do Windows.
+ * - Mapeia prefixos para raízes autorizadas (desktop, downloads, documents, pictures, music, videos, project).
+ * - Se for nome de pasta/subpasta sem barra (ex: "Links Page" ou "Linkspage"), busca dentro das raízes autorizadas.
+ */
+export function resolveUserDirectoryPath(rawInput: string): string {
+  let raw = (rawInput || '').trim();
+  raw = raw.replace(/^["']+|["']+$/g, '').trim();
+
+  if (!raw || /^(p|path|pasta|diret[oó]rio)$/i.test(raw)) {
+    return getAppPathSafe('desktop');
+  }
+
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    raw = raw.slice(2).trim();
+  } else if (raw === '~') {
+    raw = 'desktop';
+  } else if (raw.startsWith('./') || raw.startsWith('.\\')) {
+    raw = raw.slice(2).trim();
+  }
+
+  let normalizedSlashes = raw.replace(/\\/g, '/');
+
+  // Detecta caminhos absolutos do Windows com usuário alucinado pelo LLM (ex: C:/Users/Senhor/Desktop/... ou C:/Users/xyz/Desktop/...)
+  const winUserPrefixMatch = normalizedSlashes.match(
+    /^[a-zA-Z]:\/Users\/[^\/]+\/(desktop|area de trabalho|área de trabalho|downloads|documents|documentos|pictures|imagens|fotos|music|músicas|musica|videos|vídeos|projeto|jarvis)(.*)$/i
+  );
+  if (winUserPrefixMatch) {
+    const rootName = winUserPrefixMatch[1].toLowerCase();
+    const rest = winUserPrefixMatch[2].replace(/^\/+/, '');
+    normalizedSlashes = rest ? `${rootName}/${rest}` : rootName;
+  }
+
+  const rootPrefixes: Array<{
+    patterns: RegExp[];
+    baseKey: 'desktop' | 'downloads' | 'documents' | 'pictures' | 'music' | 'videos' | 'project';
+  }> = [
+    {
+      patterns: [/^desktop(?:\/(.*))?$/i, /^área de trabalho(?:\/(.*))?$/i, /^area de trabalho(?:\/(.*))?$/i],
+      baseKey: 'desktop',
+    },
+    { patterns: [/^downloads?(?:\/(.*))?$/i], baseKey: 'downloads' },
+    { patterns: [/^documents?(?:\/(.*))?$/i, /^documentos?(?:\/(.*))?$/i], baseKey: 'documents' },
+    { patterns: [/^pictures?(?:\/(.*))?$/i, /^imagens?(?:\/(.*))?$/i, /^fotos?(?:\/(.*))?$/i], baseKey: 'pictures' },
+    { patterns: [/^music(?:\/(.*))?$/i, /^m[uú]sicas?(?:\/(.*))?$/i], baseKey: 'music' },
+    { patterns: [/^videos?(?:\/(.*))?$/i, /^v[ií]deos?(?:\/(.*))?$/i], baseKey: 'videos' },
+    { patterns: [/^projeto(?:\/(.*))?$/i, /^jarvis(?:\/(.*))?$/i, /^root(?:\/(.*))?$/i], baseKey: 'project' },
+  ];
+
+  for (const { patterns, baseKey } of rootPrefixes) {
+    for (const pat of patterns) {
+      const match = normalizedSlashes.match(pat);
+      if (match) {
+        const subPath = (match[1] || '').trim();
+        const baseDir = baseKey === 'project' ? getProjectRoot() : getAppPathSafe(baseKey);
+        if (!subPath) return baseDir;
+
+        const candidateStandard = path.join(baseDir, subPath);
+        if (fs.existsSync(candidateStandard)) return candidateStandard;
+
+        if (baseKey === 'desktop') {
+          const home = getAppPathSafe('home');
+          const od1 = path.join(home, 'OneDrive', 'Desktop', subPath);
+          if (fs.existsSync(od1)) return od1;
+          const od2 = path.join(home, 'OneDrive', 'Área de Trabalho', subPath);
+          if (fs.existsSync(od2)) return od2;
+        } else if (baseKey === 'documents') {
+          const home = getAppPathSafe('home');
+          const od1 = path.join(home, 'OneDrive', 'Documents', subPath);
+          if (fs.existsSync(od1)) return od1;
+          const od2 = path.join(home, 'OneDrive', 'Documentos', subPath);
+          if (fs.existsSync(od2)) return od2;
+        }
+        return candidateStandard;
+      }
+    }
+  }
+
+  // Se já for um caminho absoluto existente no disco
+  if (path.isAbsolute(raw) && fs.existsSync(path.resolve(raw))) {
+    return path.resolve(raw);
+  }
+
+  // Se for nome de pasta ou subpasta simples (ex: "Links Page" ou "Linkspage")
+  const searchRoots = [
+    getAppPathSafe('desktop'),
+    path.join(getAppPathSafe('home'), 'OneDrive', 'Desktop'),
+    path.join(getAppPathSafe('home'), 'OneDrive', 'Área de Trabalho'),
+    getAppPathSafe('documents'),
+    path.join(getAppPathSafe('home'), 'OneDrive', 'Documents'),
+    path.join(getAppPathSafe('home'), 'OneDrive', 'Documentos'),
+    getAppPathSafe('downloads'),
+    getProjectRoot(),
+  ];
+
+  const normTarget = raw.toLowerCase().replace(/[\s\-_]+/g, '');
+
+  for (const root of searchRoots) {
+    if (!fs.existsSync(root)) continue;
+
+    // Busca nas pastas filhas imediatas ignorando case, hífens e espaços
+    try {
+      const entries = fs.readdirSync(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const entryNorm = entry.name.toLowerCase().replace(/[\s\-_]+/g, '');
+        if (entryNorm === normTarget) {
+          return path.join(root, entry.name);
+        }
+      }
+    } catch {}
+
+    const directCandidate = path.join(root, raw);
+    if (fs.existsSync(directCandidate)) return directCandidate;
+  }
+
+  return path.resolve(raw);
+}
+
+/**
  * Abre uma pasta no Explorador de Arquivos do Windows (Explorer).
  * Suporta atalhos: 'downloads', 'desktop', 'documents', 'pictures', 'projeto', etc.
  */
 export async function open_folder(folderPath: string): Promise<ToolResult<{ path: string }>> {
   try {
     const raw = (folderPath || '').trim();
-    if (!raw) {
-      return { success: false, error: 'Caminho de pasta não informado.' };
-    }
-
-    let resolvedPath = raw;
-    const lower = raw.toLowerCase();
-
-    if (lower === 'downloads' || lower === 'download') {
-      resolvedPath = getAppPathSafe('downloads');
-    } else if (lower === 'desktop' || lower === 'área de trabalho' || lower === 'area de trabalho') {
-      resolvedPath = getAppPathSafe('desktop');
-    } else if (lower === 'documents' || lower === 'documentos') {
-      resolvedPath = getAppPathSafe('documents');
-    } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
-      resolvedPath = getAppPathSafe('pictures');
-    } else if (lower === 'music' || lower === 'músicas' || lower === 'musica') {
-      resolvedPath = getAppPathSafe('music');
-    } else if (lower === 'videos' || lower === 'vídeos') {
-      resolvedPath = getAppPathSafe('videos');
-    } else if (lower === 'projeto' || lower === 'jarvis') {
-      resolvedPath = getProjectRoot();
-    } else {
-      resolvedPath = path.resolve(raw);
-    }
+    const resolvedPath = resolveUserDirectoryPath(raw);
 
     // Etapa 3.1.8 e 3.3.2: open_folder passa por isPathAllowed
     if (!isPathAllowed(resolvedPath)) {
@@ -473,26 +575,7 @@ export async function open_folder(folderPath: string): Promise<ToolResult<{ path
 export async function list_directory(dirPath: string): Promise<ToolResult<{ path: string; files: string[]; folders: string[] }>> {
   try {
     const raw = (dirPath || '').trim();
-    let resolvedPath = raw || getProjectRoot();
-    const lower = raw.toLowerCase();
-
-    if (lower === 'downloads' || lower === 'download') {
-      resolvedPath = getAppPathSafe('downloads');
-    } else if (lower === 'desktop' || lower === 'área de trabalho' || lower === 'area de trabalho') {
-      resolvedPath = getAppPathSafe('desktop');
-    } else if (lower === 'documents' || lower === 'documentos') {
-      resolvedPath = getAppPathSafe('documents');
-    } else if (lower === 'pictures' || lower === 'imagens' || lower === 'fotos') {
-      resolvedPath = getAppPathSafe('pictures');
-    } else if (lower === 'music' || lower === 'músicas' || lower === 'musica') {
-      resolvedPath = getAppPathSafe('music');
-    } else if (lower === 'videos' || lower === 'vídeos') {
-      resolvedPath = getAppPathSafe('videos');
-    } else if (lower === 'projeto' || lower === 'jarvis') {
-      resolvedPath = getProjectRoot();
-    } else if (raw) {
-      resolvedPath = path.resolve(raw);
-    }
+    const resolvedPath = resolveUserDirectoryPath(raw);
 
     // Etapa 3.1.8 e 3.3.2: list_directory passa por isPathAllowed
     if (!isPathAllowed(resolvedPath)) {

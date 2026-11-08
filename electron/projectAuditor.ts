@@ -3,6 +3,22 @@ import * as path from 'path';
 import * as os from 'os';
 import { app } from 'electron';
 
+function getAppPathSafe(name: string): string {
+  if (typeof app?.getPath === 'function') {
+    try {
+      return app.getPath(name as any);
+    } catch {}
+  }
+  const home = os.homedir();
+  const map: Record<string, string> = {
+    desktop: path.join(home, 'Desktop'),
+    documents: path.join(home, 'Documents'),
+    downloads: path.join(home, 'Downloads'),
+    home: home,
+  };
+  return map[name.toLowerCase()] || home;
+}
+
 export type ProjectStatus =
   | 'desconhecido'
   | 'em_andamento'
@@ -14,6 +30,7 @@ export type ProjectStatus =
 export interface AuditedProject {
   id: string;               // Slug único determinístico baseado no path
   name: string;             // Nome do diretório ou nome extraído
+  folderName: string;       // Nome real da pasta no disco (basename)
   path: string;             // Caminho absoluto no disco
   stack: string[];          // Stacks inferidas (ex: ['Node.js', 'React', 'TypeScript', 'Electron'])
   codeFilesCount: number;   // Contagem de arquivos de código
@@ -198,17 +215,52 @@ export class ProjectAuditor {
     return Array.from(this.projects.values());
   }
 
+  /**
+   * Busca difusa (fuzzy match) de projetos por id, name, folderName ou caminho (Hotfix 5.6.2)
+   */
+  public findProject(query: string): AuditedProject | undefined {
+    if (!query) return undefined;
+    if (this.projects.has(query)) return this.projects.get(query);
+
+    const norm = (s: string) =>
+      (s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]/g, '');
+
+    const qNorm = norm(query);
+    if (!qNorm) return undefined;
+
+    const all = Array.from(this.projects.values());
+
+    // 1. Exact match normalizado em id, name ou folderName
+    const exact = all.find(
+      (p) =>
+        p.id === query ||
+        norm(p.id) === qNorm ||
+        norm(p.name) === qNorm ||
+        norm(p.folderName) === qNorm
+    );
+    if (exact) return exact;
+
+    // 2. Match parcial (includes) em name, folderName ou id
+    const partial = all.find(
+      (p) =>
+        norm(p.name).includes(qNorm) ||
+        norm(p.folderName).includes(qNorm) ||
+        (norm(p.name).length >= 3 && qNorm.includes(norm(p.name))) ||
+        (norm(p.folderName).length >= 3 && qNorm.includes(norm(p.folderName))) ||
+        norm(p.id).includes(qNorm)
+    );
+    if (partial) return partial;
+
+    // 3. Match em path
+    return all.find((p) => norm(p.path).includes(qNorm));
+  }
+
   public getProject(idOrName: string): AuditedProject | undefined {
-    if (this.projects.has(idOrName)) {
-      return this.projects.get(idOrName);
-    }
-    const lower = idOrName.toLowerCase();
-    for (const p of this.projects.values()) {
-      if (p.name.toLowerCase() === lower || p.path.toLowerCase() === lower) {
-        return p;
-      }
-    }
-    return undefined;
+    return this.findProject(idOrName);
   }
 
   public updateProjectStatus(
@@ -258,11 +310,15 @@ export class ProjectAuditor {
     if (overridePaths && overridePaths.length > 0) {
       rootDirs = overridePaths.filter((p) => fs.existsSync(p));
     } else {
-      const home = os.homedir();
+      const home = getAppPathSafe('home');
       const candidates = [
-        path.join(home, 'Desktop'),
-        path.join(home, 'Documents'),
-        path.join(home, 'Downloads'),
+        getAppPathSafe('desktop'),
+        getAppPathSafe('documents'),
+        getAppPathSafe('downloads'),
+        path.join(home, 'OneDrive', 'Desktop'),
+        path.join(home, 'OneDrive', 'Área de Trabalho'),
+        path.join(home, 'OneDrive', 'Documents'),
+        path.join(home, 'OneDrive', 'Documentos'),
       ];
       rootDirs = candidates.filter((p) => fs.existsSync(p));
     }
@@ -351,13 +407,20 @@ export class ProjectAuditor {
       fileNames.has('pom.xml') ||
       fileNames.has('build.gradle') ||
       fileNames.has('go.mod') ||
+      fileNames.has('.git') ||
+      fileNames.has('index.html') ||
+      fileNames.has('main.py') ||
+      fileNames.has('app.tsx') ||
+      fileNames.has('docker-compose.yml') ||
+      fileNames.has('.env.example') ||
       Array.from(fileNames).some((f) => f.endsWith('.sln') || f.endsWith('.csproj'))
     );
   }
 
   private auditSingleProject(projectPath: string): AuditedProject | null {
     const id = generateProjectId(projectPath);
-    let name = path.basename(projectPath);
+    const folderName = path.basename(projectPath);
+    let name = folderName;
     const stackSet = new Set<string>();
 
     let codeFilesCount = 0;
@@ -372,7 +435,10 @@ export class ProjectAuditor {
         try {
           const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
           if (pkg.name && typeof pkg.name === 'string') {
-            name = pkg.name;
+            const genericNames = new Set(['vite-project', 'my-app', 'app', 'client', 'frontend', 'backend', 'server', 'web']);
+            if (!genericNames.has(pkg.name.trim().toLowerCase())) {
+              name = pkg.name;
+            }
           }
           const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
           if (deps['react'] || deps['react-dom']) stackSet.add('React');
@@ -430,6 +496,7 @@ export class ProjectAuditor {
     return {
       id,
       name,
+      folderName,
       path: projectPath,
       stack: Array.from(stackSet),
       codeFilesCount,

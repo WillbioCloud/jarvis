@@ -1,7 +1,13 @@
 import { strict as assert } from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
 import { memoryCompressor } from '../../src/services/memoryCompressor';
 import { SystemOneEngine } from '../../electron/systemOne';
 import { ALLOWED_ACTION_TOOLS, extractActionTags, jarvisStreamService } from '../../src/services/geminiStream';
+import { toolRegistry } from '../../src/services/toolRegistry';
+import { resolveUserDirectoryPath } from '../../electron/tools';
+import { projectAuditor } from '../../electron/projectAuditor';
 
 console.log('=== TESTES UNITÁRIOS: Memória Autônoma, Grafo Hierárquico e Roteamento de IA (Etapa 5.6) ===\n');
 
@@ -207,6 +213,104 @@ async function runTests() {
   const closeImgIntent = await jarvisStreamService.detectLocalToolIntent('feche o painel de fotos');
   assert.equal(closeImgIntent?.toolName, 'close_image_panel', 'Deve detectar close_image_panel');
   console.log('  ✅ [PASS] detectLocalToolIntent mapeia comandos de voz e fechamento de painel corretamente');
+
+  // --- 6. Validações do Hotfix 5.6.2 ---
+  console.log('\n--- 6. Validações do Hotfix 5.6.2 (Notas Rápidas, Resolução de Caminhos e Auditor) ---');
+
+  // 6.1 Normalização de kind em save_note
+  const saveNoteTool = toolRegistry.get('save_note');
+  assert(saveNoteTool?.argsSchema, 'save_note deve possuir argsSchema');
+
+  const argsReceita = {
+    title: 'Bolo de Cenoura',
+    content: 'Ingredientes: cenoura, ovos, açúcar...',
+    kind: 'receita',
+  };
+  const kindReceitaValidation = toolRegistry.validateArgs(saveNoteTool.argsSchema, argsReceita);
+  assert.equal(kindReceitaValidation.valid, true, 'kind: "receita" deve ser válido');
+  assert.equal(argsReceita.kind, 'recipe', 'kind: "receita" deve ser normalizado para "recipe"');
+
+  const argsNota = {
+    title: 'Minhas Anotações',
+    content: 'Texto qualquer',
+    kind: 'nota',
+  };
+  const kindNotaValidation = toolRegistry.validateArgs(saveNoteTool.argsSchema, argsNota);
+  assert.equal(kindNotaValidation.valid, true, 'kind: "nota" deve ser válido');
+  assert.equal(argsNota.kind, 'note', 'kind: "nota" deve ser normalizado para "note"');
+
+  const argsDoc = {
+    title: 'Documento Técnico',
+    content: 'Conteúdo...',
+    kind: 'Document',
+  };
+  const kindCaseValidation = toolRegistry.validateArgs(saveNoteTool.argsSchema, argsDoc);
+  assert.equal(kindCaseValidation.valid, true, 'kind: "Document" deve ser válido');
+  assert.equal(argsDoc.kind, 'document', 'kind: "Document" case-insensitive deve ser normalizado para "document"');
+  console.log('  ✅ [PASS] save_note normaliza kind em português e case-insensitive');
+
+  // 6.2 detectLocalToolIntent com pedido composto de receita
+  const compoundIntent1 = await jarvisStreamService.detectLocalToolIntent(
+    'Quero que você produza para mim uma receita de bolo de cenoura e guarde essa receita nas notas rápidas'
+  );
+  assert.equal(compoundIntent1?.toolName, 'save_note');
+  assert.equal(compoundIntent1?.args?.kind, 'recipe');
+  assert.equal(compoundIntent1?.args?.title, 'Receita de Bolo de cenoura');
+
+  const compoundIntent2 = await jarvisStreamService.detectLocalToolIntent(
+    'guarde nas notas rápidas a receita de bolo de cenoura'
+  );
+  assert.equal(compoundIntent2?.toolName, 'save_note');
+  assert.equal(compoundIntent2?.args?.kind, 'recipe');
+  assert.equal(compoundIntent2?.args?.title, 'Receita de Bolo de cenoura');
+  console.log('  ✅ [PASS] detectLocalToolIntent detecta pedidos compostos e invertidos de salvar receita nas notas');
+
+  // 6.3 formatFriendlyToolError amigável e sem pontos duplos
+  const friendlyErr1 = jarvisStreamService.formatFriendlyToolError('list_directory', 'Acesso bloqueado: diretório não autorizado..');
+  assert.equal(friendlyErr1, 'Senhor, não consegui listar o diretório: Acesso bloqueado: diretório não autorizado.');
+
+  const friendlyErr2 = jarvisStreamService.formatFriendlyToolError('inspect_project_summary', 'Erro: Projeto não encontrado..');
+  assert.equal(friendlyErr2, 'Senhor, não consegui inspecionar o projeto: Projeto não encontrado.');
+  console.log('  ✅ [PASS] formatFriendlyToolError mapeia nomes técnicos e remove pontuação duplicada');
+
+  // 6.4 Resolução de diretórios em resolveUserDirectoryPath
+  const desktopResolved = resolveUserDirectoryPath('Desktop');
+  assert(desktopResolved.toLowerCase().includes('desktop'), 'Desktop deve resolver para caminho do Desktop');
+
+  const tildeDesktopResolved = resolveUserDirectoryPath('~/Desktop');
+  assert(tildeDesktopResolved.toLowerCase().includes('desktop'), '~/Desktop deve resolver para caminho do Desktop');
+
+  const linksPageResolved = resolveUserDirectoryPath('linksPage');
+  assert(linksPageResolved.toLowerCase().includes('linkspage'), 'linksPage deve ser resolvido mesmo sem barra inicial');
+  console.log('  ✅ [PASS] resolveUserDirectoryPath resolve Desktop, tilde e subpastas fuzzy');
+
+  // 6.5 Auditor de projetos: fuzzy match de linksPage
+  const linksPagePath = path.join(os.homedir(), 'Desktop', 'linksPage');
+  if (fs.existsSync(linksPagePath)) {
+    const audited = (projectAuditor as any).auditSingleProject(linksPagePath);
+    if (audited) {
+      projectAuditor['projects'].set(audited.id, audited);
+    }
+  } else {
+    projectAuditor['projects'].set('proj-linkspage', {
+      id: 'proj-linkspage',
+      name: 'linksPage',
+      folderName: 'linksPage',
+      path: 'C:\\Users\\willbio\\Desktop\\linksPage',
+      stack: ['HTML', 'JavaScript'],
+      codeFilesCount: 5,
+      daysSpan: 3,
+      estimatedHoursInvested: 8,
+      aiAgentAcceleratedDays: 1,
+      status: 'desconhecido',
+      lastScannedAt: Date.now(),
+    });
+  }
+
+  const projectMatch = projectAuditor.findProject('Linkspage') || projectAuditor.findProject('links-page');
+  assert(projectMatch !== undefined, 'Auditor de projetos deve encontrar linksPage mesmo com case/hífen diferente');
+  assert.equal(projectMatch?.folderName.toLowerCase(), 'linkspage');
+  console.log('  ✅ [PASS] projectAuditor.findProject realiza fuzzy match por folderName e id');
 
   console.log('\n============================================================');
   console.log('🎉 TODOS OS TESTES DE MEMÓRIA E ROTEAMENTO PASSARAM COM SUCESSO!');
