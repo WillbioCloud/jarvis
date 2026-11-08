@@ -72,3 +72,4 @@ A **Etapa 5.6** consolida a transição do JARVIS de um assistente puramente rea
 - Criar `tests/unit/autonomousMemoryAndRouting.test.ts`.
 - Criar `docs/sdd/test_stage5_6_autonomy_projects.ts`.
 - Atualizar `package.json` (`test` script), rodar `npm test`, salvar log literal em `docs/sdd/logs/npm-test-stage5_6.txt`, atualizar `PROGRESSO.md` e `DIVERGENCIAS.md`.
+

@@ -314,6 +314,15 @@ export const ALLOWED_ACTION_TOOLS = new Set([
   'read_logs',
   'runtime_status',
   'diagnose_last_failure',
+  'enroll_voice',
+  'verify_voice_status',
+  'get_self_knowledge',
+  'scan_workspace_projects',
+  'update_project_status',
+  'inspect_project_summary',
+  'close_image_panel',
+  'close_notes_panel',
+  'close_reminders_panel',
 ]);
 
 /**
@@ -1360,6 +1369,24 @@ export class JarvisStreamService {
       /^(?:quem\s+[eé]\s+voc[eê]|o\s+que\s+voc[eê]\s+faz|suas\s+capacidades|seus\s+limites)\??$/i.test(text)
     ) {
       return { toolName: 'get_self_knowledge', args: { query: text } };
+    }
+
+    // === STATUS DE BIOMETRIA / CALIBRAÇÃO VOCAL (Hotfix 5.6.1) ===
+    if (
+      /(?:como\s+est[aá]|qual\s+o\s+status|verific[aoe]|verificar|verifiqu[ae]|chequ[ae]|checar|consulte|consultar)(?:\b|\s+).*(?:calibra[cç][aã]o|minha\s+voz|biometria\s+vocal|perfil\s+vocal|voz\s+na\s+mem[oó]ria)/i.test(text) ||
+      /(?:minha\s+voz|biometria\s+vocal|perfil\s+vocal|voz)(?:\b|\s+).*(?:est[aá]\s+)?(?:salva|guardada|cadastrada|calibrada|registrada|ativa)/i.test(text) ||
+      /(?:status\s+da\s+(?:minha\s+)?voz|status\s+biom[eé]trico|verificar\s+voz)/i.test(text)
+    ) {
+      return { toolName: 'verify_voice_status', args: {} };
+    }
+
+    // === CADASTRO / CALIBRAÇÃO VOCAL (ENROLL_VOICE) (Hotfix 5.6.1) ===
+    if (
+      /(?:calibr[ae]|calibrar|cadastr[ae]|cadastrar|registr[ae]|registrar|atualiz[ae]|atualizar)(?:\b|\s+).*(?:minha\s+voz|biometria|perfil\s+vocal)/i.test(text) ||
+      /(?:salv[ae]|guard[ae])\s+(?:a\s+)?(?:minha\s+voz|meu\s+perfil\s+vocal)/i.test(text) ||
+      /(?:calibrar\s+voz|cadastrar\s+voz|gravar\s+minha\s+voz|registrar\s+voz)/i.test(text)
+    ) {
+      return { toolName: 'enroll_voice', args: { profileName: 'Senhor', role: 'owner' } };
     }
 
     // === NOTAS: abrir painel ===
@@ -2824,6 +2851,34 @@ export class JarvisStreamService {
       return;
     }
 
+    // FASE 0.2: Autenticação biométrica e calibração de voz imediata (Hotfix 5.6.1)
+    if (localTool?.toolName === 'verify_voice_status' || localTool?.toolName === 'enroll_voice') {
+      callbacks.onToolCall?.(localTool.toolName, localTool.args);
+      const outcome = await this.executeOsTool(localTool.toolName, localTool.args, 'user');
+      const responseMsg = outcome.ok
+        ? (outcome.message || 'Comando biométrico executado com sucesso, senhor.')
+        : `Senhor, não consegui executar o comando biométrico: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(responseMsg, responseMsg);
+      callbacks.onComplete?.(responseMsg, this.currentQuery);
+      await this.speakTextFallback(responseMsg, cb);
+      return;
+    }
+
+    // FASE 0.3: Fechamento de painéis visuais imediatos (Hotfix 5.6.1)
+    if (localTool?.toolName === 'close_image_panel' || localTool?.toolName === 'close_notes_panel' || localTool?.toolName === 'close_reminders_panel') {
+      callbacks.onToolCall?.(localTool.toolName, localTool.args);
+      const outcome = await this.executeOsTool(localTool.toolName, localTool.args, 'user');
+      const responseMsg = outcome.ok
+        ? (outcome.message || 'Painel fechado, senhor.')
+        : `Senhor, não consegui fechar o painel: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(responseMsg, responseMsg);
+      callbacks.onComplete?.(responseMsg, this.currentQuery);
+      await this.speakTextFallback(responseMsg, cb);
+      return;
+    }
+
     // FASE 1: se for busca ou consulta de memória, avisar o usuário EM VOZ antes de chamar a ferramenta
     if (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_memory' || localTool?.toolName === 'search_images') {
       const query = (localTool.args.query || '').trim();
@@ -2934,7 +2989,8 @@ export class JarvisStreamService {
         spokenAnswer += text;
         this.currentSpokenAnswer = spokenAnswer;
 
-        cb.onToken?.(text, fullText);
+        const cleanStreamingText = this.extractActionTags(fullText).cleanText;
+        cb.onToken?.(text, cleanStreamingText);
 
         // 1) Extrai TAGS COMPLETAS antes do splitter (protege conteúdo multi-linha e markdown)
         const extracted = this.extractActionTags(sentenceBuffer);
@@ -3032,12 +3088,15 @@ export class JarvisStreamService {
 
       // Executa ações extraídas com rastreamento real de erros (H4)
       const toolErrors: Array<{ toolName: string; error: string }> = [];
+      const executedResults: Array<{ toolName: string; message: string; ok: boolean }> = [];
       for (const act of pendingActions) {
         callbacks.onToolCall?.(act.toolName, act.args);
         const result = await this.executeOsTool(act.toolName, act.args);
         if (this.isToolFailure(result)) {
           console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
           toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
+        } else if (result?.message) {
+          executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
         }
       }
 
@@ -3062,12 +3121,24 @@ export class JarvisStreamService {
           if (this.isToolFailure(result)) {
             console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
             toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
+          } else if (result?.message) {
+            executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
           }
         }
       }
 
       // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
-      let outputText = cleanSpoken || fullText;
+      let outputText = cleanSpoken;
+      if (!outputText.trim() && executedResults.length > 0) {
+        outputText = executedResults.map(r => r.message).join(' ').trim();
+      }
+      if (!outputText.trim()) {
+        outputText = this.extractActionTags(fullText).cleanText.trim();
+      }
+      if (!cleanSpoken.trim() && outputText.trim()) {
+        cb.onToken?.(outputText, outputText);
+      }
+
       if (toolErrors.length > 0) {
         const firstErr = toolErrors[0];
         const actionDesc = firstErr.toolName === 'save_note'
@@ -3085,8 +3156,9 @@ export class JarvisStreamService {
         }
       } else {
         // Fallback para REST somente se o WebSocket da ElevenLabs não estiver conectado
-        if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && cleanSpoken.trim()) {
-          await this.speakTextFallback(cleanSpoken.trim(), callbacks);
+        const textToSpeak = cleanSpoken.trim() || outputText.trim();
+        if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && textToSpeak) {
+          await this.speakTextFallback(textToSpeak, callbacks);
         }
       }
 
@@ -3440,6 +3512,34 @@ export class JarvisStreamService {
       return;
     }
 
+    // FASE 0.2: Autenticação biométrica e calibração de voz imediata (Hotfix 5.6.1)
+    if (localTool?.toolName === 'verify_voice_status' || localTool?.toolName === 'enroll_voice') {
+      cb.onToolCall?.(localTool.toolName, localTool.args);
+      const outcome = await this.executeOsTool(localTool.toolName, localTool.args, 'user');
+      const responseMsg = outcome.ok
+        ? (outcome.message || 'Comando biométrico executado com sucesso, senhor.')
+        : `Senhor, não consegui executar o comando biométrico: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(responseMsg, responseMsg);
+      cb.onComplete?.(responseMsg, this.currentQuery);
+      await this.speakTextFallback(responseMsg, cb);
+      return;
+    }
+
+    // FASE 0.3: Fechamento de painéis visuais imediatos (Hotfix 5.6.1)
+    if (localTool?.toolName === 'close_image_panel' || localTool?.toolName === 'close_notes_panel' || localTool?.toolName === 'close_reminders_panel') {
+      cb.onToolCall?.(localTool.toolName, localTool.args);
+      const outcome = await this.executeOsTool(localTool.toolName, localTool.args, 'user');
+      const responseMsg = outcome.ok
+        ? (outcome.message || 'Painel fechado, senhor.')
+        : `Senhor, não consegui fechar o painel: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(responseMsg, responseMsg);
+      cb.onComplete?.(responseMsg, this.currentQuery);
+      await this.speakTextFallback(responseMsg, cb);
+      return;
+    }
+
     // FASE 1: se for busca ou consulta de memória, avisar o usuário EM VOZ antes de chamar a ferramenta
     if (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_memory' || localTool?.toolName === 'search_images') {
       const query = (localTool.args.query || '').trim();
@@ -3547,7 +3647,8 @@ export class JarvisStreamService {
         sentenceBuffer += text;
         this.currentSpokenAnswer = spokenAnswer;
 
-        cb.onToken?.(text, spokenAnswer);
+        const cleanStreamingText = this.extractActionTags(spokenAnswer).cleanText;
+        cb.onToken?.(text, cleanStreamingText);
 
         // 1) Extrai TAGS COMPLETAS antes do splitter (protege conteúdo multi-linha e markdown)
         const extracted = this.extractActionTags(sentenceBuffer);
@@ -3651,12 +3752,15 @@ export class JarvisStreamService {
 
       // Executa ações extraídas com rastreamento real de erros (H4)
       const toolErrors: Array<{ toolName: string; error: string }> = [];
+      const executedResults: Array<{ toolName: string; message: string; ok: boolean }> = [];
       for (const act of pendingActions) {
         cb.onToolCall?.(act.toolName, act.args);
         const result = await this.executeOsTool(act.toolName, act.args);
         if (this.isToolFailure(result)) {
           console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
           toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
+        } else if (result?.message) {
+          executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
         }
       }
 
@@ -3681,12 +3785,24 @@ export class JarvisStreamService {
           if (this.isToolFailure(result)) {
             console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
             toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
+          } else if (result?.message) {
+            executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
           }
         }
       }
 
       // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
       let outputSpoken = cleanSpoken;
+      if (!outputSpoken.trim() && executedResults.length > 0) {
+        outputSpoken = executedResults.map(r => r.message).join(' ').trim();
+      }
+      if (!outputSpoken.trim()) {
+        outputSpoken = this.extractActionTags(spokenAnswer).cleanText.trim();
+      }
+      if (!cleanSpoken.trim() && outputSpoken.trim()) {
+        cb.onToken?.(outputSpoken, outputSpoken);
+      }
+
       if (toolErrors.length > 0) {
         const firstErr = toolErrors[0];
         const actionDesc = firstErr.toolName === 'save_note'
@@ -3704,8 +3820,9 @@ export class JarvisStreamService {
         }
       } else {
         // Fallback para REST somente se o WebSocket da ElevenLabs não estiver conectado
-        if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && cleanSpoken.trim()) {
-          await this.speakTextFallback(cleanSpoken.trim(), cb);
+        const textToSpeak = cleanSpoken.trim() || outputSpoken.trim();
+        if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && textToSpeak) {
+          await this.speakTextFallback(textToSpeak, cb);
         }
       }
 
@@ -3735,9 +3852,10 @@ export class JarvisStreamService {
         }
       }
 
+      const cleanSafeFinal = outputSpoken.trim() || this.extractActionTags(spokenAnswer).cleanText.trim();
       const transcriptForMemory = merged;
-      memoryCompressor.ingestInteraction(transcriptForMemory, outputSpoken.trim() || spokenAnswer.trim());
-      callbacks.onComplete?.(outputSpoken.trim() || spokenAnswer.trim(), merged);
+      memoryCompressor.ingestInteraction(transcriptForMemory, cleanSafeFinal);
+      callbacks.onComplete?.(cleanSafeFinal, merged);
       this.segments = [];
 
       // Fallback de segurança: só chama onAudioEnd se nenhum áudio foi recebido e o player não está tocando

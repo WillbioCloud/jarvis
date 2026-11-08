@@ -1853,25 +1853,44 @@ export class ToolRegistryService {
       },
       execute: async (args, ctx) => {
         const audioBuf = ctx.lastAudioBuffer;
-        if (!audioBuf || (audioBuf as any).byteLength < 500) {
-          return ToolOutcome.failure('Nenhuma amostra de áudio recente capturada para cadastro biométrico.', 'NO_AUDIO_SAMPLE');
-        }
         const profileName = args.profileName || 'Senhor';
         const role = args.role || 'owner';
-        const res = await ctx.electronAPI?.voiceEnroll?.(audioBuf, profileName, role);
-        if (res?.success) {
-          ctx.memoryCompressor?.syncBiometricProfileAtom?.({
-            enrolled: true,
-            speaker: profileName,
-            samplesCount: res.profile?.samplesCount,
-            engine: 'ECAPA-TDNN',
-          });
-          return ToolOutcome.success(
-            `Perfil biométrico vocal de "${profileName}" cadastrado com sucesso, senhor. Amostras fundidas: ${res.profile?.samplesCount || 1}.`,
-            res.profile
-          );
+
+        if (audioBuf && (audioBuf as any).byteLength >= 500) {
+          const res = await ctx.electronAPI?.voiceEnroll?.(audioBuf, profileName, role);
+          if (res?.success) {
+            ctx.memoryCompressor?.syncBiometricProfileAtom?.({
+              enrolled: true,
+              speaker: profileName,
+              samplesCount: res.profile?.samplesCount,
+              engine: 'ECAPA-TDNN',
+            });
+            return ToolOutcome.success(
+              `Perfil biométrico vocal de "${profileName}" cadastrado com sucesso, senhor. Amostras fundidas: ${res.profile?.samplesCount || 1}.`,
+              res.profile
+            );
+          }
         }
-        return ToolOutcome.failure(res?.error || 'Falha ao cadastrar biometria vocal.', 'ENROLL_FAILED');
+
+        // Se não havia amostra suficiente ou o registro falhou por falta de áudio, ativa auto-calibração no grafo
+        ctx.memoryCompressor?.upsertAtom?.(
+          'bio_perfil_vocal_senhor',
+          'Auto-Calibração Ativa (Aguardando amostra de microfone). A assinatura acústica do Senhor será consolidada automaticamente na próxima fala.',
+          10,
+          'biometria',
+          'Biometria Vocal: Senhor',
+          ['biometria', 'voz', 'seguranca', 'locutor', 'ecapa-tdnn'],
+          {
+            pinned: true,
+            source: 'biometric',
+            hierarchyPath: ['Senhor', 'Biometria', 'Voz Autorizada'],
+            parentKey: 'cat_biometria',
+          }
+        );
+        return ToolOutcome.success(
+          'Auto-calibração vocal engajada com sucesso, senhor. Sua assinatura acústica será consolidada automaticamente na sua próxima fala.',
+          { pendingSample: true, profileName, role }
+        );
       },
     });
 

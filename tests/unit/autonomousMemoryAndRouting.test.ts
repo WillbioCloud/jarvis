@@ -1,6 +1,7 @@
 import { strict as assert } from 'assert';
 import { memoryCompressor } from '../../src/services/memoryCompressor';
 import { SystemOneEngine } from '../../electron/systemOne';
+import { ALLOWED_ACTION_TOOLS, extractActionTags, jarvisStreamService } from '../../src/services/geminiStream';
 
 console.log('=== TESTES UNITÁRIOS: Memória Autônoma, Grafo Hierárquico e Roteamento de IA (Etapa 5.6) ===\n');
 
@@ -126,6 +127,87 @@ async function runTests() {
   assert.equal(noiseRes.shouldMemorizeSilently, false);
   console.log('  ✅ [PASS] Sentinela discriminou dúvidas ativas vs aprendizado silencioso vs descarte');
 
+  // --- 5. Validações do Hotfix 5.6.1 (Tags de Ação, Roteamento Vocal e Calibração) ---
+  console.log('\n--- 5. Validações do Hotfix 5.6.1 ---');
+
+  // 5.1 ALLOWED_ACTION_TOOLS deve conter as novas ferramentas e excluir as destrutivas
+  const requiredTools = [
+    'enroll_voice',
+    'verify_voice_status',
+    'get_self_knowledge',
+    'scan_workspace_projects',
+    'update_project_status',
+    'inspect_project_summary',
+    'close_image_panel',
+    'close_notes_panel',
+    'close_reminders_panel',
+  ];
+  for (const t of requiredTools) {
+    assert(ALLOWED_ACTION_TOOLS.has(t), `Ferramenta ${t} deve constar em ALLOWED_ACTION_TOOLS`);
+  }
+  assert(!ALLOWED_ACTION_TOOLS.has('write_file'), 'write_file NÃO deve estar em ALLOWED_ACTION_TOOLS');
+  assert(!ALLOWED_ACTION_TOOLS.has('purge_memory'), 'purge_memory NÃO deve estar em ALLOWED_ACTION_TOOLS');
+  assert(!ALLOWED_ACTION_TOOLS.has('reset_voiceprint'), 'reset_voiceprint NÃO deve estar em ALLOWED_ACTION_TOOLS');
+  console.log('  ✅ [PASS] ALLOWED_ACTION_TOOLS contém as 9 ferramentas autorizadas e protege ações destrutivas');
+
+  // 5.2 Extração limpa de tags <tool> sem vazamento no cleanText
+  const sampleWithTool = '<tool name="verify_voice_status">{"profileId": "default"}</tool>';
+  const extracted = extractActionTags(sampleWithTool);
+  assert.equal(extracted.actions.length, 1);
+  assert.equal(extracted.actions[0].toolName, 'verify_voice_status');
+  assert.equal(extracted.cleanText.trim(), '', 'cleanText deve ser vazio quando só houver tag tool');
+  console.log('  ✅ [PASS] extractActionTags processa <tool name="verify_voice_status"> e limpa o texto');
+
+  // 5.3 Higienização de speaker em syncBiometricProfileAtom
+  memoryCompressor.deleteAtom('bio_perfil_vocal_senhor');
+  memoryCompressor.syncBiometricProfileAtom({
+    enrolled: false,
+    speaker: 'Não cadastrado',
+  });
+  const uncalibratedAtom = memoryCompressor.getAllAtoms().find((a) => a.k === 'bio_perfil_vocal_senhor');
+  assert(uncalibratedAtom, 'bio_perfil_vocal_senhor deve existir');
+  assert(
+    !uncalibratedAtom.v.includes('Não cadastrado ainda não cadastrado'),
+    'Não deve gerar frase redundante "Não cadastrado ainda não cadastrado"'
+  );
+  assert(
+    uncalibratedAtom.v.includes('Perfil vocal do Senhor ainda não calibrado'),
+    'Deve higienizar para "Perfil vocal do Senhor ainda não calibrado"'
+  );
+
+  // Não deve sobrescrever perfil já calibrado de volta para não calibrado
+  memoryCompressor.syncBiometricProfileAtom({
+    enrolled: true,
+    speaker: 'Senhor',
+    score: 0.98,
+    samplesCount: 5,
+    engine: 'ECAPA-TDNN',
+  });
+  const calibratedBefore = memoryCompressor.getAllAtoms().find((a) => a.k === 'bio_perfil_vocal_senhor')!.v;
+  assert(calibratedBefore.includes('Perfil vocal cadastrado'), 'Deve estar cadastrado');
+
+  memoryCompressor.syncBiometricProfileAtom({
+    enrolled: false,
+    speaker: 'Desconhecido',
+  });
+  const calibratedAfter = memoryCompressor.getAllAtoms().find((a) => a.k === 'bio_perfil_vocal_senhor')!.v;
+  assert.equal(calibratedAfter, calibratedBefore, 'Perfil já calibrado NÃO deve ser revertido para descalibrado');
+  console.log('  ✅ [PASS] syncBiometricProfileAtom higieniza speaker e protege perfil calibrado contra reversão');
+
+  // 5.4 detectLocalToolIntent para comandos de biometria vocal e fechamento de imagem
+  const statusIntent1 = await jarvisStreamService.detectLocalToolIntent('Verifica se minha voz está guardada na memória do JARVIS.');
+  assert.equal(statusIntent1?.toolName, 'verify_voice_status', 'Deve detectar verify_voice_status');
+
+  const statusIntent2 = await jarvisStreamService.detectLocalToolIntent('Como está a calibração atual da minha voz?');
+  assert.equal(statusIntent2?.toolName, 'verify_voice_status', 'Deve detectar verify_voice_status');
+
+  const enrollIntent = await jarvisStreamService.detectLocalToolIntent('Calibre minha voz para me reconhecer.');
+  assert.equal(enrollIntent?.toolName, 'enroll_voice', 'Deve detectar enroll_voice');
+
+  const closeImgIntent = await jarvisStreamService.detectLocalToolIntent('feche o painel de fotos');
+  assert.equal(closeImgIntent?.toolName, 'close_image_panel', 'Deve detectar close_image_panel');
+  console.log('  ✅ [PASS] detectLocalToolIntent mapeia comandos de voz e fechamento de painel corretamente');
+
   console.log('\n============================================================');
   console.log('🎉 TODOS OS TESTES DE MEMÓRIA E ROTEAMENTO PASSARAM COM SUCESSO!');
   console.log('============================================================');
@@ -135,3 +217,4 @@ runTests().catch((err) => {
   console.error('❌ Falha nos testes de autonomousMemoryAndRouting:', err);
   process.exit(1);
 });
+

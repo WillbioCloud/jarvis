@@ -804,10 +804,16 @@ export class MemoryCompressorService {
     samplesCount?: number;
     engine?: string;
   }): void {
-    const speaker = status.speaker || 'Senhor';
+    const cleanSpeaker = (!status.speaker || /n[aã]o cadastrado|sil[eê]ncio|desconhecido/i.test(status.speaker)) ? 'Senhor' : status.speaker;
+    const existing = this.store.atoms.find((a) => a.k === 'bio_perfil_vocal_senhor');
+    if (!status.enrolled && existing && /(?:cadastrado|calibrado|ativo|vinculado)/i.test(existing.v) && !/n[aã]o\s+(?:cadastrado|calibrado)/i.test(existing.v)) {
+      // Já está calibrado e ativo, não reverter de volta para pendente
+      return;
+    }
+
     const statusText = status.enrolled
-      ? `Perfil vocal cadastrado (${status.samplesCount || 1} amostra(s), motor ${status.engine || 'ECAPA-TDNN'}). Locutor identificado: ${speaker}${status.score !== undefined ? ` (similaridade ${(status.score * 100).toFixed(1)}%)` : ''}. Acesso total concedido.`
-      : `Perfil vocal do ${speaker} ainda não cadastrado. Sistema operando em modo aberto / calibração pendente.`;
+      ? `Perfil vocal cadastrado (${status.samplesCount || 1} amostra(s), motor ${status.engine || 'ECAPA-TDNN'}). Locutor identificado: ${cleanSpeaker}${status.score !== undefined ? ` (similaridade ${(status.score * 100).toFixed(1)}%)` : ''}. Acesso total concedido.`
+      : `Perfil vocal do ${cleanSpeaker} ainda não calibrado. Sistema operando em modo aberto / calibração automática ativa.`;
 
     this.upsertAtom(
       'bio_perfil_vocal_senhor',

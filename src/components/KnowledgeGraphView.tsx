@@ -1041,7 +1041,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
         </div>
 
         {/* Centro: Filtro de Categorias em Pílulas (Pills estilo Tesus) */}
-        <div className="flex items-center gap-1.5 bg-[#050811]/80 p-1 rounded-xl border border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-1 bg-[#050811]/80 p-1 rounded-xl border border-slate-800/80 max-w-full">
           <button
             onClick={() => setActiveCategory('all')}
             className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-medium transition-all cursor-pointer flex items-center gap-1.5 ${

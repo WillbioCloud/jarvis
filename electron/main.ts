@@ -1258,6 +1258,25 @@ function setupIPC() {
         } else {
           console.log(`[Whisper STT | ${mode}] Transcrição final: 0 chars (silêncio/vazio) em ${totalElapsed}ms`);
         }
+
+        // Auto-calibração vocal direta do Senhor na primeira fala ativa válida (Hotfix 5.6.1)
+        if (mode === 'active' && cleanText.length >= 3 && arrayBuffer.byteLength >= 4000 && !speakerVerification?.ownerEnrolled) {
+          try {
+            const enrollRes = await speakerAuth.enrollVoiceSample(arrayBuffer, 'Senhor', 'owner');
+            if (enrollRes.success) {
+              console.log('[SpeakerAuth] Auto-calibração vocal do proprietário concluída com sucesso via fala ativa.');
+              speakerVerification = {
+                verified: true,
+                speaker: 'Senhor',
+                score: 1.0,
+                ownerEnrolled: true,
+              };
+            }
+          } catch (enrollErr) {
+            console.warn('[SpeakerAuth] Falha na auto-calibração vocal:', enrollErr);
+          }
+        }
+
         return {
           success: true,
           text: cleanText,
