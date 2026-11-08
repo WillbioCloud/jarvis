@@ -28,7 +28,8 @@ export type ToolCategory =
   | 'escrita'
   | 'memoria'
   | 'sistema'
-  | 'privacidade';
+  | 'privacidade'
+  | 'projetos';
 
 export interface ToolOutcomeData {
   ok: boolean;
@@ -108,6 +109,7 @@ export interface ToolPropertySchema {
   description?: string;
   enum?: string[];
   default?: any;
+  items?: ToolPropertySchema;
 }
 
 export interface ToolArgsSchema {
@@ -443,6 +445,7 @@ export class ToolRegistryService {
       memoria: 'MEMÓRIA NEURAL PERMANENTE',
       sistema: 'APLICATIVOS E CONTROLE DE MÍDIA',
       privacidade: 'PERCEPÇÃO DE TELA E JANELA ATIVA',
+      projetos: 'PROJETOS E AUDITORIA DE WORKSPACE',
     };
 
     for (const [catKey, catLabel] of Object.entries(categories)) {
@@ -1923,6 +1926,147 @@ export class ToolRegistryService {
           );
         }
         return ToolOutcome.failure('Falha ao remover perfis de voz.', 'RESET_FAILED');
+      },
+    });
+
+    // === AUDITOR AUTÔNOMO DE PROJETOS (Etapa 5.6 - Sub-tarefa 5.6.4) ===
+    this.register({
+      name: 'scan_workspace_projects',
+      description: 'Varre diretórios locais (Desktop, Documents, Downloads), detecta projetos de software, calcula horas estimadas e aceleração com Agentes IA sem consumir tokens de rede.',
+      category: 'sistema',
+      risk: 'read',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          overridePaths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Caminhos customizados opcionais para varrer em vez dos padrões',
+          },
+        },
+      },
+      execute: async (args, ctx) => {
+        const res = await ctx.electronAPI?.scanProjects?.(args.overridePaths);
+        if (!res) {
+          return ToolOutcome.failure('Não foi possível executar a auditoria de projetos.', 'SCAN_FAILED');
+        }
+
+        // Sincroniza os projetos encontrados no Grafo Cognitivo
+        if (res.projectsFound && res.projectsFound.length > 0 && ctx.memoryCompressor) {
+          for (const p of res.projectsFound) {
+            const slug = `proj_${p.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`;
+            const desc = `Projeto ${p.name} (${p.stack.join(', ')}). ${p.codeFilesCount} arquivos, ~${p.estimatedHoursInvested}h investidas, status: ${p.status}. Conclusão estimada com IA: ${p.aiAgentAcceleratedDays} dias.`;
+            ctx.memoryCompressor.upsertAtom(
+              slug,
+              desc,
+              8,
+              'projetos',
+              `Projeto: ${p.name}`,
+              ['projeto', ...p.stack.map((s: string) => s.toLowerCase()), p.status],
+              {
+                pinned: p.status === 'em_andamento' || p.status === 'pronto_nao_entregue',
+                source: 'project_auditor',
+                hierarchyPath: ['Senhor', 'Projetos', p.name],
+                parentKey: 'cat_projetos',
+              }
+            );
+          }
+        }
+
+        const msg = `Auditoria de workspace concluída em ${res.scanDurationMs}ms, senhor. Detectados ${res.totalProjects} projetos no total (${res.activeProjectsCount} em andamento, ${res.readyUnreleasedCount} prontos não entregues).`;
+        return ToolOutcome.success(msg, res);
+      },
+    });
+
+    this.register({
+      name: 'update_project_status',
+      description: 'Atualiza o estado operacional e estratégico de um projeto auditado no sistema (em_andamento, pronto_nao_entregue, pausado_cliente, entregue, abandonado).',
+      category: 'projetos',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        required: ['projectNameOrId', 'status'],
+        properties: {
+          projectNameOrId: { type: 'string', description: 'Nome ou ID do projeto auditado' },
+          status: {
+            type: 'string',
+            enum: ['desconhecido', 'em_andamento', 'pronto_nao_entregue', 'pausado_cliente', 'entregue', 'abandonado'],
+            description: 'Novo status do projeto',
+          },
+          commercialBlocker: { type: 'string', description: 'Bloqueio comercial ou motivo de retenção' },
+          notes: { type: 'string', description: 'Anotações estratégicas adicionais' },
+          nextStrategicAction: { type: 'string', description: 'Ação estratégica imediata recomendada' },
+        },
+      },
+      execute: async (args, ctx) => {
+        const res = await ctx.electronAPI?.updateProjectStatus?.(args.projectNameOrId, args.status, {
+          commercialBlocker: args.commercialBlocker,
+          notes: args.notes,
+          nextStrategicAction: args.nextStrategicAction,
+        });
+
+        if (!res) {
+          return ToolOutcome.failure(`Projeto "${args.projectNameOrId}" não encontrado para atualização.`, 'NOT_FOUND');
+        }
+
+        if (ctx.memoryCompressor) {
+          const slug = `proj_${res.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`;
+          const desc = `Projeto ${res.name} atualizado para status "${res.status}". ${res.commercialBlocker ? `Bloqueio: ${res.commercialBlocker}.` : ''} ${res.notes || ''}`.trim();
+          ctx.memoryCompressor.upsertAtom(
+            slug,
+            desc,
+            9,
+            'projetos',
+            `Projeto: ${res.name}`,
+            ['projeto', res.status],
+            {
+              pinned: res.status === 'em_andamento' || res.status === 'pronto_nao_entregue',
+              source: 'project_auditor',
+              hierarchyPath: ['Senhor', 'Projetos', res.name],
+              parentKey: 'cat_projetos',
+            }
+          );
+        }
+
+        return ToolOutcome.success(`Status do projeto "${res.name}" atualizado para "${res.status}", senhor.`, res);
+      },
+    });
+
+    this.register({
+      name: 'inspect_project_summary',
+      description: 'Consulta o resumo técnico e estratégico consolidado de um projeto ou visão geral de todos os projetos auditados.',
+      category: 'leitura',
+      risk: 'read',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          projectNameOrId: { type: 'string', description: 'Nome ou ID do projeto para inspecionar em detalhes (ou omita para ver todos)' },
+        },
+      },
+      execute: async (args, ctx) => {
+        const allProjects = (await ctx.electronAPI?.listProjects?.()) || [];
+        if (args.projectNameOrId) {
+          const lower = args.projectNameOrId.toLowerCase();
+          const found = allProjects.find(
+            (p: any) => p.id === args.projectNameOrId || p.name.toLowerCase() === lower
+          );
+          if (found) {
+            return ToolOutcome.success(
+              `Projeto ${found.name}: Status "${found.status}", stack [${found.stack.join(', ')}], ~${found.estimatedHoursInvested}h estimadas (${found.aiAgentAcceleratedDays} dias com Agentes IA). Caminho: ${found.path}.`,
+              found
+            );
+          }
+          return ToolOutcome.failure(`Projeto "${args.projectNameOrId}" não encontrado no índice.`, 'NOT_FOUND');
+        }
+
+        const intervention = await ctx.electronAPI?.getNextProjectIntervention?.();
+        return ToolOutcome.success(
+          `Total de ${allProjects.length} projetos catalogados no workspace. ${intervention ? `Recomendação prioritária: ${intervention.message}` : 'Todos os projetos operando em conformidade.'}`,
+          { total: allProjects.length, projects: allProjects, nextIntervention: intervention }
+        );
       },
     });
   }

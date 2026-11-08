@@ -10,6 +10,7 @@ import { registerNotesIPC } from './notes';
 import { loadMemoryFromDisk, saveMemoryToDisk } from './memory';
 import { speakerAuth } from './speakerAuth';
 import { systemOne } from './systemOne';
+import { projectAuditor } from './projectAuditor';
 import { logger } from './log';
 import {
   createInitialAmbientSttState,
@@ -1381,6 +1382,23 @@ function setupIPC() {
 
   ipcMain.handle('systemone:select-model', async (_e, query: string, contextHint?: string) => {
     return systemOne.selectOptimalModel(query, contextHint);
+  });
+
+  // Auditor Autônomo de Projetos (Etapa 5.6 - Sub-tarefa 5.6.4)
+  ipcMain.handle('projects:scan', async (_e, overridePaths?: string[]) => {
+    return projectAuditor.scanWorkspace(overridePaths);
+  });
+
+  ipcMain.handle('projects:list', () => {
+    return projectAuditor.getProjects();
+  });
+
+  ipcMain.handle('projects:update-status', (_e, idOrName: string, status: any, details?: any) => {
+    return projectAuditor.updateProjectStatus(idOrName, status, details);
+  });
+
+  ipcMain.handle('projects:next-intervention', () => {
+    return projectAuditor.getNextIntervention();
   });
 }
 

@@ -350,6 +350,16 @@ const electronAPI = {
     ipcRenderer.invoke('systemone:status'),
   selectOptimalModel: (query: string, contextHint?: string): Promise<any> =>
     ipcRenderer.invoke('systemone:select-model', query, contextHint),
+
+  // Auditor Autônomo de Projetos (Etapa 5.6 - Sub-tarefa 5.6.4)
+  scanProjects: (overridePaths?: string[]): Promise<any> =>
+    ipcRenderer.invoke('projects:scan', overridePaths),
+  listProjects: (): Promise<any> =>
+    ipcRenderer.invoke('projects:list'),
+  updateProjectStatus: (idOrName: string, status: any, details?: any): Promise<any> =>
+    ipcRenderer.invoke('projects:update-status', idOrName, status, details),
+  getNextProjectIntervention: (): Promise<any> =>
+    ipcRenderer.invoke('projects:next-intervention'),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

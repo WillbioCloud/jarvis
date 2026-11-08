@@ -123,6 +123,17 @@ export interface ElectronAPI {
   systemOneScore?: (state: string, rubric: string) => Promise<{ score: number; latencyMs: number }>;
   systemOneStatus?: () => Promise<{ engine: string; modelLoaded: boolean; avgLatencyMs: number; totalCalls: number }>;
   selectOptimalModel?: (query: string, contextHint?: string) => Promise<any>;
+  scanProjects?: (overridePaths?: string[]) => Promise<{
+    scannedPaths: string[];
+    projectsFound: any[];
+    totalProjects: number;
+    activeProjectsCount: number;
+    readyUnreleasedCount: number;
+    scanDurationMs: number;
+  }>;
+  listProjects?: () => Promise<any[]>;
+  updateProjectStatus?: (idOrName: string, status: string, details?: any) => Promise<any>;
+  getNextProjectIntervention?: () => Promise<{ project: any; message: string } | null>;
 }
 
 declare global {
