@@ -350,6 +350,8 @@ const electronAPI = {
     ipcRenderer.invoke('systemone:status'),
   selectOptimalModel: (query: string, contextHint?: string): Promise<any> =>
     ipcRenderer.invoke('systemone:select-model', query, contextHint),
+  evaluateAmbientIntervention: (transcript: string): Promise<any> =>
+    ipcRenderer.invoke('systemone:evaluate-ambient-intervention', transcript),
 
   // Auditor Autônomo de Projetos (Etapa 5.6 - Sub-tarefa 5.6.4)
   scanProjects: (overridePaths?: string[]): Promise<any> =>

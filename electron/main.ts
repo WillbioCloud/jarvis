@@ -1384,6 +1384,10 @@ function setupIPC() {
     return systemOne.selectOptimalModel(query, contextHint);
   });
 
+  ipcMain.handle('systemone:evaluate-ambient-intervention', (_e, transcript: string) => {
+    return systemOne.evaluateAmbientIntervention(transcript);
+  });
+
   // Auditor Autônomo de Projetos (Etapa 5.6 - Sub-tarefa 5.6.4)
   ipcMain.handle('projects:scan', async (_e, overridePaths?: string[]) => {
     return projectAuditor.scanWorkspace(overridePaths);

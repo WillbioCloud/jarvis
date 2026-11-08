@@ -123,6 +123,13 @@ export interface ElectronAPI {
   systemOneScore?: (state: string, rubric: string) => Promise<{ score: number; latencyMs: number }>;
   systemOneStatus?: () => Promise<{ engine: string; modelLoaded: boolean; avgLatencyMs: number; totalCalls: number }>;
   selectOptimalModel?: (query: string, contextHint?: string) => Promise<any>;
+  evaluateAmbientIntervention?: (transcript: string) => Promise<{
+    shouldIntervene: boolean;
+    shouldMemorizeSilently: boolean;
+    category: 'doubt' | 'project_thought' | 'art_technique' | 'commercial_thought' | 'none';
+    confidence: number;
+    reason: string;
+  }>;
   scanProjects?: (overridePaths?: string[]) => Promise<{
     scannedPaths: string[];
     projectsFound: any[];

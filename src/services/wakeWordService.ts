@@ -4,6 +4,8 @@
  * quando executado dentro do Electron nativo.
  */
 import { downsampleAndEncodeWav } from './voiceRecorder';
+import { memoryCompressor } from './memoryCompressor';
+import { systemOneClient } from './systemOneClient';
 
 export interface WakeWordCallbacks {
   onWakeDetected: (commandRemainder?: string) => void;
@@ -295,15 +297,16 @@ export class WakeWordService {
 
   private evaluateAmbientDoubt(transcript: string): boolean {
     const text = (transcript || '').trim();
-    if (text.length < 18) return false;
+    if (text.length < 12) return false;
     if (this.isAssistantSpeaking) return false;
-    if (Date.now() - this.lastProactiveOfferAt < 90000) return false;
+    // Cooldown reduzido de 90s para 35s (Etapa 5.6 - Sub-tarefa 5.6.5)
+    if (Date.now() - this.lastProactiveOfferAt < 35000) return false;
 
-    const doubtPattern = /(?:como\s+ser[aá]\s+que|por\s+que\s+ser[aá]\s+que|qual\s+ser[aá]|ser[aá]\s+que\s+d[aá]\s+para|como\s+funciona\s+o|como\s+faz\s+para|quanto\s+custa\s+ser[aá]|n[aã]o\s+sei\s+como\s+fazer\s+para|queria\s+saber\s+como|me\s+pergunto\s+se|fico\s+pensando\s+como)/i;
+    const doubtPattern = /(?:como\s+ser[aá]\s+que|por\s+que\s+ser[aá]\s+que|qual\s+ser[aá]|ser[aá]\s+que\s+d[aá]\s+para|como\s+funciona\s+o|como\s+faz\s+para|quanto\s+custa\s+ser[aá]|n[aã]o\s+sei\s+como\s+fazer\s+para|queria\s+saber\s+como|me\s+pergunto\s+se|fico\s+pensando\s+como|n[aã]o\s+sei\s+se|ser[aá]\s+que|como\s+[eé]\s+que|d[uú]vida\s+se|tenho\s+que\s+ver\s+se|onde\s+foi\s+que|preciso\s+decidir\s+se|qual\s+[eé]\s+melhor|ser[aá]\s+que\s+vale\s+a\s+pena)/i;
     if (!doubtPattern.test(text)) return false;
 
     this.lastProactiveOfferAt = Date.now();
-    console.log(`[WakeWord] Dúvida ambiente detectada (${text.length} chars)`);
+    console.log(`[WakeWord] Dúvida ou dilema ambiente detectado (${text.length} chars)`);
     this.callbacks?.onAmbientDoubtDetected?.(text);
     return true;
   }
@@ -507,6 +510,11 @@ export class WakeWordService {
             if (isWake) {
               this.pcmRingBuffers = [];
             } else {
+              // Modo Silencioso (Aprendizado Passivo no Grafo Cognitivo sem interromper o usuário)
+              try {
+                memoryCompressor.ingestInteraction(res.text, '');
+              } catch {}
+
               const isDoubt = this.evaluateAmbientDoubt(res.text);
               if (isDoubt) this.pcmRingBuffers = [];
             }

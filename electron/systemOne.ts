@@ -46,6 +46,14 @@ export interface ModelSelectionDecision {
   latencyMs: number;
 }
 
+export interface AmbientInterventionDecision {
+  shouldIntervene: boolean;
+  shouldMemorizeSilently: boolean;
+  category: 'doubt' | 'project_thought' | 'art_technique' | 'commercial_thought' | 'none';
+  confidence: number;
+  reason: string;
+}
+
 export interface ToolRouteDecision {
   route:
     | 'chat_llm'
@@ -525,6 +533,110 @@ export class SystemOneEngine {
       recommendedTemperature: 0.5,
       reason: 'Diálogo fluido de voz e respostas diretas. Gemini-3.8-Flash selecionado para menor TTFT (< 400ms) com ElevenLabs.',
       latencyMs: lat,
+    };
+  }
+
+  /**
+   * Avalia falas capturadas no ambiente pelo Sentinela (Etapa 5.6 - Sub-tarefa 5.6.5).
+   * Discrimina hesitações/dilemas proativos vs aprendizado silencioso no Grafo vs descarte.
+   */
+  public evaluateAmbientIntervention(transcript: string): AmbientInterventionDecision {
+    const clean = (transcript || '').trim();
+    if (clean.length < 10) {
+      return {
+        shouldIntervene: false,
+        shouldMemorizeSilently: false,
+        category: 'none',
+        confidence: 0,
+        reason: 'Transcrição muito curta para avaliação contextual',
+      };
+    }
+
+    // 1. Hesitações e Dilemas Proativos (Intervenção Proativa assertiva)
+    const doubtRegex =
+      /(?:como\s+ser[aá]\s+que|por\s+que\s+ser[aá]\s+que|qual\s+ser[aá]|ser[aá]\s+que\s+d[aá]\s+para|como\s+funciona\s+o|como\s+faz\s+para|quanto\s+custa\s+ser[aá]|n[aã]o\s+sei\s+como\s+fazer\s+para|queria\s+saber\s+como|me\s+pergunto\s+se|fico\s+pensando\s+como|n[aã]o\s+sei\s+se|ser[aá]\s+que|como\s+[eé]\s+que|d[uú]vida\s+se|tenho\s+que\s+ver\s+se|onde\s+foi\s+que|preciso\s+decidir\s+se|qual\s+[eé]\s+melhor|ser[aá]\s+que\s+vale\s+a\s+pena)\b/i;
+
+    if (doubtRegex.test(clean)) {
+      return {
+        shouldIntervene: true,
+        shouldMemorizeSilently: true,
+        category: 'doubt',
+        confidence: 0.85,
+        reason: 'Dilema reflexivo ou dúvida em voz alta detectada no ambiente',
+      };
+    }
+
+    // 2. Reflexões Técnicas ou Projetos
+    const projectRegex =
+      /(?:meu\s+projeto|o\s+projeto|meu\s+c[oó]digo|essa\s+branch|esse\s+bug|esse\s+deploy|o\s+cliente\s+pediu|prazo\s+est[aá]\s+apertado|tenho\s+que\s+entregar)/i;
+
+    if (projectRegex.test(clean)) {
+      const isQuestioning = /\?|ser[aá]|como|quando|se|d[uú]vida/i.test(clean);
+      return {
+        shouldIntervene: isQuestioning,
+        shouldMemorizeSilently: true,
+        category: 'project_thought',
+        confidence: isQuestioning ? 0.78 : 0.65,
+        reason: isQuestioning
+          ? 'Reflexão crítica sobre projeto de desenvolvimento detectada'
+          : 'Contexto de projeto capturado passivamente para a memória',
+      };
+    }
+
+    // 3. Conceitos de Arte, Pintura, Iluminação
+    const artRegex =
+      /(?:pintando|desenhando|ilumina[çc][ãa]o|luz\s+e\s+sombra|paleta\s+de\s+cor|perspectiva|quadro|ilustra[çc][ãa]o)/i;
+
+    if (artRegex.test(clean)) {
+      const isHesitant = /esqueci|onde|como|ser[aá]|qual|d[uú]vida/i.test(clean);
+      return {
+        shouldIntervene: isHesitant,
+        shouldMemorizeSilently: true,
+        category: 'art_technique',
+        confidence: isHesitant ? 0.82 : 0.7,
+        reason: isHesitant
+          ? 'Hesitação sobre técnica artística detectada'
+          : 'Aprendizado de preferência artística capturado passivamente',
+      };
+    }
+
+    // 4. Comercial, Propostas, Vendas
+    const commercialRegex =
+      /(?:proposta|or[çc]amento|quanto\s+cobrar|pre[çc]o|cliente|honor[aá]rios)/i;
+
+    if (commercialRegex.test(clean)) {
+      const isHesitant = /receio|medo|d[uú]vida|quanto|ser[aá]|mandar|enviar/i.test(clean);
+      return {
+        shouldIntervene: isHesitant,
+        shouldMemorizeSilently: true,
+        category: 'commercial_thought',
+        confidence: isHesitant ? 0.84 : 0.72,
+        reason: isHesitant
+          ? 'Hesitação comercial sobre cobrança ou proposta detectada'
+          : 'Contexto comercial capturado passivamente',
+      };
+    }
+
+    // 5. Preferências ou Fatos Gerais (Aprendizado Silencioso)
+    const preferenceRegex =
+      /(?:gosto\s+de|prefiro|costumo|minha\s+stack|trabalho\s+com|meu\s+estilo|aprendi\s+que)/i;
+
+    if (preferenceRegex.test(clean)) {
+      return {
+        shouldIntervene: false,
+        shouldMemorizeSilently: true,
+        category: 'none',
+        confidence: 0.75,
+        reason: 'Declaração de preferência ou conhecimento para ingestão silenciosa',
+      };
+    }
+
+    return {
+      shouldIntervene: false,
+      shouldMemorizeSilently: false,
+      category: 'none',
+      confidence: 0.1,
+      reason: 'Foco de fala genérica sem dilema ou contexto relevante para o assistente',
     };
   }
 }
