@@ -9,6 +9,7 @@ import { registerRemindersIPC, startReminderLoop } from './reminders';
 import { registerNotesIPC } from './notes';
 import { loadMemoryFromDisk, saveMemoryToDisk } from './memory';
 import { speakerAuth } from './speakerAuth';
+import { systemOne } from './systemOne';
 import { logger } from './log';
 import {
   createInitialAmbientSttState,
@@ -1300,6 +1301,27 @@ function setupIPC() {
 
   ipcMain.handle('voice:reset', async (_e, profileId?: string) => {
     return speakerAuth.resetVoiceprints(profileId);
+  });
+
+  // Motor Sistema 1 (Etapa 5.5 - Sub-tarefa 5.5.2)
+  ipcMain.handle('systemone:decide', async (_e, query: string, context?: any) => {
+    return systemOne.decideToolRoute(query, context);
+  });
+
+  ipcMain.handle('systemone:noul', async (_e, state: string, question: string, threshold?: number) => {
+    return systemOne.noul(state, question, threshold);
+  });
+
+  ipcMain.handle('systemone:choice', async (_e, state: string, choices: string[]) => {
+    return systemOne.choice(state, choices);
+  });
+
+  ipcMain.handle('systemone:score', async (_e, state: string, rubric: string) => {
+    return systemOne.score(state, rubric);
+  });
+
+  ipcMain.handle('systemone:status', () => {
+    return systemOne.getStatus();
   });
 }
 

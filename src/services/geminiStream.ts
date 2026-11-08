@@ -3,6 +3,7 @@ import { VoiceRecorder, voiceRecorder, convertBlobTo16kWav } from './voiceRecord
 import { memoryCompressor } from './memoryCompressor';
 import { chatHistoryService } from './chatHistoryService';
 import { workingMemory } from './workingMemory';
+import { systemOneClient } from './systemOneClient';
 
 export interface StreamCallbacks {
   onToken?: (token: string, fullText: string) => void;
@@ -1615,19 +1616,26 @@ export class JarvisStreamService {
       }
     }
 
-    // 1.B. Pesquisa rica (Tavily — retorna texto)
+    // 1.B. Pesquisa rica (Tavily — retorna texto) — Validação discriminativa via Sistema 1 (Resolução de D7)
     const searchMatch =
       text.match(/(?:pesquis[ae]|consult[ae]|procur[ae]|busqu[ae]|pesquisar|consultar|procurar|buscar)\s+(?:na\s+)?(?:internet|web|rede)?\s*(?:sobre|por)?\s*(.+)/i) ||
       text.match(/(?:o que é|quem é|qual o resultado|como está|quanto custa|quanto é|me diga sobre|me fale sobre)\s+(.+)/i);
 
     if (searchMatch) {
-      let q = (searchMatch[1] || '')
-        .replace(/^(?:sobre|por|na internet|no google|na web|na rede|do google|da internet)\s+/i, '')
-        .trim()
-        .replace(/[?.!]+$/, '');
-      if (q.length > 2) {
-        return { toolName: 'search_web', args: { query: q } };
+      // Diagnóstico D7: Avalia se a intenção realmente necessita de busca na web
+      // ou se é um conceito técnico/estável a ser respondido diretamente pelo modelo
+      const decision = await systemOneClient.decideRoute(text);
+      if (decision.needsWebSearch) {
+        let q = (searchMatch[1] || '')
+          .replace(/^(?:sobre|por|na internet|no google|na web|na rede|do google|da internet)\s+/i, '')
+          .trim()
+          .replace(/[?.!]+$/, '');
+        if (q.length > 2) {
+          return { toolName: 'search_web', args: { query: q } };
+        }
       }
+      // Se decision.needsWebSearch for false (ex: "o que é um closure em JS?"), não intercepta aqui,
+      // permitindo fluxo natural direto para o LLM responder sem acionar search_web.
     }
 
     // 2. Abrir Pasta no Explorador de Arquivos (Explorer)

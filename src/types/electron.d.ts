@@ -109,6 +109,11 @@ export interface ElectronAPI {
   voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
   voiceStatus?: () => Promise<{ engine: string; modelLoaded: boolean; ownerEnrolled: boolean; profilesCount: number; profiles: any[]; lastSpeaker?: string; lastScore?: number; verifyThreshold: number }>;
   voiceReset?: (profileId?: string) => Promise<{ success: boolean; deletedCount: number }>;
+  systemOneDecide?: (query: string, context?: any) => Promise<{ route: string; needsWebSearch: boolean; confidence: number; suggestedTool?: string; reason: string; latencyMs: number }>;
+  systemOneNoul?: (state: string, question: string, threshold?: number) => Promise<{ yes: number; no: number; verdict: boolean; latencyMs: number }>;
+  systemOneChoice?: (state: string, choices: string[]) => Promise<{ topChoice: string; confidence: number; probabilities: Record<string, number>; latencyMs: number }>;
+  systemOneScore?: (state: string, rubric: string) => Promise<{ score: number; latencyMs: number }>;
+  systemOneStatus?: () => Promise<{ engine: string; modelLoaded: boolean; avgLatencyMs: number; totalCalls: number }>;
 }
 
 declare global {

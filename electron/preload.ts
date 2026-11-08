@@ -336,6 +336,18 @@ const electronAPI = {
     ipcRenderer.invoke('voice:status'),
   voiceReset: (profileId?: string): Promise<any> =>
     ipcRenderer.invoke('voice:reset', profileId),
+
+  // Motor Sistema 1 (Etapa 5.5 - Sub-tarefa 5.5.2)
+  systemOneDecide: (query: string, context?: any): Promise<any> =>
+    ipcRenderer.invoke('systemone:decide', query, context),
+  systemOneNoul: (state: string, question: string, threshold?: number): Promise<any> =>
+    ipcRenderer.invoke('systemone:noul', state, question, threshold),
+  systemOneChoice: (state: string, choices: string[]): Promise<any> =>
+    ipcRenderer.invoke('systemone:choice', state, choices),
+  systemOneScore: (state: string, rubric: string): Promise<any> =>
+    ipcRenderer.invoke('systemone:score', state, rubric),
+  systemOneStatus: (): Promise<any> =>
+    ipcRenderer.invoke('systemone:status'),
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);
