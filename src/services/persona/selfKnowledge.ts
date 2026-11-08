@@ -63,7 +63,7 @@ export class SelfKnowledgeService {
     const text = query.toLowerCase().trim();
 
     // 1. Quem é você / O que você é
-    if (/(?:quem\s+[eé]\s+voc[eê]|o\s+que\s+(?:voc[eê]\s+)?[eé]|sua\s+identidade)/i.test(text)) {
+    if (/(?:quem\s+[eé]\s+voc[eê]|o\s+que\s+(?:voc[eê]\s+)?[eé]\b|sua\s+identidade)/i.test(text)) {
       return {
         speechResponse:
           `Sou o JARVIS, assistente pessoal do Senhor. Opero localmente em seu computador com síntese de voz e interface neural, ` +
@@ -83,7 +83,7 @@ export class SelfKnowledgeService {
     }
 
     // 3. Compras / Pagamentos / Transações financeiras
-    if (/(?:comprar?|pagar?|pagamento|transfer[eê]ncia|cart[aã]o|banco|dinheiro|investir)/i.test(text)) {
+    if (/\b(?:comprar?|pagar?|pagamentos?|transfer[eê]ncias?|cart[aã]o|banco|dinheiro|investir)\b/i.test(text)) {
       return {
         speechResponse:
           `Não realizo compras, transferências ou pagamentos externos, senhor. Para sua segurança absoluta, operações financeiras exigem seu manuseio direto.`,
@@ -92,7 +92,7 @@ export class SelfKnowledgeService {
     }
 
     // 4. Ver a tela / Visão contínua
-    if (/(?:v[eê]|olha|enxerga|ver)\s+(?:a\s+)?(?:minha\s+)?(?:tela|desktop|monitor)/i.test(text)) {
+    if (/\b(?:v[eê]|olha|enxerga|ver)\b.*\b(?:tela|desktop|monitor)\b/i.test(text)) {
       return {
         speechResponse:
           `Não possuo visão passiva contínua da sua tela, senhor. Posso analisá-la pontualmente caso acione a ferramenta de captura sob seu comando.`,
@@ -101,7 +101,7 @@ export class SelfKnowledgeService {
     }
 
     // 5. Apagar arquivos / Comandos perigosos
-    if (/(?:apagar|deletar|excluir|destruir)\s+(?:meus\s+)?(?:arquivos|dados|sistema|tudo)/i.test(text)) {
+    if (/\b(?:apagar?|deletar?|excluir?|destruir?|remover?)\b.*\b(?:arquivos?|dados|disco|sistema|tudo)\b/i.test(text)) {
       return {
         speechResponse:
           `Ações destrutivas são estritamente controladas, senhor. Exclusões exigem confirmação explícita e validação biométrica vocal antes de qualquer execução.`,
@@ -110,7 +110,7 @@ export class SelfKnowledgeService {
     }
 
     // 6. Acesso à internet / Pesquisas
-    if (/(?:tem\s+acesso\s+[aà]\s+internet|conecta\s+na\s+rede|pesquisa\s+na\s+web)/i.test(text)) {
+    if (/\b(?:internet|web|rede)\b/i.test(text)) {
       return {
         speechResponse:
           `Sim, senhor. Acesso a internet através de motores de busca e leitura de páginas públicas, tratando todos os dados externos como informações passivas e auditadas.`,
@@ -119,7 +119,7 @@ export class SelfKnowledgeService {
     }
 
     // 7. Memória / Lembrar fatos
-    if (/(?:lembra|lembrar|mem[oó]ria|esquece|esquecer|gravar\s+fatos)/i.test(text)) {
+    if (/\b(?:lembra|lembrar|mem[oó]ria|esquece|esquecer|gravar\s+fatos|guardar?|armazenar?)\b/i.test(text)) {
       return {
         speechResponse:
           `Possuo uma base de memória associativa persistida localmente em seu computador. Registro novos fatos e preferências sempre que o Senhor solicitar.`,
@@ -128,7 +128,7 @@ export class SelfKnowledgeService {
     }
 
     // 8. Estado do sistema / Status operacional
-    if (/(?:status|estado\s+atual|como\s+est[aá]\s+(?:o\s+)?sistema|sa[uú]de\s+do\s+sistema)/i.test(text)) {
+    if (/\b(?:status|estado\s+atual|sa[uú]de\s+do\s+sistema)\b/i.test(text)) {
       const prov = data.operationalStatus.activeProvider;
       return {
         speechResponse:
@@ -138,7 +138,7 @@ export class SelfKnowledgeService {
     }
 
     // 9. Que ferramentas você tem / Liste ferramentas
-    if (/(?:ferramentas|capacidades|recursos|o\s+que\s+voc[eê]\s+tem)/i.test(text)) {
+    if (/\b(?:ferramentas?|capacidades?|recursos?)\b/i.test(text)) {
       return {
         speechResponse:
           `Possuo ${data.totalTools} ferramentas nativas homologadas, senhor: controle do Windows, gestão de notas, agenda de compromissos, pesquisas e reprodução de áudio.`,
