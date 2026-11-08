@@ -23,6 +23,7 @@ export interface PersonaOptions {
   remindersContext?: string;
   interruptionBlock?: string;
   customCapabilities?: string;
+  memoryBlock?: string;
 }
 
 export interface PromptBudgetReport {

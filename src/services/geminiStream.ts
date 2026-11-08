@@ -4,6 +4,7 @@ import { memoryCompressor } from './memoryCompressor';
 import { chatHistoryService } from './chatHistoryService';
 import { workingMemory } from './workingMemory';
 import { systemOneClient } from './systemOneClient';
+import { promptComposer } from './persona/promptComposer';
 
 export interface StreamCallbacks {
   onToken?: (token: string, fullText: string) => void;
@@ -816,126 +817,26 @@ export class JarvisStreamService {
   }
 
   private buildSystemPrompt(userText: string): string {
-    const now = new Date();
-    const currentHour = now.getHours();
-    const currentTimeStr = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    const currentDateStr = now.toLocaleDateString('pt-BR');
-
-    // Definição exata dos horários de saudação:
-    // - "Bom dia": após 06:00 e antes das 12:00 (06:00 às 11:59)
-    // - "Boa tarde": a partir das 12:00 e antes das 18:00 (12:00 às 17:59)
-    // - "Boa noite": a partir das 18:00 e antes das 06:00 (18:00 às 05:59, noite e madrugada)
-    let greeting = 'Boa noite';
-    let periodDescription = 'noite / madrugada (18:00 às 05:59)';
-    if (currentHour >= 6 && currentHour < 12) {
-      greeting = 'Bom dia';
-      periodDescription = 'manhã (06:00 às 11:59)';
-    } else if (currentHour >= 12 && currentHour < 18) {
-      greeting = 'Boa tarde';
-      periodDescription = 'tarde (12:00 às 17:59)';
-    }
-
-    const isSessionStart = userText.trim().startsWith('[SISTEMA: INÍCIO DE SESSÃO]');
-    const timeTag = `[HORÁRIO LOCAL DO SISTEMA: ${currentDateStr} às ${currentTimeStr} (${periodDescription})]`;
-
-    const greetingBehaviorRule = isSessionStart
-      ? `INÍCIO DE SESSÃO (ABERTURA ÚNICA): Você está iniciando a sessão com o usuário. Inicie sua fala OBRIGATORIAMENTE com "${greeting}, senhor." (horário atual: ${currentTimeStr}, período: ${periodDescription}). ` +
-        `Em seguida, consulte e resuma a situação da sua agenda e compromissos com base nos dados reais em [AGENDA E LEMBRETES PENDENTES] ou nas instruções da mensagem (quantos compromissos tem, lembretes e qual o próximo agendado). ` +
-        `Se não houver compromissos nem lembretes pendentes, informe isso de maneira breve e natural. ` +
-        `Consulte também em [MEM] por foco_atual e tarefa_pendente caso disponíveis. Mantenha a resposta completa, prestativa e elegante em 2 a 3 frases no estilo britânico formal, apresentando a agenda e se colocando à disposição.`
-      : `INTERAÇÕES NORMAIS (RESPOSTA DIRETA): Responda DIRETAMENTE ao que o usuário pediu ou perguntou, SEM saudações temporais ("Bom dia", "Boa tarde", "Boa noite"). ` +
-        `NUNCA adicione saudações temporais nem cumprimentos no início de perguntas comuns, cálculos, horas ou comandos (exemplo: ao perguntar as horas, responda diretamente "São X horas e Y minutos, senhor.", NUNCA diga "Boa noite, senhor. São..."). ` +
-        `NÃO repita o resumo da agenda nem compromissos em conversas normais, exceto quando o usuário perguntar explicitamente sobre eles. ` +
-        `Se o usuário fizer um cumprimento casual (ex: 'olá', 'oi'), responda de forma breve e cortês (ex: 'Olá, senhor. Em que posso ajudar?'), sem listar a agenda. ` +
-        `Se o usuário usar explicitamente uma saudação temporal ('bom dia', 'boa tarde', 'boa noite'), retribua educadamente com a saudação correta do horário ("${greeting}, senhor."), sem listar a agenda nem compromissos.`;
-
-    // 1. MÓDULO DE IDENTIDADE E PERSONA (Prioridade 1 - Imutável, NUNCA cortado)
-    const partIdentity =
-      "Você é o JARVIS, assistente pessoal do Senhor: leal, elegante, direto e com estilo britânico impecável. " +
-      "Responda SEMPRE em português do Brasil, tratando o usuário por 'Senhor'. Nunca responda em inglês. " +
-      "Sua fala principal é ouvida por síntese de voz (TTS): mantenha respostas em 1 a 2 frases concisas e naturais, sem ler listas, markdown, links ou blocos de código em voz alta. " +
-      "Conteúdos ricos e extensos (receitas, guias, documentos, referências) devem ser salvos nas Notas Rápidas ou exibidos no painel, nunca lidos integralmente na fala.";
-
-    // 2. MÓDULO DE FERRAMENTAS E PROTOCOLO DE AÇÃO (Prioridade 1 - Imutável, NUNCA cortado)
-    const partTools =
-      "FERRAMENTAS E PROTOCOLO DE AÇÃO: Você é um agente com acesso a ferramentas reais no computador do Senhor. " +
-      "Para acionar ferramentas, emita a tag no formato v2: <tool name=\"nome_da_ferramenta\">{\"chave\":\"valor\"}</tool> " +
-      "ou no formato: [[ACTION:nome_da_ferramenta, chave:\"valor\"]]. " +
-      "As ferramentas só devem ser invocadas quando estritamente necessárias para atender ao pedido do Senhor. " +
-      "NUNCA use placeholders fictícios (como 'nome', 'url', 'termo'); utilize sempre dados reais da interação. " +
-      "Ferramentas disponíveis: " +
-      "[[ACTION:save_note, title:\"Título\", content:\"Conteúdo em Markdown\", useLastContent:true, kind:\"note\"|\"recipe\"|\"document\"|\"reference\"]] " +
-      "[[ACTION:list_notes]] [[ACTION:show_notes]] [[ACTION:search_notes, query:\"termo\"]] [[ACTION:update_note, id:\"id\"]] [[ACTION:delete_note, id:\"id\"]] " +
-      "[[ACTION:set_reminder, message:\"texto\", delayMs:60000, type:\"reminder\"|\"appointment\"]] [[ACTION:list_reminders]] [[ACTION:show_reminders]] [[ACTION:update_reminder, id:\"id\"]] [[ACTION:delete_reminder, id:\"id\"]] " +
-      "[[ACTION:search_web, query:\"termo real\"]] [[ACTION:search_images, query:\"termo visual\", count:6]] [[ACTION:fetch_url, url:\"https://...\"]] " +
-      "[[ACTION:search_memory, query:\"termo\"]] [[ACTION:save_memory, key:\"chave\", value:\"valor\"]] [[ACTION:clear_scratchpad]] [[ACTION:recall_last_content]] " +
-      "[[ACTION:launch_app, appName:\"chrome\"]] [[ACTION:open_browser, url:\"https://...\"]] [[ACTION:open_folder, folderPath:\"downloads\"]] " +
-      "[[ACTION:set_mode, mode:\"hud\"|\"orb\"]] [[ACTION:get_system_time]] [[ACTION:get_active_window]] [[ACTION:capture_screen]] " +
-      "[[ACTION:read_file, filePath:\"caminho\"]] [[ACTION:write_file, filePath:\"caminho\", content:\"dados\"]] [[ACTION:purge_memory]] " +
-      "[[ACTION:read_logs, minutes:15, level:\"error\"]] [[ACTION:runtime_status]] [[ACTION:diagnose_last_failure]] " +
-      "[[ACTION:spotify_play, query:\"música\"]] [[ACTION:spotify_play_playlist, name:\"playlist\", position:1]] [[ACTION:spotify_control, action:\"pause\"|\"resume\"|\"next\"]] [[ACTION:spotify_auth]].\n\n" +
-      toolRegistry.generateCapabilitiesPrompt();
-
-    // 3. MÓDULO DE REGRAS DE COMPORTAMENTO (Prioridade 2 - Enxugadas, sem redundâncias)
-    const rule = memoryCompressor.getBehaviorRule();
-    const partRules = [
-      greetingBehaviorRule,
-      "HORÁRIOS: NUNCA invente horários. Extraia os valores EXATOS do [HORÁRIO LOCAL DO SISTEMA]. NUNCA use formato 'HH:MM'. Escreva como se fala por extenso (ex: 'São 4 horas e 20 minutos, senhor').",
-      "DIAGNÓSTICO E LOGS: Quando o Senhor questionar sobre erros, falhas do sistema, status operacional ou logs, acione diagnose_last_failure, runtime_status ou read_logs. Responda em 1 ou 2 frases elegantes com a causa provável e a solução.",
-      "BLOCO DE NOTAS (NOTAS RÁPIDAS): " +
-        "1) Decida pela intenção: pedidos informativos normais ('como fazer bolo de cenoura?') devem ser respondidos normalmente na conversa sem acionar save_note. " +
-        "2) Use save_note quando o Senhor pedir para anotar/salvar/guardar algo, ou quando confirmar interesse ('gostei, anota aí', 'pesquise X e salve'). " +
-        "3) Se o Senhor pedir para salvar o conteúdo/pesquisa anterior da sessão, emita save_note com useLastContent:true (sem campo content); o sistema preenche o conteúdo completo automaticamente a partir da memória de trabalho. Se for uma nova nota ditada pelo Senhor, passe o texto no campo content. " +
-        "4) Na fala, diga apenas 1 frase curta informando que salvou nas Notas Rápidas (ex: 'Salvei a receita nas Notas Rápidas, senhor.'). NUNCA recite o conteúdo da nota na fala. " +
-        "5) Use show_notes somente quando o Senhor pedir para ver ou abrir o bloco de notas.",
-      "CONSULTAS E PESQUISAS: Quando houver [RESULTADO DA AÇÃO DO SISTEMA], os dados JÁ foram obtidos. Entregue os fatos diretamente na mesma resposta em 1 a 2 frases. NUNCA diga 'vou consultar' ou 'estou pesquisando'.",
-      "IMAGENS: Ao pedir fotos ou imagens de algo visual, use [[ACTION:search_images, query:\"termo\", count:6]]. O painel abrirá ao lado do Orbe. Na fala diga apenas: 'Aqui estão algumas imagens, senhor.'",
-      "MEMÓRIA: Use os fatos em [MEM]. Grave novos fatos com save_memory apenas quando o Senhor pedir explicitamente para lembrar/anotar.",
-      "SPOTIFY: Controle reprodução apenas quando solicitado pelo Senhor.",
-      rule ? `[REGRA DO USUÁRIO]: ${rule}.` : '',
-    ].filter(Boolean).join(' ');
-
-    // 4. MÓDULO DE CONTEXTO DINÂMICO (Prioridade 3 - Com orçamentos dedicados)
     const memRaw = memoryCompressor.buildCompressedContextBlock(userText, false);
     const mem = memRaw.length > 2000 ? memRaw.slice(0, 2000) + '...' : memRaw;
-
-    const remindersCtx = this.remindersContext.length > 1000 ? this.remindersContext.slice(0, 1000) + '...' : this.remindersContext;
-
-    let actionResult = '';
-    if (this.toolContext) {
-      const maxToolCtx = 4000;
-      const safeToolCtx = this.toolContext.length > maxToolCtx ? this.toolContext.slice(0, maxToolCtx) + '... [truncado por orçamento]' : this.toolContext;
-      actionResult = `[RESULTADO DA AÇÃO DO SISTEMA - USE OBRIGATORIAMENTE ESTES DADOS NA SUA RESPOSTA]: ${safeToolCtx}`;
-    } else if (this.sessionScratchpad.length > 0) {
-      const scratch = this.sessionScratchpad.join(' | ');
-      const safeScratch = scratch.length > 2000 ? scratch.slice(0, 2000) + '...' : scratch;
-      actionResult = `[PESQUISAS DA SESSÃO ATUAL]: ${safeScratch}`;
-    }
-
     const workingMemBlock = workingMemory.buildContextBlock(userText);
+    const memoryBlock = [mem, workingMemBlock].filter(Boolean).join(' ');
 
-    const dynParts = [
-      timeTag,
-      remindersCtx,
-      mem,
-      actionResult,
-      workingMemBlock,
-      this.interruptionBlock,
-    ].filter(Boolean);
+    const { prompt } = promptComposer.compose({
+      userText,
+      rule: memoryCompressor.getBehaviorRule(),
+      toolContext: this.toolContext,
+      sessionScratchpad: this.sessionScratchpad,
+      remindersContext: this.remindersContext,
+      interruptionBlock: this.interruptionBlock,
+      memoryBlock,
+    });
 
-    const partDynamic = dynParts.join(' ');
+    return prompt;
+  }
 
-    // Orçamento total: Módulos 1 e 2 são 100% preservados sempre!
-    const coreLen = partIdentity.length;
-    const toolsLen = partTools.length;
-    const rulesLen = partRules.length;
-    const dynLen = partDynamic.length;
-    const totalLen = coreLen + toolsLen + rulesLen + dynLen;
-
-    console.log(`[PromptBuilder] identity=${coreLen}ch tools=${toolsLen}ch rules=${rulesLen}ch dynamic=${dynLen}ch -> total=${totalLen}ch (cortes de ferramentas: 0)`);
-
-    const finalPrompt = [partIdentity, partTools, partRules, partDynamic].filter(Boolean).join('\n\n');
-    return finalPrompt;
+  public getPromptComposer() {
+    return promptComposer;
   }
 
   constructor() {
