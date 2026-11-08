@@ -760,6 +760,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const handleCloseImage = () => {
+      setIsImagePanelOpen(false);
+      window.electronAPI?.closeImagePanel?.();
+    };
+    window.addEventListener('jarvis:close-image-panel', handleCloseImage);
+    return () => window.removeEventListener('jarvis:close-image-panel', handleCloseImage);
+  }, []);
+
+  useEffect(() => {
     const onImagesFound = (e: any) => {
       const detail = e.detail;
       if (detail?.images && Array.isArray(detail.images)) {
@@ -1031,6 +1040,10 @@ export default function App() {
               mode="panel"
               initialImages={foundImages}
               query={lastImageQuery}
+              onClose={() => {
+                setIsImagePanelOpen(false);
+                window.electronAPI?.closeImagePanel?.();
+              }}
             />
           </div>
         )}

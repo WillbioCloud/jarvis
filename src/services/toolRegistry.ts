@@ -998,6 +998,43 @@ export class ToolRegistryService {
     });
 
     this.register({
+      name: 'close_image_panel',
+      description: 'Fecha o painel lateral de imagens e fotos ao lado do orbe.',
+      category: 'ui',
+      risk: 'ui',
+      requiresConfirmation: false,
+      execute: async (_args, ctx) => {
+        ctx.dispatchCustomEvent?.('jarvis:close-image-panel', {});
+        await ctx.electronAPI?.closeImagePanel?.();
+        return ToolOutcome.success('Painel de imagens fechado com sucesso, senhor.');
+      },
+    });
+
+    this.register({
+      name: 'close_notes_panel',
+      description: 'Fecha a gaveta lateral de notas ao lado do orbe.',
+      category: 'ui',
+      risk: 'ui',
+      requiresConfirmation: false,
+      execute: async (_args, ctx) => {
+        await ctx.electronAPI?.closeNotesPanel?.();
+        return ToolOutcome.success('Painel de notas fechado com sucesso, senhor.');
+      },
+    });
+
+    this.register({
+      name: 'close_reminders_panel',
+      description: 'Fecha a gaveta lateral de agenda e lembretes ao lado do orbe.',
+      category: 'ui',
+      risk: 'ui',
+      requiresConfirmation: false,
+      execute: async (_args, ctx) => {
+        await ctx.electronAPI?.closeRemindersPanel?.();
+        return ToolOutcome.success('Painel de agenda fechado com sucesso, senhor.');
+      },
+    });
+
+    this.register({
       name: 'open_memory_graph',
       description: 'Ativa o grafo neural 3D de sinapses de memória na interface.',
       category: 'ui',

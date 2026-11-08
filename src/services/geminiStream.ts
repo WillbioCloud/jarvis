@@ -1588,6 +1588,28 @@ export class JarvisStreamService {
       return { toolName: 'search_images', args: { query: text.replace(/^(?:sim|pode|quero|claro|manda|mostra|bora|vai|aceito)[,\s]+/i, ''), count: 6 } };
     }
 
+    // === FECHAR IMAGENS / FOTOS ===
+    if (
+      /(?:fech[ae]|fechar|ocult[ae]|ocultar|escond[ae]|esconder|tir[ae]|tirar)\s+(?:(?:as|os|o|a)\s+)?(?:painel\s+(?:de\s+)?)?(?:imagens?|fotos?|galeria)/i.test(text) ||
+      /^(?:fechar\s+imagens?|fechar\s+fotos?|feche\s+as\s+fotos?|feche\s+imagens?|fechar\s+galeria|feche\s+o\s+painel\s+de\s+fotos?)$/i.test(text)
+    ) {
+      return { toolName: 'close_image_panel', args: {} };
+    }
+
+    // === FECHAR NOTAS ===
+    if (
+      /(?:fech[ae]|fechar|ocult[ae]|ocultar|escond[ae]|esconder)\s+(?:(?:as|os|o|a)\s+)?(?:painel\s+(?:de\s+)?)?(?:notas?|bloco\s+de\s+notas?)/i.test(text)
+    ) {
+      return { toolName: 'close_notes_panel', args: {} };
+    }
+
+    // === FECHAR AGENDA / LEMBRETES ===
+    if (
+      /(?:fech[ae]|fechar|ocult[ae]|ocultar|escond[ae]|esconder)\s+(?:(?:as|os|o|a)\s+)?(?:painel\s+(?:de\s+|da\s+)?)?(?:lembretes?|compromissos?|agenda)/i.test(text)
+    ) {
+      return { toolName: 'close_reminders_panel', args: {} };
+    }
+
     // PRIORIDADE MÁXIMA: Lembretes e Compromissos (evita ser engolido por search_web)
     const reminderIntent = this.parseReminderIntent(text);
     if (reminderIntent) {

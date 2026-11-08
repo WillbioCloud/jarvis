@@ -329,15 +329,17 @@ function openRemindersPanel() {
 function closeRemindersPanel() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.setIgnoreMouseEvents(false);
-  const wasOpen = !!savedBoundsBeforePanel;
   if (savedBoundsBeforePanel) {
     mainWindow.setBounds(savedBoundsBeforePanel);
     savedBoundsBeforePanel = null;
+  } else {
+    const b = mainWindow.getBounds();
+    if (b.width > ORB_WINDOW) {
+      mainWindow.setSize(ORB_WINDOW, ORB_WINDOW);
+    }
   }
   mainWindow.setIgnoreMouseEvents(false);
-  if (wasOpen) {
-    mainWindow.webContents.send('reminders:panel-open', false);
-  }
+  mainWindow.webContents.send('reminders:panel-open', false);
 }
 
 function openNotesPanel() {
@@ -376,15 +378,17 @@ function openNotesPanel() {
 function closeNotesPanel() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.setIgnoreMouseEvents(false);
-  const wasOpen = !!savedBoundsBeforePanel;
   if (savedBoundsBeforePanel) {
     mainWindow.setBounds(savedBoundsBeforePanel);
     savedBoundsBeforePanel = null;
+  } else {
+    const b = mainWindow.getBounds();
+    if (b.width > ORB_WINDOW) {
+      mainWindow.setSize(ORB_WINDOW, ORB_WINDOW);
+    }
   }
   mainWindow.setIgnoreMouseEvents(false);
-  if (wasOpen) {
-    mainWindow.webContents.send('notes:panel-open', false);
-  }
+  mainWindow.webContents.send('notes:panel-open', false);
 }
 
 function openImagePanel() {
@@ -422,15 +426,18 @@ function openImagePanel() {
 
 function closeImagePanel() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const wasOpen = !!savedBoundsBeforePanel;
+  mainWindow.setIgnoreMouseEvents(false);
   if (savedBoundsBeforePanel) {
     mainWindow.setBounds(savedBoundsBeforePanel);
     savedBoundsBeforePanel = null;
+  } else {
+    const b = mainWindow.getBounds();
+    if (b.width > ORB_WINDOW) {
+      mainWindow.setSize(ORB_WINDOW, ORB_WINDOW);
+    }
   }
   mainWindow.setIgnoreMouseEvents(false);
-  if (wasOpen) {
-    mainWindow.webContents.send('images:panel-open', false);
-  }
+  mainWindow.webContents.send('images:panel-open', false);
 }
 
 function applyWindowMode(mode: 'hud' | 'orb') {
@@ -452,28 +459,8 @@ function applyWindowMode(mode: 'hud' | 'orb') {
     if (isChangingMode) {
       mainWindow.center();
     }
+    // Conforme AGENTS.md Regra 4: manter setIgnoreMouseEvents(false) ativo
     mainWindow.setIgnoreMouseEvents(false);
-    if (orbHitTestInterval) clearInterval(orbHitTestInterval);
-    orbHitTestInterval = setInterval(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      if (currentMode !== 'orb') return;
-      if (isDraggingOrb || savedBoundsBeforePanel !== null) {
-        mainWindow.setIgnoreMouseEvents(false);
-        return;
-      }
-      try {
-        const cursor = screen.getCursorScreenPoint();
-        const bounds = mainWindow.getBounds();
-        const cx = bounds.x + bounds.width / 2;
-        const cy = bounds.y + bounds.height / 2;
-        const dist = Math.hypot(cursor.x - cx, cursor.y - cy);
-        if (dist <= ORB_HIT_RADIUS) {
-          mainWindow.setIgnoreMouseEvents(false);
-        } else {
-          mainWindow.setIgnoreMouseEvents(true, { forward: true });
-        }
-      } catch {}
-    }, 25);
   } else {
     mainWindow.setSkipTaskbar(false);
     mainWindow.setSize(780, 530);
