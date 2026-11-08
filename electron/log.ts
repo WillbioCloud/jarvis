@@ -420,9 +420,9 @@ export class LoggerService {
     };
   }
 
-  private ambientStatus?: { ok: boolean; consecutiveFailures: number; reason?: string };
+  private ambientStatus?: { ok: boolean; consecutiveFailures: number; reason?: string; timestamp?: string; provider?: string };
 
-  public setAmbientSttStatus(status: { ok: boolean; consecutiveFailures: number; reason?: string }) {
+  public setAmbientSttStatus(status: { ok: boolean; consecutiveFailures: number; reason?: string; timestamp?: string; provider?: string }) {
     this.ambientStatus = status;
   }
 

@@ -28,7 +28,7 @@ import * as childProcess from 'child_process';
 let passed = 0;
 let failed = 0;
 
-function assert(cond: boolean, name: string, detail?: string) {
+function assert(cond: any, name: string, detail?: string) {
   if (cond) {
     passed++;
     console.log(`  [PASS] ${name}`);

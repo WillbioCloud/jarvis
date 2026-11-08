@@ -116,7 +116,7 @@ async function runTests() {
     );
 
     // Salva novo estado e verifica que o arquivo em quarentena permanece intacto (nenhum overwrite)
-    compressor.upsertAtom('novo_fato', 'Gravado após quarentena', 9, 'teste');
+    compressor.upsertAtom('novo_fato', 'Gravado após quarentena', 9, 'ferramentas');
     assert(fs.existsSync(testMemoryPath), 'Novo jarvis_memory.json recriado');
     assert(fs.existsSync(quarantineFilePath), 'Arquivo em quarentena permanece intacto (nenhum overwrite)');
     console.log('  ✅ [PASS] Serviço reinicializado com sementes e quarentena protegida contra overwrite');

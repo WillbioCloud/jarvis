@@ -106,8 +106,7 @@ async function runTests() {
 
   console.log('--- 1. Inicialização e criação de nós de áudio ---');
   service.init({
-    onWakeWordDetected: () => {},
-    onWakeWordVerified: () => {},
+    onWakeDetected: () => {},
   });
 
   // Aguarda resolução assíncrona do getUserMedia no startNativeSentinel

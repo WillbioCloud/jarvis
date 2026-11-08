@@ -77,8 +77,8 @@ async function runTests() {
 
   // 3. Promoção de list_* para show_* no executeOsTool se a frase tiver abrir/mostrar/ver
   console.log('\n--- 3. Promoção automática de list_* para show_* no executeOsTool ---');
-  let openNotesPanelCalled = false;
-  let openRemindersPanelCalled = false;
+  let openNotesPanelCalled: boolean = false;
+  let openRemindersPanelCalled: boolean = false;
 
   (globalThis as any).window = {
     dispatchEvent: () => {},
@@ -108,14 +108,14 @@ async function runTests() {
   // Simula que a query original do usuário foi "abra as minhas notas", mas o LLM gerou "list_notes"
   (jarvis as any).currentQuery = 'abra as minhas notas';
   const promotedNotesOutcome = await jarvis.executeOsTool('list_notes', {});
-  assert(openNotesPanelCalled === true, 'list_notes promovido para show_notes executou openNotesPanel');
+  assert(Boolean(openNotesPanelCalled), 'list_notes promovido para show_notes executou openNotesPanel');
   assert(promotedNotesOutcome.ok === true, 'Retornou ok: true');
   assert(promotedNotesOutcome.message.includes('Painel de notas aberto'), 'Mensagem confirma abertura do painel');
 
   // Simula que a query original foi "mostre a agenda", mas o LLM gerou "list_reminders"
   (jarvis as any).currentQuery = 'mostre a agenda';
   const promotedRemindersOutcome = await jarvis.executeOsTool('list_reminders', {});
-  assert(openRemindersPanelCalled === true, 'list_reminders promovido para show_reminders executou openRemindersPanel');
+  assert(Boolean(openRemindersPanelCalled), 'list_reminders promovido para show_reminders executou openRemindersPanel');
   assert(promotedRemindersOutcome.ok === true, 'Retornou ok: true');
   assert(promotedRemindersOutcome.message.includes('Painel aberto'), 'Mensagem confirma abertura do painel de agenda');
 

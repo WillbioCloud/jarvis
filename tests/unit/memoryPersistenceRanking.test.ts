@@ -64,7 +64,7 @@ async function runTests() {
     episodicDigest: [],
   };
 
-  let localStorageCleared = false;
+  let localStorageCleared: boolean = false;
   const mockLocalStorage = {
     getItem: (key: string) => (key === 'jarvis_compressed_memory_v2' ? JSON.stringify(localStorageData) : null),
     setItem: () => {},
@@ -83,7 +83,7 @@ async function runTests() {
 
   assert(savedToDisk !== null, 'Dados do localStorage migrados e gravados no disco via IPC');
   assert(savedToDisk.atoms.some((a: any) => a.k === 'legado_autor'), 'Átomo legado "legado_autor" migrado');
-  assert(localStorageCleared === true, 'Chave legada do localStorage removida após migração');
+  assert(Boolean(localStorageCleared), 'Chave legada do localStorage removida após migração');
 
   // 3. Ranking por termos em comum + Pinned
   console.log('\n--- 3. Ranking por termos em comum + Pinned ---');
@@ -247,7 +247,7 @@ async function runTests() {
   assert(pendingService.isLoaded === false, 'isLoaded deve ser false enquanto o load estiver pendente');
 
   // Faz upsert antes do load resolver
-  pendingService.upsertAtom('fato_temporario', 'Inserido antes do load', 8, 'teste');
+  pendingService.upsertAtom('fato_temporario', 'Inserido antes do load', 8, 'ferramentas');
 
   // memorySave NÃO deve ter sido chamado ainda!
   assert(memorySaveCalls === 0, 'memorySave NÃO deve ser chamado antes do load resolver (gravação bloqueada)');

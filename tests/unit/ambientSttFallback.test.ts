@@ -23,7 +23,7 @@ async function runTests() {
 
     const mockGroqSuccess = async (_ab: ArrayBuffer): Promise<SttResult> => {
       groqCalled = true;
-      return { ok: true, text: 'Jarvis' };
+      return { ok: true, text: 'Jarvis', reason: 'vazio' };
     };
 
     const res1 = await dispatchAmbientStt(dummyBuffer, mockCfEmpty, mockGroqSuccess);
@@ -40,7 +40,7 @@ async function runTests() {
     console.log('\n--- 2. CF ok + whitespace -> Groq é chamado ---');
     groqCalled = false;
     const mockCfWhitespace = async (_ab: ArrayBuffer): Promise<SttResult> => {
-      return { ok: true, text: '   \n\t  ' };
+      return { ok: true, text: '   \n\t  ', reason: 'vazio' };
     };
 
     const res2 = await dispatchAmbientStt(dummyBuffer, mockCfWhitespace, mockGroqSuccess);
@@ -52,12 +52,12 @@ async function runTests() {
     console.log('\n--- 3. CF ok + texto -> Groq NÃO é chamado ---');
     groqCalled = false;
     const mockCfWithText = async (_ab: ArrayBuffer): Promise<SttResult> => {
-      return { ok: true, text: 'Olá Jarvis' };
+      return { ok: true, text: 'Olá Jarvis', reason: 'vazio' };
     };
 
     const mockGroqShouldNotBeCalled = async (_ab: ArrayBuffer): Promise<SttResult> => {
       groqCalled = true;
-      return { ok: true, text: 'Texto do Groq' };
+      return { ok: true, text: 'Texto do Groq', reason: 'vazio' };
     };
 
     const res3 = await dispatchAmbientStt(dummyBuffer, mockCfWithText, mockGroqShouldNotBeCalled);
