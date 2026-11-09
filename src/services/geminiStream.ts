@@ -6,6 +6,14 @@ import { workingMemory } from './workingMemory';
 import { systemOneClient } from './systemOneClient';
 import { promptComposer } from './persona/promptComposer';
 
+export interface AgentStep {
+  id: string;
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+  timestamp: number;
+}
+
 export interface StreamCallbacks {
   onToken?: (token: string, fullText: string) => void;
   onSentence?: (sentence: string) => void;
@@ -15,6 +23,7 @@ export interface StreamCallbacks {
   onError?: (error: Error | string) => void;
   onComplete?: (fullText: string, userQuery?: string) => void;
   onTranscriptDetected?: (transcript: string) => void;
+  onStep?: (steps: AgentStep[]) => void;
 }
 
 import { toolRegistry, ToolOutcome, ToolDef, ToolRisk } from './toolRegistry';
@@ -1716,12 +1725,19 @@ export class JarvisStreamService {
       return { toolName: 'open_folder', args: { folderPath: openFolderMatch[1] } };
     }
 
-    // 3. Listar / Ler conteúdo de uma pasta
-    const listFolderMatch = text.match(
-      /(?:liste|listar|leia|ler|mostre|mostrar|o que tem|quais arquivos|conte[uú]do da)\s+(?:os\s+)?(?:arquivos\s+)?(?:da\s+|na\s+|no\s+)?(?:pasta|diret[oó]rio)\s*(?:de|do|da)?\s*(downloads?|desktop|[aá]rea de trabalho|documentos?|documents?|imagens?|fotos?|m[uú]sicas?|v[ií]deos?|projeto|jarvis|[a-zA-Z]:\\[^\s]+|\/[^\s]+)/i
+    // 3 e 4.C: Listar arquivos e/ou pastas de diretório com quantificadores e filtros (Hotfix 7.1)
+    // Ex: "liste cinco pastas da minha área de trabalho começando pela lixeira"
+    // Ex: "quais são as pastas do meu desktop"
+    // Ex: "mostre 5 pastas da área de trabalho"
+    // Ex: "o que tem na minha área de trabalho"
+    // Ex: "liste os arquivos e pastas da pasta downloads"
+    const listDirMatch = text.match(
+      /(?:liste|listar|leia|ler|mostre|mostrar|veja|ver|verifique|verificar|o que tem|quais\s+(?:s[aã]o\s+)?(?:as\s+|os\s+)?(?:pastas?|arquivos?)|conte[uú]do\s+d[eoa])\s+(?:(?:as|os|\d+|uma?|duas?|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez|algumas?|principais|todas?)\s+)?(?:pastas?|arquivos?|itens?)?\s*(?:e\s+(?:pastas?|arquivos?))?\s*(?:d[eoa]|n[oa]|em)?\s*(?:minha\s+|meu\s+|nosso\s+|sua\s+)?(?:pasta\s+|diret[oó]rio\s+)?(downloads?|desktop|[aá]rea\s+de\s+trabalho|documentos?|documents?|imagens?|fotos?|m[uú]sicas?|v[ií]deos?|projeto|jarvis|[a-zA-Z]:\\[^\s]+|\/[^\s]+)/i
     );
-    if (listFolderMatch) {
-      return { toolName: 'list_folder', args: { dirPath: listFolderMatch[1] } };
+    if (listDirMatch && listDirMatch[1]) {
+      const rawDir = listDirMatch[1].trim().toLowerCase();
+      const targetDir = /desktop|[aá]rea\s+de\s+trabalho/i.test(rawDir) ? 'desktop' : rawDir;
+      return { toolName: 'list_directory', args: { dirPath: targetDir } };
     }
 
     // 4.A. Caminho absoluto explícito
@@ -1749,13 +1765,6 @@ export class JarvisStreamService {
       if (!reservedKeywords.includes(candidate)) {
         return { toolName: 'read_file', args: { filePath: namedMatch[1].trim() } };
       }
-    }
-
-    // 4.C. Listar arquivos do desktop / área de trabalho (sem exigir "pasta")
-    if (
-      /(?:liste|listar|mostre|mostrar|o que tem|quais arquivos|quais s[aã]o os arquivos)\s+(?:os\s+)?(?:arquivos\s+)?(?:d[oa]\s+|n[oa]\s+)?(?:desktop|[aá]rea de trabalho)/i.test(text)
-    ) {
-      return { toolName: 'list_directory', args: { dirPath: 'desktop' } };
     }
 
     // 5. Google Chrome ou Sites
@@ -2886,6 +2895,223 @@ export class JarvisStreamService {
   }
 
   /**
+   * Nome amigável de ferramenta para o rastreador de etapas (Hotfix 7.1)
+   */
+  public formatFriendlyToolName(toolName: string): string {
+    const FRIENDLY_NAMES: Record<string, string> = {
+      list_directory: 'Listagem de diretório',
+      list_folder: 'Listagem de pasta',
+      open_folder: 'Explorador de arquivos',
+      read_file: 'Leitura de arquivo',
+      write_file: 'Gravação de arquivo',
+      save_note: 'Salvamento de nota',
+      search_and_save_note: 'Pesquisa e nota',
+      search_web: 'Pesquisa web',
+      search_memory: 'Consulta à memória',
+      search_images: 'Busca de imagens',
+      scan_workspace_projects: 'Auditoria de projetos',
+      inspect_project_summary: 'Inspeção de projeto',
+      update_project_status: 'Atualização de status',
+      show_reminders: 'Agenda de compromissos',
+      list_reminders: 'Listagem de lembretes',
+      create_reminder: 'Criação de lembrete',
+      create_appointment: 'Agendamento de compromisso',
+      enroll_voice: 'Calibração vocal',
+      verify_voice_status: 'Status biométrico',
+      get_self_knowledge: 'Auto-conhecimento',
+      get_active_window: 'Janela ativa',
+      capture_screen: 'Captura de tela',
+      get_system_time: 'Horário do sistema',
+    };
+    return FRIENDLY_NAMES[toolName] || toolName.replace(/_/g, ' ');
+  }
+
+  /**
+   * Guardião Universal contra Promessas Vazias (Hotfix 7.1)
+   * Detecta se o LLM prometeu verbalmente executar uma ferramenta sem emitir a tag correspondente.
+   */
+  public detectGuardedToolFromPromise(userPrompt: string, spokenText: string): { toolName: string; args: Record<string, any> } | null {
+    const combined = `${userPrompt} ${spokenText}`;
+
+    // 1. Pastas / Diretórios / Arquivos
+    if (
+      /(?:listar|verificar|checar|olhar|organizar|mostrar|conte[uú]do|quais\s+s[aã]o).*(?:pastas?|arquivos?|diret[oó]rio|itens?)/i.test(combined) ||
+      /(?:vou|indo|irei|j[aá]\s+vou|deixe-me|aguarde\s+enquanto)\s+(?:listar|verificar|checar|olhar|organizar|mostrar).*(?:pastas?|arquivos?|diret[oó]rio|[aá]rea de trabalho|desktop|downloads|documentos)/i.test(spokenText)
+    ) {
+      let dir = 'desktop';
+      if (/downloads?/i.test(combined)) dir = 'downloads';
+      else if (/documentos?|documents?/i.test(combined)) dir = 'documents';
+      else if (/imagens?|fotos?/i.test(combined)) dir = 'pictures';
+      else if (/m[uú]sicas?/i.test(combined)) dir = 'music';
+      else if (/v[ií]deos?/i.test(combined)) dir = 'videos';
+      return { toolName: 'list_directory', args: { dirPath: dir } };
+    }
+
+    // 2. Projetos do Workspace
+    if (
+      /(?:projetos?|workspace|reposit[oó]rios?|auditoria\s+de\s+projetos)/i.test(combined) &&
+      /(?:escanear|verificar|auditar|listar|analisar|status)/i.test(combined)
+    ) {
+      return { toolName: 'scan_workspace_projects', args: {} };
+    }
+
+    // 3. Pesquisa na Web
+    if (
+      /(?:vou|indo|irei|j[aá]\s+vou|deixe-me)\s+(?:pesquisar|buscar|procurar)/i.test(spokenText) ||
+      (/(?:pesquise|busque|procure)\s+(?:na\s+internet|no\s+google|na\s+web)/i.test(userPrompt) && !/salve|guarde|anote/i.test(userPrompt))
+    ) {
+      const query = userPrompt.replace(/^(?:jarvis|ok jarvis|por favor)?\s*(?:pesquise|busque|procure)\s*(?:sobre|por)?/i, '').trim();
+      if (query.length > 2) {
+        return { toolName: 'search_web', args: { query } };
+      }
+    }
+
+    // 4. Salvar / Listar Notas
+    const userWantedSave = /(?:salv[ae]|guard[ae]|anot[ae]|registre).*(?:nota|notas|receita|bloco)/i.test(userPrompt) ||
+      /(?:coloque|bota|adicione).*(?:nas? notas?|no bloco)/i.test(userPrompt);
+    const llmPromisedSave = /(?:vou|indo|irei|já vou|acabei de|vou corrigir e|vou salvar|vou guardar|vou anotar|salvando|guardando|anotando).*(?:salvar|guardar|anotar|nota|receita)/i.test(spokenText) ||
+      /(?:salvo|salva) nas notas/i.test(spokenText) ||
+      /(?:salvando|anotando) (?:a receita|o conteúdo|a nota)/i.test(spokenText);
+
+    if (userWantedSave || llmPromisedSave) {
+      const lastMem = workingMemory.getLastContent();
+      const isRecipe = /receita|ingrediente|preparo|bolo|torta|prato/i.test(userPrompt) ||
+        (lastMem && /receita|ingrediente|preparo/i.test(lastMem.content + ' ' + (lastMem.title || ''))) ||
+        /receita|ingrediente|preparo/i.test(spokenText);
+
+      let contentToSave = '';
+      let titleToSave = '';
+
+      const cleanSpokenCandidate = spokenText.replace(/<tool[\s\S]*?<\/tool>/gi, '').replace(/\[\[ACTION:[\s\S]*?\]\]/gi, '').trim();
+      if (cleanSpokenCandidate.length > 120 && (!llmPromisedSave || /ingrediente|preparo|passo/i.test(cleanSpokenCandidate))) {
+        contentToSave = cleanSpokenCandidate;
+        titleToSave = (userPrompt.replace(/^(?:jarvis|ok jarvis|por favor jarvis)[,\s]*/i, '').slice(0, 40) || 'Nota rápida').trim();
+      } else if (lastMem?.content) {
+        contentToSave = lastMem.content;
+        titleToSave = lastMem.title || 'Nota rápida';
+      }
+
+      return {
+        toolName: 'save_note',
+        args: {
+          title: titleToSave || 'Nota rápida',
+          content: contentToSave,
+          kind: isRecipe ? 'recipe' : 'note',
+        },
+      };
+    }
+
+    return null;
+  }
+
+  /**
+   * Executa o Passo 2 do Loop ReAct (Hotfix 7.1):
+   * Alimenta o modelo com os dados reais retornados pelas ferramentas e sintetiza a resposta final.
+   */
+  public async executeReactStep2(
+    userPrompt: string,
+    cleanIntroSpoken: string,
+    executedResults: Array<{ toolName: string; message: string; ok: boolean }>,
+    history: Array<{ role: string; content: string }>,
+    systemPrompt: string,
+    requestMaxTokens: number,
+    preferredModel: string | undefined,
+    ai: any,
+    cb: StreamCallbacks,
+    isCurrent: () => boolean,
+    wsPromise: Promise<WebSocket | null>
+  ): Promise<{ text: string; cleanSpoken: string }> {
+    const toolOutputsBlock = executedResults
+      .filter(r => r.ok)
+      .map(r => `[Ferramenta ${r.toolName}]:\n${r.message}`)
+      .join('\n\n');
+
+    const step2Instruction = `[DADOS REAIS OBTIDOS PELO SISTEMA]:\n${toolOutputsBlock}\n\n[INSTRUÇÃO OBRIGATÓRIA]: O Senhor pediu: "${userPrompt}". Você já executou a ferramenta e os dados reais obtidos do sistema operacional estão acima. Agora entregue IMEDIATAMENTE a resposta final solicitada pelo Senhor (filtrando, ordenando ou listando exatamente como ele pediu, ex: começando pela Lixeira se solicitado). NÃO diga que 'vai listar' ou 'vai fazer' — entregue o resultado pronto, organizado e elegante, tratando sempre o usuário como Senhor.`;
+
+    const reactContents = [
+      ...history.map(h => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.content }] })),
+      { role: 'user', parts: [{ text: `${systemPrompt}\n\nFala do usuário: "${userPrompt}"` }] },
+      ...(cleanIntroSpoken ? [{ role: 'model', parts: [{ text: cleanIntroSpoken }] }] : []),
+      { role: 'user', parts: [{ text: step2Instruction }] },
+    ];
+    const reactFallbackText = `${systemPrompt}\n\n${step2Instruction}`;
+
+    let step2Spoken = '';
+    let step2SentenceBuffer = '';
+    const step2Actions: Array<{ toolName: string; args: Record<string, any> }> = [];
+
+    if (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) {
+      try {
+        this.activeWs = await this.connectElevenLabsWs(cb, isCurrent);
+      } catch {}
+    }
+
+    const step2Stream = this.getStreamResponse(
+      ai,
+      reactContents,
+      reactFallbackText,
+      requestMaxTokens,
+      preferredModel
+    );
+
+    for await (const chunk of step2Stream) {
+      if (!isCurrent()) break;
+      const text = chunk.text || '';
+      if (!text) continue;
+
+      step2Spoken += text;
+      step2SentenceBuffer += text;
+
+      const cleanStep2Full = this.extractActionTags(step2Spoken).cleanText;
+      const combinedStreamingText = cleanIntroSpoken ? `${cleanIntroSpoken}\n\n${cleanStep2Full}` : cleanStep2Full;
+      cb.onToken?.(text, combinedStreamingText);
+
+      const extracted2 = this.extractActionTags(step2SentenceBuffer);
+      if (extracted2.actions.length > 0) {
+        step2Actions.push(...extracted2.actions);
+        step2SentenceBuffer = extracted2.cleanText;
+      }
+
+      const boundaryMatches = [...step2SentenceBuffer.matchAll(/[.?!](?=\s)|\n/g)];
+      if (boundaryMatches.length > 0) {
+        const lastBoundary = boundaryMatches[boundaryMatches.length - 1];
+        const cutIndex = lastBoundary.index! + 1;
+        const completedRaw = step2SentenceBuffer.slice(0, cutIndex).trim();
+        const remainingRaw = step2SentenceBuffer.slice(cutIndex);
+
+        if (completedRaw.length > 3) {
+          await this.sendTtsChunk(completedRaw, cb, isCurrent, wsPromise);
+        }
+        step2SentenceBuffer = remainingRaw;
+      }
+    }
+
+    const finalCleanSentence2 = this.sanitizeForTts(this.extractActionTags(step2SentenceBuffer).cleanText.trim());
+    if (finalCleanSentence2 && this.activeWs?.readyState === WebSocket.OPEN) {
+      this.activeWs.send(JSON.stringify({ text: `${finalCleanSentence2} `, try_trigger_generation: true, flush: true }));
+      this.activeWs.send(JSON.stringify({ text: '' }));
+    } else if (finalCleanSentence2 && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && isCurrent()) {
+      await this.speakTextFallback(finalCleanSentence2, cb);
+    }
+
+    const finalExtracted2 = this.extractActionTags(step2Spoken);
+    if (finalExtracted2.actions.length > 0) {
+      for (const act of finalExtracted2.actions) {
+        cb.onToolCall?.(act.toolName, act.args);
+        await this.executeOsTool(act.toolName, act.args);
+      }
+    }
+
+    const cleanStep2Final = finalExtracted2.cleanText.trim();
+    const finalCombinedText = cleanIntroSpoken ? `${cleanIntroSpoken}\n\n${cleanStep2Final}` : cleanStep2Final;
+
+    return {
+      text: finalCombinedText,
+      cleanSpoken: cleanStep2Final,
+    };
+  }
+
+  /**
    * Pipeline de texto: Gemini Flash + ElevenLabs PCM WebSocket
    */
   public async streamQuery(prompt: string, callbacks: StreamCallbacks) {
@@ -2917,6 +3143,44 @@ export class JarvisStreamService {
     this.segments = [];
     this.isAborted = false;
     this.toolContext = '';
+
+    const steps: AgentStep[] = [];
+    const addStep = (label: string, detail?: string): AgentStep => {
+      const prev = steps.find(s => s.status === 'running');
+      if (prev) {
+        prev.status = 'done';
+      }
+      const step: AgentStep = {
+        id: `step-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        detail,
+        status: 'running',
+        timestamp: Date.now(),
+      };
+      steps.push(step);
+      cb.onStep?.([...steps]);
+      return step;
+    };
+
+    const completeStep = (stepId?: string, detail?: string) => {
+      const target = stepId ? steps.find(s => s.id === stepId) : steps.find(s => s.status === 'running');
+      if (target) {
+        target.status = 'done';
+        if (detail) target.detail = detail;
+        cb.onStep?.([...steps]);
+      }
+    };
+
+    const failStep = (stepId?: string, errorMsg?: string) => {
+      const target = stepId ? steps.find(s => s.id === stepId) : steps.find(s => s.status === 'running');
+      if (target) {
+        target.status = 'error';
+        if (errorMsg) target.detail = errorMsg;
+        cb.onStep?.([...steps]);
+      }
+    };
+
+    addStep('Compreendendo solicitação do Senhor...');
 
     const isSystemMessage = prompt.trim().startsWith('[SISTEMA:');
 
@@ -3042,8 +3306,15 @@ export class JarvisStreamService {
       return;
     }
 
-    // FASE 1: se for busca ou consulta de memória, avisar o usuário EM VOZ antes de chamar a ferramenta
-    if (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_memory' || localTool?.toolName === 'search_images') {
+    // FASE 1: se for busca, listagem ou consulta, avisar o usuário EM VOZ antes de chamar a ferramenta
+    if (
+      localTool?.toolName === 'search_web' ||
+      localTool?.toolName === 'search_memory' ||
+      localTool?.toolName === 'search_images' ||
+      localTool?.toolName === 'list_directory' ||
+      localTool?.toolName === 'list_folder' ||
+      localTool?.toolName === 'scan_workspace_projects'
+    ) {
       const query = (localTool.args.query || '').trim();
       const isLinkRequest = localTool.toolName === 'search_web' && /(?:abra|abrir|acesse|acessar|pesquise\s+no\s+google|pesquisar\s+no\s+google|jog[ae]\s+no\s+google|busque\s+no\s+google)/i.test(this.currentQuery);
 
@@ -3059,11 +3330,15 @@ export class JarvisStreamService {
         return;
       }
 
-      // Pesquisa rica ou memória: falar intro e depois chamar LLM com o resultado
+      // Pesquisa rica, listagem ou memória: falar intro e depois chamar LLM com o resultado
       const introMsg = localTool?.toolName === 'search_images'
         ? 'Vou buscar imagens para o senhor.'
         : localTool?.toolName === 'search_web'
         ? 'Vou pesquisar isso para o senhor.'
+        : (localTool?.toolName === 'list_directory' || localTool?.toolName === 'list_folder')
+        ? 'Vou verificar os arquivos e pastas para o senhor.'
+        : localTool?.toolName === 'scan_workspace_projects'
+        ? 'Vou escanear os projetos do workspace para o senhor.'
         : 'Vou consultar minha memória.';
       cb.onToken?.(introMsg, introMsg);
       // CRÍTICO: NÃO passar onAudioEnd — só o início. Caso contrário o término do intro
@@ -3072,6 +3347,7 @@ export class JarvisStreamService {
     }
 
     if (localTool) {
+      addStep(`Executando: ${this.formatFriendlyToolName(localTool.toolName)}...`);
       callbacks.onToolCall?.(localTool.toolName, localTool.args);
       if (localTool.toolName === 'capture_screen') {
         if (window.electronAPI) {
@@ -3086,18 +3362,26 @@ export class JarvisStreamService {
             const toolResult = 'Tela capturada; imagem anexada.';
             this.toolContext = toolResult.slice(0, 500);
             toolPrefixMessage = `[Ação do Sistema]: Tela do usuário capturada com sucesso (${cap.data.width}x${cap.data.height}). A imagem da tela está anexada visualmente abaixo para sua análise direta.\n\n`;
+            completeStep(undefined, 'Tela capturada');
           } else {
             const toolResult = `Falha ao capturar a tela: ${cap.error}`;
             this.toolContext = toolResult.slice(0, 500);
             toolPrefixMessage = `[Ação do Sistema]: Falha ao capturar a tela: ${cap.error}\n\n`;
+            failStep(undefined, cap.error);
           }
         }
       } else {
-        // Para search_memory, search_web ou search_images
         const toolResult = await this.executeOsTool(localTool.toolName, localTool.args, 'user');
-        const maxToolCtx = (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_images') ? 4000 : 600;
+        const maxToolCtx = (
+          localTool?.toolName === 'search_web' ||
+          localTool?.toolName === 'search_images' ||
+          localTool?.toolName === 'list_directory' ||
+          localTool?.toolName === 'list_folder' ||
+          localTool?.toolName === 'scan_workspace_projects'
+        ) ? 4000 : 1500;
         this.toolContext = toolResult.slice(0, maxToolCtx);
         toolPrefixMessage = `[Resultado da Ação / Sistema]:\n${toolResult}\n\n`;
+        completeStep(undefined, toolResult.slice(0, 80));
       }
     }
 
@@ -3253,12 +3537,15 @@ export class JarvisStreamService {
       const toolErrors: Array<{ toolName: string; error: string }> = [];
       const executedResults: Array<{ toolName: string; message: string; ok: boolean }> = [];
       for (const act of pendingActions) {
+        addStep(`Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
         callbacks.onToolCall?.(act.toolName, act.args);
         const result = await this.executeOsTool(act.toolName, act.args);
         if (this.isToolFailure(result)) {
+          failStep(undefined, result.message || String(result));
           console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
           toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
         } else if (result?.message) {
+          completeStep(undefined, result.message.slice(0, 80));
           executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
         }
       }
@@ -3279,99 +3566,124 @@ export class JarvisStreamService {
       const executedInStreamQuery = new Set(pendingActions.map(a => `${a.toolName}:${JSON.stringify(a.args)}`));
       for (const act of actions) {
         if (!executedInStreamQuery.has(`${act.toolName}:${JSON.stringify(act.args)}`)) {
+          addStep(`Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
           callbacks.onToolCall?.(act.toolName, act.args);
           const result = await this.executeOsTool(act.toolName, act.args);
           if (this.isToolFailure(result)) {
+            failStep(undefined, result.message || String(result));
             console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
             toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
           } else if (result?.message) {
+            completeStep(undefined, result.message.slice(0, 80));
             executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
           }
         }
       }
 
-      // Guardião contra Promessa Vazia de Salvamento (Etapa 7)
+      // Guardião Universal contra Promessas Vazias (Hotfix 7.1)
       const allExecutedTools = new Set([
         ...pendingActions.map(a => a.toolName),
         ...actions.map(a => a.toolName),
         ...executedResults.map(r => r.toolName),
       ]);
-      const hasSaveAction = allExecutedTools.has('save_note') || allExecutedTools.has('search_and_save_note');
-      if (!hasSaveAction) {
-        const userWantedSave = /(?:salv[ae]|guard[ae]|anot[ae]|registre).*(?:nota|notas|receita|bloco)/i.test(prompt) ||
-          /(?:coloque|bota|adicione).*(?:nas? notas?|no bloco)/i.test(prompt);
-        const llmPromisedSave = /(?:vou|indo|irei|já vou|acabei de|vou corrigir e|vou salvar|vou guardar|vou anotar|salvando|guardando|anotando).*(?:salvar|guardar|anotar|nota|receita)/i.test(spokenAnswer) ||
-          /(?:salvo|salva) nas notas/i.test(spokenAnswer) ||
-          /(?:salvando|anotando) (?:a receita|o conteúdo|a nota)/i.test(spokenAnswer);
 
-        if (userWantedSave || llmPromisedSave) {
-          console.log('[Guardião Etapa 7] Salvamento requisitado ou prometido sem emissão de ferramenta. Executando save_note...');
-          const lastMem = workingMemory.getLastContent();
-          const isRecipe = /receita|ingrediente|preparo|bolo|torta|prato/i.test(prompt) ||
-            (lastMem && /receita|ingrediente|preparo/i.test(lastMem.content + ' ' + (lastMem.title || ''))) ||
-            /receita|ingrediente|preparo/i.test(spokenAnswer);
-
-          let contentToSave = '';
-          let titleToSave = '';
-
-          const cleanSpokenCandidate = this.extractActionTags(spokenAnswer).cleanText.trim();
-          if (cleanSpokenCandidate.length > 120 && (!llmPromisedSave || /ingrediente|preparo|passo/i.test(cleanSpokenCandidate))) {
-            contentToSave = cleanSpokenCandidate;
-            titleToSave = (prompt.replace(/^(?:jarvis|ok jarvis|por favor jarvis)[,\s]*/i, '').slice(0, 40) || 'Nota rápida').trim();
-          } else if (lastMem?.content) {
-            contentToSave = lastMem.content;
-            titleToSave = lastMem.title || 'Nota rápida';
-          }
-
-          const saveArgs = {
-            title: titleToSave || 'Nota rápida',
-            content: contentToSave,
-            kind: isRecipe ? 'recipe' : 'note',
-          };
-
-          callbacks.onToolCall?.('save_note', saveArgs);
-          const saveRes = await this.executeOsTool('save_note', saveArgs);
-          if (this.isToolFailure(saveRes)) {
-            toolErrors.push({ toolName: 'save_note', error: saveRes.message || String(saveRes) });
-          } else if (saveRes?.message) {
-            executedResults.push({ toolName: 'save_note', message: saveRes.message, ok: true });
+      if (allExecutedTools.size === 0 && toolErrors.length === 0) {
+        const guardedTool = this.detectGuardedToolFromPromise(prompt, spokenAnswer);
+        if (guardedTool) {
+          console.log(`[Guardião Universal] Promessa/pedido de ${guardedTool.toolName} detectado sem tag. Executando...`);
+          addStep(`Executando: ${this.formatFriendlyToolName(guardedTool.toolName)}...`);
+          callbacks.onToolCall?.(guardedTool.toolName, guardedTool.args);
+          const guardRes = await this.executeOsTool(guardedTool.toolName, guardedTool.args);
+          if (this.isToolFailure(guardRes)) {
+            failStep(undefined, guardRes.message || String(guardRes));
+            toolErrors.push({ toolName: guardedTool.toolName, error: guardRes.message || String(guardRes) });
+          } else if (guardRes?.message) {
+            completeStep(undefined, guardRes.message.slice(0, 80));
+            executedResults.push({ toolName: guardedTool.toolName, message: guardRes.message, ok: true });
           }
         }
       }
 
-      // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
+      // 2º Passo Obrigatório do Loop ReAct (Hotfix 7.1)
+      const QUERY_TOOLS = new Set([
+        'list_directory',
+        'list_folder',
+        'read_file',
+        'search_web',
+        'fetch_url',
+        'search_memory',
+        'search_notes',
+        'list_notes',
+        'list_reminders',
+        'scan_workspace_projects',
+        'inspect_project_summary',
+        'get_active_window',
+        'read_logs',
+        'runtime_status',
+        'diagnose_last_failure',
+      ]);
+
+      const hasQueryTool = executedResults.some(r => QUERY_TOOLS.has(r.toolName));
+      const isShortIntro = cleanSpoken.length < 220 && /(?:vou|indo|irei|j[aá]\s+vou|deixe-me|aguarde|verificando|buscando|listando|consultando|pesquisando)/i.test(cleanSpoken);
+      const userRequestedInfo = /(?:liste|mostre|quais|o que|como|onde|quanto|quem|busque|procure|verifique|organize|filtre|começando|comece)/i.test(prompt);
+
+      const needsReactStep2 = (hasQueryTool || isShortIntro || userRequestedInfo) && executedResults.some(r => r.ok);
+
       let outputText = cleanSpoken;
-      if (!outputText.trim() && executedResults.length > 0) {
-        outputText = executedResults.map(r => r.message).join(' ').trim();
-      }
-      if (!outputText.trim()) {
-        outputText = this.extractActionTags(fullText).cleanText.trim();
-      }
-      if (!outputText.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
-        const firstAct = actions[0] || pendingActions[0];
-        const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
-        outputText = `Comando ${toolName} executado com sucesso, senhor.`;
-      }
-      if (!cleanSpoken.trim() && outputText.trim()) {
-        cb.onToken?.(outputText, outputText);
-      }
 
-      if (toolErrors.length > 0) {
-        const firstErr = toolErrors[0];
-        const errorFeedback = this.formatFriendlyToolError(firstErr.toolName, firstErr.error);
-        console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
-        outputText = cleanSpoken ? `${cleanSpoken} (${errorFeedback})` : errorFeedback;
-
-        if (isCurrent()) {
-          await this.speakTextFallback(errorFeedback, callbacks);
-        }
+      if (needsReactStep2 && isCurrent()) {
+        addStep('Organizando resultados e preparando resposta...', 'Sintetizando informações obtidas pelo sistema');
+        const reactRes = await this.executeReactStep2(
+          prompt,
+          cleanSpoken,
+          executedResults,
+          history,
+          systemPrompt,
+          requestMaxTokens,
+          preferredModel,
+          ai,
+          cb,
+          isCurrent,
+          wsPromise
+        );
+        outputText = reactRes.text;
+        completeStep(undefined, 'Resposta entregue ao Senhor');
       } else {
-        // Fallback para REST somente se o WebSocket da ElevenLabs não estiver conectado
-        const textToSpeak = cleanSpoken.trim() || outputText.trim();
-        if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && textToSpeak) {
-          await this.speakTextFallback(textToSpeak, callbacks);
+        if (!outputText.trim() && executedResults.length > 0) {
+          outputText = executedResults.map(r => r.message).join(' ').trim();
+        }
+        if (!outputText.trim()) {
+          outputText = this.extractActionTags(fullText).cleanText.trim();
+        }
+        if (!outputText.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
+          const firstAct = actions[0] || pendingActions[0];
+          const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
+          outputText = `Comando ${toolName} executado com sucesso, senhor.`;
+        }
+        if (!cleanSpoken.trim() && outputText.trim()) {
+          cb.onToken?.(outputText, outputText);
+        }
+
+        if (toolErrors.length > 0) {
+          const firstErr = toolErrors[0];
+          const errorFeedback = this.formatFriendlyToolError(firstErr.toolName, firstErr.error);
+          console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
+          outputText = cleanSpoken ? `${cleanSpoken} (${errorFeedback})` : errorFeedback;
+
+          if (isCurrent()) {
+            await this.speakTextFallback(errorFeedback, callbacks);
+          }
+        } else {
+          // Fallback para REST somente se o WebSocket da ElevenLabs não estiver conectado
+          const textToSpeak = cleanSpoken.trim() || outputText.trim();
+          if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && textToSpeak) {
+            await this.speakTextFallback(textToSpeak, callbacks);
+          }
         }
       }
+
+      completeStep();
+      cb.onStep?.([...steps]);
 
       if (!isCurrent()) return;
 
@@ -3654,6 +3966,44 @@ export class JarvisStreamService {
     this.currentQuery = merged;
     this.currentSpokenAnswer = '';
 
+    const steps: AgentStep[] = [];
+    const addStep = (label: string, detail?: string): AgentStep => {
+      const prev = steps.find(s => s.status === 'running');
+      if (prev) {
+        prev.status = 'done';
+      }
+      const step: AgentStep = {
+        id: `step-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        detail,
+        status: 'running',
+        timestamp: Date.now(),
+      };
+      steps.push(step);
+      cb.onStep?.([...steps]);
+      return step;
+    };
+
+    const completeStep = (stepId?: string, detail?: string) => {
+      const target = stepId ? steps.find(s => s.id === stepId) : steps.find(s => s.status === 'running');
+      if (target) {
+        target.status = 'done';
+        if (detail) target.detail = detail;
+        cb.onStep?.([...steps]);
+      }
+    };
+
+    const failStep = (stepId?: string, errorMsg?: string) => {
+      const target = stepId ? steps.find(s => s.id === stepId) : steps.find(s => s.status === 'running');
+      if (target) {
+        target.status = 'error';
+        if (errorMsg) target.detail = errorMsg;
+        cb.onStep?.([...steps]);
+      }
+    };
+
+    addStep('Compreendendo comando de voz do Senhor...');
+
     // FASE -1: Confirmação vocal de ações sensíveis pendentes (Etapa 5 - SDD v2 §T3)
     if (toolRegistry.hasPendingConfirmation()) {
       if (toolRegistry.isConfirmationAffirmative(merged)) {
@@ -3773,8 +4123,15 @@ export class JarvisStreamService {
       return;
     }
 
-    // FASE 1: se for busca ou consulta de memória, avisar o usuário EM VOZ antes de chamar a ferramenta
-    if (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_memory' || localTool?.toolName === 'search_images') {
+    // FASE 1: se for busca, listagem ou consulta, avisar o usuário EM VOZ antes de chamar a ferramenta
+    if (
+      localTool?.toolName === 'search_web' ||
+      localTool?.toolName === 'search_memory' ||
+      localTool?.toolName === 'search_images' ||
+      localTool?.toolName === 'list_directory' ||
+      localTool?.toolName === 'list_folder' ||
+      localTool?.toolName === 'scan_workspace_projects'
+    ) {
       const query = (localTool.args.query || '').trim();
       const isLinkRequest = localTool.toolName === 'search_web' && /(?:abra|abrir|acesse|acessar|pesquise\s+no\s+google|pesquisar\s+no\s+google|jog[ae]\s+no\s+google|busque\s+no\s+google)/i.test(this.currentQuery);
 
@@ -3790,11 +4147,15 @@ export class JarvisStreamService {
         return;
       }
 
-      // Pesquisa rica ou memória: falar intro e depois chamar LLM com o resultado
+      // Pesquisa rica, listagem ou memória: falar intro e depois chamar LLM com o resultado
       const introMsg = localTool?.toolName === 'search_images'
         ? 'Vou buscar imagens para o senhor.'
         : localTool?.toolName === 'search_web'
         ? 'Vou pesquisar isso para o senhor.'
+        : (localTool?.toolName === 'list_directory' || localTool?.toolName === 'list_folder')
+        ? 'Vou verificar os arquivos e pastas para o senhor.'
+        : localTool?.toolName === 'scan_workspace_projects'
+        ? 'Vou escanear os projetos do workspace para o senhor.'
         : 'Vou consultar minha memória.';
       cb.onToken?.(introMsg, introMsg);
       // CRÍTICO: NÃO passar onAudioEnd — só o início. Caso contrário o término do intro
@@ -3803,6 +4164,7 @@ export class JarvisStreamService {
     }
 
     if (localTool) {
+      addStep(`Executando: ${this.formatFriendlyToolName(localTool.toolName)}...`);
       cb.onToolCall?.(localTool.toolName, localTool.args);
       if (localTool.toolName === 'capture_screen') {
         if (window.electronAPI) {
@@ -3816,19 +4178,22 @@ export class JarvisStreamService {
             };
             const toolResult = 'Tela capturada; imagem anexada.';
             this.toolContext = toolResult.slice(0, 500);
-            toolPrefixMessage = `[Ação do Sistema]: Tela capturada (${cap.data.width}x${cap.data.height}). Imagem anexada.\n`;
+            toolPrefixMessage = `[Ação do Sistema]: Tela do usuário capturada com sucesso (${cap.data.width}x${cap.data.height}). A imagem da tela está anexada visualmente abaixo para sua análise direta.\n\n`;
+            completeStep(undefined, 'Tela capturada');
           } else {
-            const toolResult = `Falha ao capturar tela: ${cap.error}`;
+            const toolResult = `Falha ao capturar a tela: ${cap.error}`;
             this.toolContext = toolResult.slice(0, 500);
-            toolPrefixMessage = `[Ação do Sistema]: Falha ao capturar tela: ${cap.error}\n`;
+            toolPrefixMessage = `[Ação do Sistema]: Falha ao capturar a tela: ${cap.error}\n\n`;
+            failStep(undefined, cap.error);
           }
         }
       } else {
-        // Para search_memory, search_web ou search_images
+        // Para search_memory, search_web, search_images, list_directory, scan_workspace_projects
         const toolResult = await this.executeOsTool(localTool.toolName, localTool.args, 'user');
-        const maxToolCtx = (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_images') ? 4000 : 600;
+        const maxToolCtx = (localTool?.toolName === 'search_web' || localTool?.toolName === 'search_images' || localTool?.toolName === 'list_directory' || localTool?.toolName === 'list_folder' || localTool?.toolName === 'scan_workspace_projects') ? 4000 : 600;
         this.toolContext = toolResult.slice(0, maxToolCtx);
         toolPrefixMessage = `[Resultado da Ação / Sistema]:\n${toolResult}\n\n`;
+        completeStep(undefined, this.formatFriendlyToolName(localTool.toolName));
       }
     }
 
@@ -3987,12 +4352,15 @@ export class JarvisStreamService {
       const toolErrors: Array<{ toolName: string; error: string }> = [];
       const executedResults: Array<{ toolName: string; message: string; ok: boolean }> = [];
       for (const act of pendingActions) {
+        addStep(`Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
         cb.onToolCall?.(act.toolName, act.args);
         const result = await this.executeOsTool(act.toolName, act.args);
         if (this.isToolFailure(result)) {
+          failStep(undefined, result.message || String(result));
           console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
           toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
         } else if (result?.message) {
+          completeStep(undefined, this.formatFriendlyToolName(act.toolName));
           executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
         }
       }
@@ -4013,99 +4381,121 @@ export class JarvisStreamService {
       const executedInStreamAudio = new Set(pendingActions.map(a => `${a.toolName}:${JSON.stringify(a.args)}`));
       for (const act of actions) {
         if (!executedInStreamAudio.has(`${act.toolName}:${JSON.stringify(act.args)}`)) {
+          addStep(`Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
           cb.onToolCall?.(act.toolName, act.args);
           const result = await this.executeOsTool(act.toolName, act.args);
           if (this.isToolFailure(result)) {
+            failStep(undefined, result.message || String(result));
             console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
             toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
           } else if (result?.message) {
+            completeStep(undefined, this.formatFriendlyToolName(act.toolName));
             executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
           }
         }
       }
 
-      // Guardião contra Promessa Vazia de Salvamento (Etapa 7)
+      // Guardião Universal de Promessas Verbais (Hotfix 7.1)
       const allExecutedToolsAudio = new Set([
         ...pendingActions.map(a => a.toolName),
         ...actions.map(a => a.toolName),
         ...executedResults.map(r => r.toolName),
       ]);
-      const hasSaveActionAudio = allExecutedToolsAudio.has('save_note') || allExecutedToolsAudio.has('search_and_save_note');
-      if (!hasSaveActionAudio) {
-        const userWantedSave = /(?:salv[ae]|guard[ae]|anot[ae]|registre).*(?:nota|notas|receita|bloco)/i.test(merged) ||
-          /(?:coloque|bota|adicione).*(?:nas? notas?|no bloco)/i.test(merged);
-        const llmPromisedSave = /(?:vou|indo|irei|já vou|acabei de|vou corrigir e|vou salvar|vou guardar|vou anotar|salvando|guardando|anotando).*(?:salvar|guardar|anotar|nota|receita)/i.test(spokenAnswer) ||
-          /(?:salvo|salva) nas notas/i.test(spokenAnswer) ||
-          /(?:salvando|anotando) (?:a receita|o conteúdo|a nota)/i.test(spokenAnswer);
-
-        if (userWantedSave || llmPromisedSave) {
-          console.log('[Guardião Etapa 7 Audio] Salvamento requisitado ou prometido sem emissão de ferramenta. Executando save_note...');
-          const lastMem = workingMemory.getLastContent();
-          const isRecipe = /receita|ingrediente|preparo|bolo|torta|prato/i.test(merged) ||
-            (lastMem && /receita|ingrediente|preparo/i.test(lastMem.content + ' ' + (lastMem.title || ''))) ||
-            /receita|ingrediente|preparo/i.test(spokenAnswer);
-
-          let contentToSave = '';
-          let titleToSave = '';
-
-          const cleanSpokenCandidate = this.extractActionTags(spokenAnswer).cleanText.trim();
-          if (cleanSpokenCandidate.length > 120 && (!llmPromisedSave || /ingrediente|preparo|passo/i.test(cleanSpokenCandidate))) {
-            contentToSave = cleanSpokenCandidate;
-            titleToSave = (merged.replace(/^(?:jarvis|ok jarvis|por favor jarvis)[,\s]*/i, '').slice(0, 40) || 'Nota rápida').trim();
-          } else if (lastMem?.content) {
-            contentToSave = lastMem.content;
-            titleToSave = lastMem.title || 'Nota rápida';
-          }
-
-          const saveArgs = {
-            title: titleToSave || 'Nota rápida',
-            content: contentToSave,
-            kind: isRecipe ? 'recipe' : 'note',
-          };
-
-          cb.onToolCall?.('save_note', saveArgs);
-          const saveRes = await this.executeOsTool('save_note', saveArgs);
-          if (this.isToolFailure(saveRes)) {
-            toolErrors.push({ toolName: 'save_note', error: saveRes.message || String(saveRes) });
-          } else if (saveRes?.message) {
-            executedResults.push({ toolName: 'save_note', message: saveRes.message, ok: true });
-          }
+      const guardedTool = this.detectGuardedToolFromPromise(merged, spokenAnswer);
+      if (guardedTool && !allExecutedToolsAudio.has(guardedTool.toolName)) {
+        console.log(`[Guardião Universal Audio] Ação prometida verbalmente sem emissão de tag: ${guardedTool.toolName}. Executando...`);
+        addStep(`Executando ação prometida: ${this.formatFriendlyToolName(guardedTool.toolName)}...`);
+        cb.onToolCall?.(guardedTool.toolName, guardedTool.args);
+        const guardRes = await this.executeOsTool(guardedTool.toolName, guardedTool.args, 'user');
+        if (this.isToolFailure(guardRes)) {
+          failStep(undefined, guardRes.message || String(guardRes));
+          toolErrors.push({ toolName: guardedTool.toolName, error: guardRes.message || String(guardRes) });
+        } else if (guardRes?.message) {
+          completeStep(undefined, guardRes.message.slice(0, 80));
+          executedResults.push({ toolName: guardedTool.toolName, message: guardRes.message, ok: true });
         }
       }
 
-      // Se houve falha de ferramenta, verbaliza o erro real e inclui no retorno (H4 / 3.1.2)
+      // 2º Passo Obrigatório do Loop ReAct (Hotfix 7.1)
+      const QUERY_TOOLS = new Set([
+        'list_directory',
+        'list_folder',
+        'read_file',
+        'search_web',
+        'fetch_url',
+        'search_memory',
+        'search_notes',
+        'list_notes',
+        'list_reminders',
+        'scan_workspace_projects',
+        'inspect_project_summary',
+        'get_active_window',
+        'read_logs',
+        'runtime_status',
+        'diagnose_last_failure',
+      ]);
+
+      const hasQueryTool = executedResults.some(r => QUERY_TOOLS.has(r.toolName));
+      const isShortIntro = cleanSpoken.length < 220 && /(?:vou|indo|irei|j[aá]\s+vou|deixe-me|aguarde|verificando|buscando|listando|consultando|pesquisando)/i.test(cleanSpoken);
+      const userRequestedInfo = /(?:liste|mostre|quais|o que|como|onde|quanto|quem|busque|procure|verifique|organize|filtre|começando|comece)/i.test(merged);
+
+      const needsReactStep2 = (hasQueryTool || isShortIntro || userRequestedInfo) && executedResults.some(r => r.ok);
+
       let outputSpoken = cleanSpoken;
-      if (!outputSpoken.trim() && executedResults.length > 0) {
-        outputSpoken = executedResults.map(r => r.message).join(' ').trim();
-      }
-      if (!outputSpoken.trim()) {
-        outputSpoken = this.extractActionTags(spokenAnswer).cleanText.trim();
-      }
-      if (!outputSpoken.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
-        const firstAct = actions[0] || pendingActions[0];
-        const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
-        outputSpoken = `Comando ${toolName} executado com sucesso, senhor.`;
-      }
-      if (!cleanSpoken.trim() && outputSpoken.trim()) {
-        cb.onToken?.(outputSpoken, outputSpoken);
-      }
 
-      if (toolErrors.length > 0) {
-        const firstErr = toolErrors[0];
-        const errorFeedback = this.formatFriendlyToolError(firstErr.toolName, firstErr.error);
-        console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
-        outputSpoken = cleanSpoken ? `${cleanSpoken} (${errorFeedback})` : errorFeedback;
-
-        if (isCurrent()) {
-          await this.speakTextFallback(errorFeedback, cb);
-        }
+      if (needsReactStep2 && isCurrent()) {
+        addStep('Organizando resultados e preparando resposta...', 'Sintetizando informações obtidas pelo sistema');
+        const reactRes = await this.executeReactStep2(
+          merged,
+          cleanSpoken,
+          executedResults,
+          history,
+          systemPrompt,
+          requestMaxTokens,
+          preferredModel,
+          ai,
+          cb,
+          isCurrent,
+          wsPromise
+        );
+        outputSpoken = reactRes.text;
+        completeStep(undefined, 'Resposta entregue ao Senhor');
       } else {
-        // Fallback para REST somente se o WebSocket da ElevenLabs não estiver conectado
-        const textToSpeak = cleanSpoken.trim() || outputSpoken.trim();
-        if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && textToSpeak) {
-          await this.speakTextFallback(textToSpeak, cb);
+        if (!outputSpoken.trim() && executedResults.length > 0) {
+          outputSpoken = executedResults.map(r => r.message).join(' ').trim();
+        }
+        if (!outputSpoken.trim()) {
+          outputSpoken = this.extractActionTags(spokenAnswer).cleanText.trim();
+        }
+        if (!outputSpoken.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
+          const firstAct = actions[0] || pendingActions[0];
+          const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
+          outputSpoken = `Comando ${toolName} executado com sucesso, senhor.`;
+        }
+        if (!cleanSpoken.trim() && outputSpoken.trim()) {
+          cb.onToken?.(outputSpoken, outputSpoken);
+        }
+
+        if (toolErrors.length > 0) {
+          const firstErr = toolErrors[0];
+          const errorFeedback = this.formatFriendlyToolError(firstErr.toolName, firstErr.error);
+          console.warn(`[Jarvis Tool Failure Verbalization] ${errorFeedback}`);
+          outputSpoken = cleanSpoken ? `${cleanSpoken} (${errorFeedback})` : errorFeedback;
+
+          if (isCurrent()) {
+            await this.speakTextFallback(errorFeedback, cb);
+          }
+        } else {
+          // Fallback para REST somente se o WebSocket da ElevenLabs não estiver conectado
+          const textToSpeak = cleanSpoken.trim() || outputSpoken.trim();
+          if (isCurrent() && (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) && textToSpeak) {
+            await this.speakTextFallback(textToSpeak, cb);
+          }
         }
       }
+
+      completeStep();
+      cb.onStep?.([...steps]);
 
       if (!isCurrent()) return;
 

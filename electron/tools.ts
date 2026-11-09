@@ -613,14 +613,20 @@ export async function list_directory(dirPath: string): Promise<ToolResult<{ path
       }
     }
 
+    // No Windows, a Lixeira é uma pasta virtual do Shell no Desktop (Hotfix 7.1)
+    const isDesktop = /(?:desktop|[aá]rea\s+de\s+trabalho)$/i.test(resolvedPath.trim().replace(/[\\\/]+$/, ''));
+    if (isDesktop && !folders.some(f => /^lixeira\b/i.test(f))) {
+      folders.unshift('Lixeira');
+    }
+
     const total = folders.length + files.length;
     let summary = `Pasta '${path.basename(resolvedPath)}' (${resolvedPath}): ${total} itens encontrados (${folders.length} pastas, ${files.length} arquivos).\n`;
 
     if (folders.length > 0) {
-      summary += `Pastas: ${folders.slice(0, 10).join(', ')}${folders.length > 10 ? ` e mais ${folders.length - 10}...` : ''}\n`;
+      summary += `Pastas: ${folders.slice(0, 30).join(', ')}${folders.length > 30 ? ` e mais ${folders.length - 30}...` : ''}\n`;
     }
     if (files.length > 0) {
-      summary += `Arquivos: ${files.slice(0, 15).join(', ')}${files.length > 15 ? ` e mais ${files.length - 15}...` : ''}`;
+      summary += `Arquivos: ${files.slice(0, 25).join(', ')}${files.length > 25 ? ` e mais ${files.length - 25}...` : ''}`;
     }
 
     return {

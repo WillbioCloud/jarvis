@@ -182,8 +182,78 @@ Bata tudo e asse a 180°C.`;
     assert.ok(compSavedNote.content.includes('### 🌐 Fontes Consultadas'), 'Nota composta deve ter fontes consultadas');
     console.log('  ✓ search_and_save_note executou busca, síntese e salvamento com fontes em 1 passo.');
 
+    // -------------------------------------------------------------
+    // PILAR 6: ROTEAMENTO SEMÂNTICO E QUANTIFICADORES EM list_directory (HOTFIX 7.1)
+    // -------------------------------------------------------------
+    console.log('\n--- TESTE 6: Roteamento Semântico e Quantificadores de Pastas ---');
+
+    const folderPrompts = [
+      'Liste cinco pastas da minha área de trabalho começando pela lixeira',
+      'Quais são as pastas do meu desktop',
+      'Mostre 5 pastas da área de trabalho',
+      'Jarvis liste pastas do desktop',
+    ];
+
+    for (const p of folderPrompts) {
+      const detected = await jarvisStreamService.detectLocalToolIntent(p);
+      assert.ok(detected, `Deveria detectar intenção para "${p}"`);
+      assert.ok(
+        detected?.toolName === 'list_directory' || detected?.toolName === 'list_folder',
+        `Esperado list_directory para "${p}", obteve ${detected?.toolName}`
+      );
+      assert.strictEqual(detected?.args?.dirPath, 'desktop', `dirPath deve ser 'desktop' para "${p}"`);
+      console.log(`  ✓ Intenção detectada com sucesso para: "${p}" -> ${detected?.toolName} ('desktop')`);
+    }
+
+    // -------------------------------------------------------------
+    // PILAR 7: GUARDIÃO UNIVERSAL DE PROMESSAS VERBAIS (HOTFIX 7.1)
+    // -------------------------------------------------------------
+    console.log('\n--- TESTE 7: Guardião Universal de Promessas Verbais sem Tag ---');
+
+    // 1) Promessa verbal de listar pastas sem tag emitida pelo LLM
+    const guardListing = jarvisStreamService.detectGuardedToolFromPromise(
+      'liste cinco pastas da minha área de trabalho',
+      'Vou listar e organizar agora mesmo as cinco pastas da sua área de trabalho para o senhor.'
+    );
+    assert.ok(guardListing, 'Guardião deveria detectar promessa verbal de listagem');
+    assert.strictEqual(guardListing?.toolName, 'list_directory');
+    assert.strictEqual(guardListing?.args?.dirPath, 'desktop');
+    console.log('  ✓ Guardião interceptou promessa verbal de listagem e acionou list_directory.');
+
+    // 2) Promessa verbal de auditar projetos sem tag emitida pelo LLM
+    const guardProjects = jarvisStreamService.detectGuardedToolFromPromise(
+      'como estão os meus projetos no workspace?',
+      'Vou verificar e escanear os projetos do workspace para trazer o status atualizado, senhor.'
+    );
+    assert.ok(guardProjects, 'Guardião deveria detectar promessa verbal de escanear projetos');
+    assert.strictEqual(guardProjects?.toolName, 'scan_workspace_projects');
+    console.log('  ✓ Guardião interceptou promessa verbal de escaneamento de projetos.');
+
+    // 3) Promessa verbal de busca web sem tag emitida pelo LLM
+    const guardWeb = jarvisStreamService.detectGuardedToolFromPromise(
+      'qual a cotação do dólar hoje?',
+      'Vou pesquisar a cotação atual do dólar na internet para o senhor agora mesmo.'
+    );
+    assert.ok(guardWeb, 'Guardião deveria detectar promessa verbal de pesquisa web');
+    assert.strictEqual(guardWeb?.toolName, 'search_web');
+    console.log('  ✓ Guardião interceptou promessa verbal de pesquisa na web.');
+
+    // -------------------------------------------------------------
+    // PILAR 8: INJEÇÃO DE "LIXEIRA" NO DESKTOP NATIVO (HOTFIX 7.1)
+    // -------------------------------------------------------------
+    console.log('\n--- TESTE 8: Injeção de "Lixeira" no Desktop Nativo ---');
+    
+    // Importa dinamicamente a função do backend
+    const { list_directory } = await import('../../electron/tools');
+    const desktopListing = await list_directory('desktop');
+    assert.ok(desktopListing.success, 'list_directory("desktop") deve executar com sucesso');
+    assert.ok(desktopListing.data, 'Deve retornar dados de pastas');
+    assert.ok(desktopListing.data.folders.includes('Lixeira'), 'Pastas do desktop devem conter "Lixeira" injetada');
+    assert.strictEqual(desktopListing.data.folders[0], 'Lixeira', '"Lixeira" deve ser o primeiro item das pastas');
+    console.log('  ✓ "Lixeira" injetada com sucesso no topo das pastas do Desktop:', desktopListing.data.folders.slice(0, 5));
+
     console.log('\n======================================================================');
-    console.log('🎉 TODOS OS TESTES DO PORTÃO DA ETAPA 7 PASSARAM COM SUCESSO (100%)!');
+    console.log('🎉 TODOS OS TESTES DO PORTÃO DA ETAPA 7 E HOTFIX 7.1 PASSARAM (100%)!');
     console.log('======================================================================\n');
   } catch (err) {
     console.error('\n❌ FALHA NA VALIDAÇÃO DO PORTÃO DA ETAPA 7:', err);
