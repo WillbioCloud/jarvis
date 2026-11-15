@@ -265,12 +265,26 @@ export class WorkingMemoryService {
   }
 
   /**
+   * Limpa apenas o último conteúdo armazenado
+   */
+  public clearLastContent(): void {
+    this.lastContent = null;
+  }
+
+  /**
+   * Limpa o scratchpad e o último conteúdo
+   */
+  public clearScratchpad(): void {
+    this.searchScratchpad = [];
+    this.clearLastContent();
+    this.pendingOffer = null;
+  }
+
+  /**
    * Limpa todo o estado da memória de trabalho (acionado por clear_scratchpad)
    */
   public clear() {
-    this.lastContent = null;
-    this.searchScratchpad = [];
-    this.pendingOffer = null;
+    this.clearScratchpad();
     console.log('[WorkingMemory] Memória de trabalho limpa.');
   }
 

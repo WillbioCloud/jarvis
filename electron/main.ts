@@ -11,6 +11,7 @@ import { loadMemoryFromDisk, saveMemoryToDisk } from './memory';
 import { speakerAuth } from './speakerAuth';
 import { systemOne } from './systemOne';
 import { projectAuditor } from './projectAuditor';
+import { checkDestructiveToolPermission } from './toolPolicy';
 import { logger } from './log';
 import {
   createInitialAmbientSttState,
@@ -708,8 +709,9 @@ function setupIPC() {
   });
 
   ipcMain.handle('window:get-config', () => {
-    // Auditoria Etapa 4.4 - D9: chaves exclusivas de backend (deepinfra, tavily, serper, groq)
-    // não são mais expostas ao renderer. A centralização total ocorrerá na Etapa 5 via IPC.
+    // Auditoria Etapa 4.4 - D9 e Etapa 8: Cloudflare e Apinex rodam 100% no Main Process
+    // via streaming IPC (cloudflare:stream-start e apinex:stream-start). Não expõe tokens crus em produção.
+    const isTest = process.env.NODE_ENV === 'test';
     return {
       geminiApiKey: process.env.GEMINI_API_KEY || '',
       elevenLabsApiKey: process.env.ELEVENLABS_API_KEY || '',
@@ -720,13 +722,15 @@ function setupIPC() {
       huggingFaceModel: process.env.HUGGINGFACE_MODEL || 'Qwen/Qwen2.5-72B-Instruct',
       openaiApiKey: process.env.OPENAI_API_KEY || '',
       openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-      cloudflareApiToken: process.env.CLOUDFLARE_API_TOKEN || '',
+      cloudflareApiToken: isTest ? (process.env.CLOUDFLARE_API_TOKEN || '') : '',
       cloudflareAccountId: process.env.CLOUDFLARE_ACCOUNT_ID || '',
       cloudflareModel: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct',
-      apinexApiKey: process.env.APINEX_API_KEY || '',
+      hasCloudflare: !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID),
+      apinexApiKey: isTest ? (process.env.APINEX_API_KEY || '') : '',
       apinexBaseUrl: process.env.APINEX_BASE_URL || 'https://api.apinex.ai/v1',
       apinexCodeModel: process.env.APINEX_CODE_MODEL || 'free/qwen-3.8-max',
       apinexClaimUrl: process.env.APINEX_CLAIM_URL?.trim() || '',
+      hasApinex: !!process.env.APINEX_API_KEY,
     };
   });
 
@@ -1342,7 +1346,11 @@ function setupIPC() {
     return { success: true, epoch, daysRemaining: 30 };
   });
 
-  ipcMain.handle('memory:purge-history', () => {
+  ipcMain.handle('memory:purge-history', async () => {
+    const perm = await checkDestructiveToolPermission('purge_memory', { target: 'histórico de memória' }, () => mainWindow);
+    if (!perm.allowed) {
+      return { success: false, error: perm.reason || 'Exclusão de memória bloqueada.' };
+    }
     const memoryEpochPath = path.join(app.getPath('userData'), 'jarvis_memory_epoch.json');
     const epoch = Date.now();
     try {
@@ -1375,6 +1383,10 @@ function setupIPC() {
   });
 
   ipcMain.handle('voice:reset', async (_e, profileId?: string) => {
+    const perm = await checkDestructiveToolPermission('reset_voiceprint', { target: profileId || 'todos os perfis' }, () => mainWindow);
+    if (!perm.allowed) {
+      return { success: false, error: perm.reason || 'Redefinição de biometria vocal bloqueada.' };
+    }
     return speakerAuth.resetVoiceprints(profileId);
   });
 

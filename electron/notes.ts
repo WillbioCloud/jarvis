@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, app } from 'electron';
 import fs from 'fs';
 import path from 'path';
+import { checkDestructiveToolPermission } from './toolPolicy';
 
 export type NoteKind = 'note' | 'recipe' | 'document' | 'reference';
 
@@ -60,7 +61,9 @@ export function saveNotes(notes: Note[]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(p, JSON.stringify(notes, null, 2), 'utf-8');
+    const tmpPath = `${p}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(notes, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, p);
   } catch (e) {
     console.warn('[Notes] Erro ao salvar:', e);
   }
@@ -151,7 +154,11 @@ export function registerNotesIPC(
     return note ? { success: true, note } : { success: false, error: 'Nota não encontrada' };
   });
 
-  ipc.handle('notes:delete', (_e, id: string) => {
+  ipc.handle('notes:delete', async (_e, id: string) => {
+    const perm = await checkDestructiveToolPermission('delete_note', { target: id }, mainWindow);
+    if (!perm.allowed) {
+      return { success: false, error: perm.reason || 'Exclusão de nota cancelada ou bloqueada.' };
+    }
     const ok = deleteNote(id, mainWindow);
     return { success: ok };
   });

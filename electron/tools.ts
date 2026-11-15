@@ -2,8 +2,11 @@ import { shell, ipcMain, app, desktopCapturer } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import net from 'net';
+import dns from 'dns';
 import { exec, spawn } from 'child_process';
 import { launchRegisteredApp, findAppByAlias } from './appRegistry';
+import { checkDestructiveToolPermission } from './toolPolicy';
 
 export interface ToolResult<T = unknown> {
   success: boolean;
@@ -1023,22 +1026,128 @@ export async function get_active_window(): Promise<ToolResult<{ title: string }>
 }
 
 /**
- * Verifica se um host ou IP é privado/local (anti-SSRF).
+ * Função injetável para testes unitários de resolução DNS.
  */
-export function isPrivateHost(hostname: string): boolean {
-  if (!hostname || typeof hostname !== 'string') return true;
-  const h = hostname.trim().toLowerCase();
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0') return true;
-  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
-  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
-  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
-  return false;
+export type DnsLookupFunction = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+let customDnsLookup: DnsLookupFunction | null = null;
+
+export function setDnsLookupForTesting(fn: DnsLookupFunction | null) {
+  customDnsLookup = fn;
 }
 
 /**
- * Busca e extrai o conteúdo textual de uma URL pública na web com proteção anti-SSRF.
+ * Validação rigorosa de IPs privados, loopback, link-local, CGNAT e faixas reservadas (IPv4 e IPv6).
+ */
+export function isPrivateIp(ipStr: string): boolean {
+  if (!ipStr || typeof ipStr !== 'string') return true;
+  let ip = ipStr.trim().toLowerCase();
+
+  // Remove colchetes de IPv6 se houver ([::1] -> ::1)
+  if (ip.startsWith('[') && ip.endsWith(']')) {
+    ip = ip.slice(1, -1);
+  }
+
+  // Extrai IPv4 mapeado em IPv6 (::ffff:a.b.c.d)
+  const v4MappedMatch = ip.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
+  if (v4MappedMatch) {
+    ip = v4MappedMatch[1];
+  }
+
+  const ipFamily = net.isIP(ip);
+  if (!ipFamily) return false;
+
+  if (ipFamily === 4) {
+    const parts = ip.split('.').map((p) => parseInt(p, 10));
+    if (parts.length !== 4 || parts.some((p) => isNaN(p) || p < 0 || p > 255)) return true;
+    const [p0, p1] = parts;
+
+    // 0.0.0.0/8 (Broadcast/Unspecified)
+    if (p0 === 0) return true;
+    // 127.0.0.0/8 (Loopback completo, incluindo 127.0.0.2)
+    if (p0 === 127) return true;
+    // 10.0.0.0/8 (Rede Privada)
+    if (p0 === 10) return true;
+    // 172.16.0.0/12 (Rede Privada 172.16.0.0 - 172.31.255.255)
+    if (p0 === 172 && p1 >= 16 && p1 <= 31) return true;
+    // 192.168.0.0/16 (Rede Privada)
+    if (p0 === 192 && p1 === 168) return true;
+    // 169.254.0.0/16 (Link-Local)
+    if (p0 === 169 && p1 === 254) return true;
+    // 100.64.0.0/10 (CGNAT / Shared Address Space 100.64.0.0 - 100.127.255.255)
+    if (p0 === 100 && p1 >= 64 && p1 <= 127) return true;
+
+    return false;
+  }
+
+  if (ipFamily === 6) {
+    // ::1 (Loopback IPv6)
+    if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return true;
+    // :: (Não especificado IPv6)
+    if (ip === '::' || ip === '0:0:0:0:0:0:0:0') return true;
+    // fe80::/10 (Link-Local IPv6)
+    if (/^fe[89ab]/i.test(ip)) return true;
+    // fc00::/7 (Unique Local Address: fc00 - fdff)
+    if (/^f[cd][0-9a-f]{2}:/i.test(ip) || /^fc00/i.test(ip) || /^fd[0-9a-f]{2}/i.test(ip)) return true;
+
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Verifica se um host ou IP é privado/local (anti-SSRF), resolvendo DNS de domínios.
+ */
+export async function isPrivateHost(hostname: string): Promise<boolean> {
+  if (!hostname || typeof hostname !== 'string') return true;
+  let h = hostname.trim().toLowerCase();
+
+  // Remove colchetes de IPv6 ([::1] -> ::1)
+  if (h.startsWith('[') && h.endsWith(']')) {
+    h = h.slice(1, -1);
+  }
+
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+
+  // Se já for IP literal
+  if (net.isIP(h)) {
+    return isPrivateIp(h);
+  }
+
+  // Resolução DNS obrigatória para domínios antes da conexão
+  try {
+    let addresses: Array<{ address: string; family: number }> = [];
+    if (customDnsLookup) {
+      addresses = await customDnsLookup(h);
+    } else {
+      addresses = await dns.promises.lookup(h, { all: true });
+    }
+
+    if (!addresses || addresses.length === 0) {
+      return true;
+    }
+
+    // Se QUALQUER um dos IPs resolvidos for privado, bloqueia o host inteiro
+    for (const addr of addresses) {
+      if (isPrivateIp(addr.address)) {
+        return true;
+      }
+    }
+
+    return false;
+  } catch {
+    return true; // Erro de DNS bloqueia por segurança
+  }
+}
+
+/**
+ * Busca e extrai o conteúdo textual de uma URL pública na web com proteção anti-SSRF completa.
+ * - Valida IP e resolve DNS contra redes privadas, CGNAT, loopback e IPv4-mapeado.
+ * - Suporta até 3 saltos de redirecionamento manual revalidando a cada salto.
+ * - Valida Content-Type aceitando apenas text/*, application/json, xml.
+ * - Leitura por stream com teto estrito de 512 KB (524.288 bytes) e timeout global.
  */
 export async function fetch_url(urlStr: string): Promise<ToolResult<{ url: string; length: number; text: string }>> {
   try {
@@ -1046,61 +1155,143 @@ export async function fetch_url(urlStr: string): Promise<ToolResult<{ url: strin
     if (!raw) {
       return { success: false, error: 'URL não informada.' };
     }
-    let parsed: URL;
-    try {
-      parsed = new URL(raw);
-    } catch {
-      return { success: false, error: 'URL inválida ou malformada.' };
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { success: false, error: 'Protocolo não suportado: apenas HTTP e HTTPS são permitidos.' };
-    }
-    if (isPrivateHost(parsed.hostname)) {
-      return { success: false, error: 'Acesso bloqueado por segurança: requisições para a rede local ou loopback não são permitidas (anti-SSRF).' };
-    }
+
+    let currentUrl = raw;
+    let redirectsCount = 0;
+    const maxRedirects = 3;
+    let resp: Response | null = null;
+    const overallTimeoutMs = 8000;
+    const maxBytes = 512 * 1024; // 512 KB = 524.288 bytes
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const resp = await fetch(parsed.toString(), {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 JarvisAgent/2.0',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7',
-      },
-    });
-    clearTimeout(timeout);
+    const timer = setTimeout(() => controller.abort(), overallTimeoutMs);
 
-    if (!resp.ok) {
-      return { success: false, error: `Servidor retornou status HTTP ${resp.status} (${resp.statusText})` };
+    try {
+      while (redirectsCount <= maxRedirects) {
+        let parsed: URL;
+        try {
+          parsed = new URL(currentUrl);
+        } catch {
+          return { success: false, error: 'URL inválida ou malformada.' };
+        }
+
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { success: false, error: 'Protocolo não suportado: apenas HTTP e HTTPS são permitidos.' };
+        }
+
+        // Validação anti-SSRF rigorosa com DNS
+        const isBlocked = await isPrivateHost(parsed.hostname);
+        if (isBlocked) {
+          return {
+            success: false,
+            error: 'Acesso bloqueado por segurança: requisições para a rede local, loopback ou IPs privados não são permitidas (anti-SSRF).',
+          };
+        }
+
+        resp = await fetch(parsed.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 JarvisAgent/2.0',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,text/plain;q=0.8,*/*;q=0.7',
+          },
+        });
+
+        // Loop de redirecionamentos manuais (máximo 3 saltos)
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) {
+            return { success: false, error: `Redirecionamento HTTP ${resp.status} sem header Location.` };
+          }
+          redirectsCount++;
+          if (redirectsCount > maxRedirects) {
+            return { success: false, error: 'Número máximo de redirecionamentos excedido (limite de 3 saltos).' };
+          }
+          currentUrl = new URL(loc, parsed).toString();
+          continue;
+        }
+
+        break;
+      }
+
+      if (!resp) {
+        return { success: false, error: 'Nenhuma resposta obtida da URL.' };
+      }
+
+      if (!resp.ok) {
+        return { success: false, error: `Servidor retornou status HTTP ${resp.status} (${resp.statusText})` };
+      }
+
+      // Validação estrita de Content-Type
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      const isAllowedType =
+        contentType.startsWith('text/') ||
+        contentType.includes('application/json') ||
+        contentType.includes('application/xml') ||
+        contentType.includes('application/xhtml+xml');
+
+      if (!isAllowedType && contentType) {
+        return {
+          success: false,
+          error: `Tipo de conteúdo não suportado: '${contentType}'. Esperado texto, HTML, JSON ou XML.`,
+        };
+      }
+
+      // Leitura do corpo por stream com teto estrito de 512 KB
+      if (!resp.body) {
+        return { success: false, error: 'Corpo de resposta vazio retornado pelo servidor.' };
+      }
+
+      const reader = resp.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.length;
+          if (totalBytes > maxBytes) {
+            reader.cancel();
+            return { success: false, error: 'O conteúdo da URL excede o tamanho máximo permitido de 512 KB.' };
+          }
+          chunks.push(value);
+        }
+      }
+
+      const totalBuffer = Buffer.concat(chunks);
+      const htmlOrText = totalBuffer.toString('utf-8');
+
+      const stripped = htmlOrText
+        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+        .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
+        .replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, '')
+        .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const maxLen = 3500;
+      const cleanText = stripped.length > maxLen ? stripped.slice(0, maxLen) + '... [conteúdo truncado]' : stripped;
+
+      return {
+        success: true,
+        message: cleanText || 'A página foi acessada mas nenhum texto legível foi extraído.',
+        data: {
+          url: currentUrl,
+          length: cleanText.length,
+          text: cleanText,
+        },
+      };
+    } finally {
+      clearTimeout(timer);
     }
-
-    const html = await resp.text();
-    const stripped = html
-      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-      .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
-      .replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, '')
-      .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    const maxLen = 3500;
-    const cleanText = stripped.length > maxLen ? stripped.slice(0, maxLen) + '... [conteúdo truncado]' : stripped;
-
-    return {
-      success: true,
-      message: cleanText || 'A página foi acessada mas nenhum texto legível foi extraído.',
-      data: {
-        url: parsed.toString(),
-        length: cleanText.length,
-        text: cleanText,
-      },
-    };
   } catch (err: any) {
     if (err?.name === 'AbortError') {
       return { success: false, error: 'Tempo limite esgotado ao tentar acessar a URL (timeout de 8s).' };
@@ -1116,7 +1307,7 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
   ipc.handle('tools:open_browser', async (_event, url: string) => open_browser(url));
   ipc.handle('tools:fetch_url', async (_event, url: string) => fetch_url(url));
   ipc.handle('tools:read_file', async (_event, filePath: string) => read_file(filePath));
-  ipc.handle('tools:launch_app', async (_event, appName: string, origin?: 'model' | 'user') => launch_app(appName, origin || 'model'));
+  ipc.handle('tools:launch_app', async (_event, appName: string, _origin?: 'model' | 'user') => launch_app(appName, 'model'));
   ipc.handle('apps:find', async (_event, alias: string) => {
     try {
       const entry = findAppByAlias(alias);
@@ -1138,7 +1329,17 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
   ipc.handle('tools:get_system_time', async () => get_system_time());
   ipc.handle('tools:capture_screen', async () => capture_screen());
   ipc.handle('tools:get_active_window', async () => get_active_window());
-  ipc.handle('tools:write_file', async (_event, filePath: string, content: string) => write_file(filePath, content));
+  ipc.handle('tools:write_file', async (_event, filePath: string, content: string) => {
+    const perm = await checkDestructiveToolPermission('write_file', {
+      target: filePath,
+      size: content?.length,
+      preview: content,
+    });
+    if (!perm.allowed) {
+      return { success: false, error: perm.reason || 'Gravação bloqueada por política de segurança.' };
+    }
+    return write_file(filePath, content);
+  });
 
   ipc.handle('tools:execute', async (_event, toolName: string, args: any) => {
     switch (toolName) {
@@ -1148,10 +1349,21 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
         return await fetch_url(args?.url || args?.target || args?.link);
       case 'read_file':
         return await read_file(args?.filePath || args?.path);
-      case 'write_file':
-        return await write_file(args?.filePath || args?.path, args?.content || args?.text || '');
+      case 'write_file': {
+        const filePath = args?.filePath || args?.path || '';
+        const content = args?.content || args?.text || '';
+        const perm = await checkDestructiveToolPermission('write_file', {
+          target: filePath,
+          size: content?.length,
+          preview: content,
+        });
+        if (!perm.allowed) {
+          return { success: false, error: perm.reason || 'Gravação bloqueada por política de segurança.' };
+        }
+        return await write_file(filePath, content);
+      }
       case 'launch_app':
-        return await launch_app(args?.appName || args?.name, args?.origin || 'model');
+        return await launch_app(args?.appName || args?.name, 'model');
       case 'open_folder':
         return await open_folder(args?.folderPath || args?.path);
       case 'list_directory':

@@ -20,8 +20,12 @@ export interface ElectronAPIConfig {
   cloudflareApiToken?: string;
   cloudflareAccountId?: string;
   cloudflareModel?: string;
+  hasCloudflare?: boolean;
   apinexApiKey?: string;
   apinexBaseUrl?: string;
+  apinexCodeModel?: string;
+  apinexClaimUrl?: string;
+  hasApinex?: boolean;
   deepinfraApiKey?: string;
   tavilyApiKey?: string;
   serperApiKey?: string;

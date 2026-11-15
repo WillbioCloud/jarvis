@@ -333,6 +333,7 @@ export const ALLOWED_ACTION_TOOLS = new Set([
   'close_image_panel',
   'close_notes_panel',
   'close_reminders_panel',
+  'save_and_schedule_recipe',
 ]);
 
 /**
@@ -876,9 +877,11 @@ export class JarvisStreamService {
         if (config.openaiApiKey) this.openaiKey = config.openaiApiKey;
         if (config.openaiModel) this.openaiModel = config.openaiModel;
         if (config.cloudflareApiToken) this.cloudflareApiToken = config.cloudflareApiToken;
+        else if (config.hasCloudflare && !this.cloudflareApiToken) this.cloudflareApiToken = 'configured';
         if (config.cloudflareAccountId) this.cloudflareAccountId = config.cloudflareAccountId;
         if (config.cloudflareModel) this.cloudflareModel = config.cloudflareModel;
         if (config.apinexApiKey) this.apinexApiKey = config.apinexApiKey;
+        else if (config.hasApinex && !this.apinexApiKey) this.apinexApiKey = 'configured';
         if (config.apinexBaseUrl) this.apinexBaseUrl = config.apinexBaseUrl;
         if (config.apinexCodeModel) this.apinexCodeModel = config.apinexCodeModel;
       } catch (e) {
@@ -1182,7 +1185,69 @@ export class JarvisStreamService {
     return extractActionTags(text);
   }
 
-  private parseNaturalDate(text: string): number | null {
+  /**
+   * Extrai horário de uma frase em português (Etapa 8 - SDD T6)
+   * Suporta:
+   * - "às 9 da manhã" (9h00)
+   * - "às 9 da noite" (21h00)
+   * - "às 3 da tarde" (15h00)
+   * - "meio-dia" (12h00)
+   * - "meia-noite" (00h00)
+   * - "à noite" (19h00)
+   * - "de manhã" (09h00)
+   * - "à tarde" (14h00)
+   * - "às 10:30", "às 15h"
+   * - defaultHour/defaultMinute (padrão: 9h00)
+   */
+  public extractTimeFromText(text: string, defaultHour = 9, defaultMinute = 0): { hour: number; minute: number; hasTime: boolean } {
+    const lower = text.toLowerCase();
+
+    // 1. "meio-dia" ou "meio dia"
+    if (/\bmeio[- ]?dia\b/i.test(lower)) {
+      return { hour: 12, minute: 0, hasTime: true };
+    }
+    // 2. "meia-noite" ou "meia noite"
+    if (/\bmeia[- ]?noite\b/i.test(lower)) {
+      return { hour: 0, minute: 0, hasTime: true };
+    }
+
+    // 3. "(às|as|a) X(:YY)? (da manhã|da tarde|da noite|am|pm)?" ou "Xh (da noite|da tarde)?"
+    const timeRegex = /(?:(?:às|as|a)\s*(\d{1,2})(?::(\d{2}))?\s*h?(?:\s*(da\s+manh[aã]|da\s+tarde|da\s+noite|am|pm))?|(\d{1,2})\s*h(?:(\d{2}))?(?:\s*(da\s+manh[aã]|da\s+tarde|da\s+noite|am|pm))?)/i;
+    const m = lower.match(timeRegex);
+    if (m) {
+      const rawHour = parseInt(m[1] || m[4], 10);
+      const rawMin = parseInt(m[2] || m[5] || '0', 10);
+      const period = (m[3] || m[6] || '').toLowerCase().trim();
+
+      let hour = rawHour;
+      if (period.includes('noite') || period === 'pm') {
+        if (hour < 12) hour += 12;
+      } else if (period.includes('tarde')) {
+        if (hour < 12) {
+          hour = (hour <= 6) ? hour + 12 : hour;
+        }
+      } else if (period.includes('manh') || period === 'am') {
+        if (hour === 12) hour = 0;
+      }
+
+      return { hour, minute: rawMin, hasTime: true };
+    }
+
+    // 4. Períodos sem hora numérica explícita
+    if (/(?:à|a)\s+noite|de\s+noite/i.test(lower)) {
+      return { hour: 19, minute: 0, hasTime: true };
+    }
+    if (/(?:à|a)\s+tarde|de\s+tarde/i.test(lower)) {
+      return { hour: 14, minute: 0, hasTime: true };
+    }
+    if (/(?:de|pela)\s+manh[aã]/i.test(lower)) {
+      return { hour: 9, minute: 0, hasTime: true };
+    }
+
+    return { hour: defaultHour, minute: defaultMinute, hasTime: false };
+  }
+
+  public parseNaturalDate(text: string): number | null {
     const now = new Date();
     const lower = text.toLowerCase();
 
@@ -1199,49 +1264,46 @@ export class JarvisStreamService {
       if (unit.startsWith('dia')) {
         const d = new Date(now);
         d.setDate(d.getDate() + qty);
-        d.setHours(8, 0, 0, 0); // Sem hora => 8h da manhã
+        const t = this.extractTimeFromText(lower, 9, 0);
+        d.setHours(t.hour, t.minute, 0, 0);
         return d.getTime();
       }
     }
 
-    // 2. "amanhã" (+ hora opcional)
+    // 2. "amanhã" (+ hora ou período opcional)
     if (/amanh[aã]/i.test(lower)) {
       const d = new Date(now);
       d.setDate(d.getDate() + 1);
-      const timeMatch = lower.match(/(?:às|as|a)\s*(\d{1,2})(?::(\d{2}))?h?/i);
-      if (timeMatch) {
-        d.setHours(parseInt(timeMatch[1], 10), parseInt(timeMatch[2] || '0', 10), 0, 0);
-      } else {
-        d.setHours(8, 0, 0, 0);
-      }
+      const t = this.extractTimeFromText(lower, 9, 0);
+      d.setHours(t.hour, t.minute, 0, 0);
       return d.getTime();
     }
 
-    // 3. "hoje às 15h" / "hoje 15:30"
+    // 3. "hoje às 15h" / "hoje 15:30" / "hoje à noite"
     if (/\bhoje\b/i.test(lower)) {
-      const timeMatch = lower.match(/(?:às|as|a)\s*(\d{1,2})(?::(\d{2}))?h?/i);
-      if (timeMatch) {
+      const t = this.extractTimeFromText(lower, 9, 0);
+      if (t.hasTime) {
         const d = new Date(now);
-        d.setHours(parseInt(timeMatch[1], 10), parseInt(timeMatch[2] || '0', 10), 0, 0);
+        d.setHours(t.hour, t.minute, 0, 0);
         return d.getTime();
       }
     }
 
     // 4. "dia 25 às 10h" / "dia 25/12 às 10h"
-    const dayMatch = lower.match(/dia\s+(\d{1,2})(?:\/(\d{1,2}))?(?:\s*(?:às|as|a)\s*(\d{1,2})(?::(\d{2}))?h?)?/i);
+    const dayMatch = lower.match(/dia\s+(\d{1,2})(?:\/(\d{1,2}))?/i);
     if (dayMatch) {
       const d = new Date(now);
       d.setDate(parseInt(dayMatch[1], 10));
       if (dayMatch[2]) d.setMonth(parseInt(dayMatch[2], 10) - 1);
-      if (dayMatch[3]) d.setHours(parseInt(dayMatch[3], 10), parseInt(dayMatch[4] || '0', 10), 0, 0);
-      else d.setHours(8, 0, 0, 0);
+      const t = this.extractTimeFromText(lower, 9, 0);
+      d.setHours(t.hour, t.minute, 0, 0);
       if (d.getTime() < now.getTime()) {
         if (!dayMatch[2]) d.setMonth(d.getMonth() + 1);
       }
       return d.getTime();
     }
 
-    // 5. Dias da semana ("próxima sexta", "sexta às 10h")
+    // 5. Dias da semana ("próxima sexta", "sexta às 10h", "sábado")
     const weekDays: Record<string, number> = { domingo: 0, segunda: 1, terca: 2, 'terça': 2, quarta: 3, quinta: 4, sexta: 5, sabado: 6, 'sábado': 6 };
     const wdMatch = lower.match(/(pr[oó]xima\s+)?(domingo|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado)/i);
     if (wdMatch) {
@@ -1250,18 +1312,25 @@ export class JarvisStreamService {
       let diff = (targetDay - d.getDay() + 7) % 7;
       if (diff === 0) diff = 7;
       d.setDate(d.getDate() + diff);
-      const timeMatch = lower.match(/(?:às|as|a)\s*(\d{1,2})(?::(\d{2}))?h?/i);
-      if (timeMatch) d.setHours(parseInt(timeMatch[1], 10), parseInt(timeMatch[2] || '0', 10), 0, 0);
-      else d.setHours(8, 0, 0, 0);
+      const t = this.extractTimeFromText(lower, 9, 0);
+      d.setHours(t.hour, t.minute, 0, 0);
       return d.getTime();
     }
 
     return null;
   }
 
-  private parseReminderIntent(text: string): { title: string; message: string; dueAt: number; type: 'reminder' | 'appointment' } | null {
+  public parseReminderIntent(text: string): { title: string; message: string; dueAt: number; type: 'reminder' | 'appointment' } | null {
     const raw = (text || '').trim();
     if (!raw) return null;
+
+    // Guard contra desabafos, relatos narrativos e fatos passados (T6 / SDD §T6)
+    const isNarrativeOrComplaint =
+      /\b(?:estou|t[oô]|estava|estive|fiquei)\s+(?:cansad[oa]|exausto|exausta|ocupad[oa]|atarefad[oa]|estressad[oa]|doente)\b/i.test(raw) ||
+      /\b(?:o\s+dia\s+foi|hoje\s+foi|foi\s+um\s+dia)\s+(?:corrid[oa]|puxad[oa]|dif[ií]cil|cansativ[oa]|long[oa])\b/i.test(raw) ||
+      /\b(?:j[aá]\s+(?:fiz|fui|participei|tive|conclu[ií])|fui\s+(?:ao?|na?)|tive\s+(?:uma?\s+)?(?:reuni[aã]o|consulta|compromisso)|ontem|passad[oa])\b/i.test(raw);
+
+    if (isNarrativeOrComplaint) return null;
 
     const isMatch =
       /(?:crie|criar|cria|agende|agendar|agenda|marque|marcar|marca|coloque|colocar|coloca|salve|salvar|salva|anote|anotar|anota|guarde|guardar|guarda|adicione|adicionar|adiciona|insira|inserir|insere|registre|registrar|registra|cadastre|cadastrar|cadastra|programe|programar|programa)\s+(?:um\s+|uma\s+|na\s+|no\s+|aí\s+|isso\s+)?(?:lembrete|compromisso|agenda|encontro|reuni[aã]o|consulta|evento|m[eé]dico|dentista|aula|prova)|(?:me\s+lembr[eaio]|lembre-me|lembrar?|me\s+avis[ae]|avise-me|quero\s+ser\s+lembrado|preciso\s+lembrar|preciso\s+que\s+voc[eê]\s+me\s+lembre)|(?:tenho|terei|marcaram?|agendaram?|preciso\s+ir)\s+(?:uma?\s+)?(?:reuni[aã]o|consulta|compromisso|encontro|evento|m[eé]dico|dentista|aula|prova)/i.test(raw);
@@ -1388,6 +1457,33 @@ export class JarvisStreamService {
         if (lastMem && (lastMem.type === 'search_result' || lastMem.type === 'generated_content' || (lastMem.content && lastMem.content.length > 20))) {
           return { toolName: 'save_note', args: { useLastContent: 'true' } };
         }
+      }
+    }
+
+    // Descartar scratchpad / memória temporária (Etapa 8 - SDD T6)
+    if (/(?:esquece(?:\s+isso|\s+tudo|-se)?|deixa\s+pra\s+(?:l[aá]|depois)|n[aã]o\s+precisa\s+(?:mais\s+)?salvar|muda\s+de\s+assunto|n[aã]o\s+interessa\s+mais|cancela\s+(?:isso|a\s+a[cç][aã]o)?)(?!\w)/i.test(text)) {
+      return { toolName: 'clear_scratchpad', args: {} };
+    }
+
+    // Cenário Canônico T6 (Etapa 8): "gostei, vou fazer sábado" / "adorei, vou preparar amanhã"
+    const activeContent = workingMemory.getLastContent();
+    if (activeContent) {
+      const canonicalMatch = text.match(
+        /\b(?:gostei|adorei|curti|vou\s+(?:fazer|preparar|tentar)|quero\s+(?:fazer|preparar|tentar))\b.*?\b(s[aá]bado|domingo|segunda|ter[cç]a|quarta|quinta|sexta|amanh[aã]|hoje)\b/i
+      );
+      if (canonicalMatch) {
+        const dateText = canonicalMatch[1];
+        const naturalDueAt = this.parseNaturalDate(text) || this.parseNaturalDate(dateText);
+        const dueAt = naturalDueAt ? new Date(naturalDueAt).toISOString() : new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+        return {
+          toolName: 'save_and_schedule_recipe',
+          args: {
+            title: activeContent.title || 'Receita',
+            dueAt,
+            dateText,
+            kind: activeContent.kind || 'recipe',
+          },
+        };
       }
     }
 
@@ -1522,7 +1618,7 @@ export class JarvisStreamService {
 
     // "salve/anote/guarde/registre … (nota|nas notas|texto|receita|isso)"
     const savePrefixMatch = text.match(
-      /^(?:por\s+favor\s+|jarvis\s+)?(?:salv[ae]|salvar|anot[ae]|anotar|guard[ae]|guardar|registr[ae]|registrar)\b\s*(.*)$/i
+      /^(?:por\s+favor\s+|jarvis\s+)?(?:salv[ae]|salvar|anot[ae]|anotar|guard[ae]|guardar|registr[ae]|registrar)(?:\s+a[ií])?\b\s*(.*)$/i
     );
 
     if (savePrefixMatch) {
@@ -1891,7 +1987,7 @@ export class JarvisStreamService {
     if (saveMatch) {
       const val = saveMatch[1].trim();
       const uniqueKey = memoryCompressor.generateSemanticKey('nota', val);
-      return { toolName: 'save_memory', args: { key: uniqueKey, value: val, weight: 10 } };
+      return { toolName: 'save_memory', args: { key: uniqueKey, value: val, weight: 10, pinned: true } };
     }
 
     // Intenção de descartar scratchpad / memória temporária
@@ -3255,6 +3351,32 @@ export class JarvisStreamService {
       return;
     }
 
+    // FASE 0.0b: Salvar receita + Agendar lembrete (Etapa 8 - SDD T6)
+    if (localTool?.toolName === 'save_and_schedule_recipe') {
+      callbacks.onToolCall?.('save_and_schedule_recipe', localTool.args);
+      const outcome = await this.executeOsTool('save_and_schedule_recipe', localTool.args, 'user');
+      const finalMsg = outcome.ok
+        ? (outcome.message || `Salvei a receita completa nas Notas Rápidas e agendei um lembrete para ${localTool.args.dateText || 'o horário solicitado'}, senhor.`)
+        : `Senhor, não consegui salvar a receita e agendar o lembrete: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(finalMsg, finalMsg);
+      callbacks.onComplete?.(finalMsg, this.currentQuery);
+      await this.speakTextFallback(finalMsg, cb);
+      return;
+    }
+
+    // FASE 0.0c: Limpar memória de trabalho / scratchpad (Etapa 8 - SDD T6)
+    if (localTool?.toolName === 'clear_scratchpad') {
+      callbacks.onToolCall?.('clear_scratchpad', localTool.args);
+      this.clearScratchpad();
+      const finalMsg = 'Entendido, senhor. Descartei as informações temporárias e cancelei qualquer ação pendente.';
+      this.toolContext = '';
+      cb.onToken?.(finalMsg, finalMsg);
+      callbacks.onComplete?.(finalMsg, this.currentQuery);
+      await this.speakTextFallback(finalMsg, cb);
+      return;
+    }
+
     // FASE 0: Horário local do sistema (resposta imediata sem latência e 100% precisa)
     if (localTool?.toolName === 'get_system_time') {
       const msg = this.formatSpokenTime();
@@ -4065,6 +4187,32 @@ export class JarvisStreamService {
         ? `Receita "${outcome.data?.title || localTool.args.title}" pesquisada e salva com sucesso no bloco de notas, com ingredientes, modo de preparo e fontes consultadas, senhor.`
         : `Senhor, não consegui salvar a nota da pesquisa: ${outcome.message}`;
 
+      this.toolContext = '';
+      cb.onToken?.(finalMsg, finalMsg);
+      callbacks.onComplete?.(finalMsg, this.currentQuery);
+      await this.speakTextFallback(finalMsg, cb);
+      return;
+    }
+
+    // FASE 0.0b: Salvar receita + Agendar lembrete (Etapa 8 - SDD T6)
+    if (localTool?.toolName === 'save_and_schedule_recipe') {
+      callbacks.onToolCall?.('save_and_schedule_recipe', localTool.args);
+      const outcome = await this.executeOsTool('save_and_schedule_recipe', localTool.args, 'user');
+      const finalMsg = outcome.ok
+        ? (outcome.message || `Salvei a receita completa nas Notas Rápidas e agendei um lembrete para ${localTool.args.dateText || 'o horário solicitado'}, senhor.`)
+        : `Senhor, não consegui salvar a receita e agendar o lembrete: ${outcome.message}`;
+      this.toolContext = '';
+      cb.onToken?.(finalMsg, finalMsg);
+      callbacks.onComplete?.(finalMsg, this.currentQuery);
+      await this.speakTextFallback(finalMsg, cb);
+      return;
+    }
+
+    // FASE 0.0c: Limpar memória de trabalho / scratchpad (Etapa 8 - SDD T6)
+    if (localTool?.toolName === 'clear_scratchpad') {
+      callbacks.onToolCall?.('clear_scratchpad', localTool.args);
+      this.clearScratchpad();
+      const finalMsg = 'Entendido, senhor. Descartei as informações temporárias e cancelei qualquer ação pendente.';
       this.toolContext = '';
       cb.onToken?.(finalMsg, finalMsg);
       callbacks.onComplete?.(finalMsg, this.currentQuery);

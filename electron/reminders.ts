@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, app } from 'electron';
 import fs from 'fs';
 import path from 'path';
+import { checkDestructiveToolPermission } from './toolPolicy';
 
 export interface Reminder {
   id: string;
@@ -12,27 +13,61 @@ export interface Reminder {
   type: 'reminder' | 'appointment';
 }
 
-const getFilePath = () => path.join(app.getPath('userData'), 'jarvis_reminders.json');
+let customRemindersPath: string | null = null;
+
+export function setRemindersPathForTesting(p: string | null) {
+  customRemindersPath = p;
+}
+
+export function getFilePath(): string {
+  if (customRemindersPath) return customRemindersPath;
+  try {
+    return path.join(app.getPath('userData'), 'jarvis_reminders.json');
+  } catch {
+    return path.join(process.cwd(), 'jarvis_reminders.json');
+  }
+}
 
 export function loadReminders(): Reminder[] {
+  const p = getFilePath();
   try {
-    const p = getFilePath();
     if (fs.existsSync(p)) {
-      const data: Reminder[] = JSON.parse(fs.readFileSync(p, 'utf-8'));
-      return data.map(r => ({
+      const raw = fs.readFileSync(p, 'utf-8');
+      const data: Reminder[] = JSON.parse(raw);
+      if (!Array.isArray(data)) {
+        throw new Error('Conteúdo de jarvis_reminders.json não é um array válido.');
+      }
+      return data.map((r) => ({
         ...r,
         type: r.type || (r.dueAt - r.createdAt > 4 * 60 * 60 * 1000 ? 'appointment' : 'reminder'),
       }));
     }
   } catch (e) {
-    console.warn('[Reminders] Erro ao carregar:', e);
+    console.error('[Reminders] Erro ao carregar jarvis_reminders.json (arquivo corrompido):', e);
+    try {
+      if (fs.existsSync(p)) {
+        const dir = path.dirname(p);
+        const corruptPath = path.join(dir, `jarvis_reminders.corrupt-${Date.now()}.json`);
+        fs.renameSync(p, corruptPath);
+        console.warn(`[Reminders] Arquivo corrompido movido para quarentena: ${corruptPath}`);
+      }
+    } catch (renameErr) {
+      console.error('[Reminders] Falha ao colocar arquivo corrompido em quarentena:', renameErr);
+    }
   }
   return [];
 }
 
 export function saveReminders(reminders: Reminder[]) {
   try {
-    fs.writeFileSync(getFilePath(), JSON.stringify(reminders, null, 2), 'utf-8');
+    const p = getFilePath();
+    const dir = path.dirname(p);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = `${p}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(reminders, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, p);
   } catch (e) {
     console.warn('[Reminders] Erro ao salvar:', e);
   }
@@ -66,9 +101,9 @@ export function scheduleReminder(
 
   const reminders = loadReminders();
   const newReminder: Reminder = {
-    id: `rem-${Date.now()}`,
-    title: title || content.slice(0, 30),
-    content,
+    id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: (title || content.slice(0, 30)).slice(0, 200),
+    content: content.slice(0, 1000),
     dueAt: finalDueAt,
     createdAt: Date.now(),
     status: 'pending',
@@ -157,17 +192,33 @@ export function registerRemindersIPC(
     if (idx === -1) {
       return { success: false, error: 'Lembrete não encontrado.' };
     }
-    if (title !== undefined) reminders[idx].title = title;
-    if (message !== undefined) reminders[idx].content = message;
-    if (dueAt !== undefined) reminders[idx].dueAt = dueAt;
-    if (type !== undefined) reminders[idx].type = type;
+    if (dueAt !== undefined) {
+      if (typeof dueAt !== 'number' || !Number.isFinite(dueAt) || dueAt <= Date.now()) {
+        return { success: false, error: 'Horário do lembrete deve ser uma data/hora futura válida.' };
+      }
+      reminders[idx].dueAt = dueAt;
+      // CRÍTICO: Sempre que dueAt for alterado para um horário futuro válido, reseta status para pending
+      reminders[idx].status = 'pending';
+    }
+    if (type !== undefined) {
+      if (type !== 'reminder' && type !== 'appointment') {
+        return { success: false, error: 'Tipo inválido. Esperado "reminder" ou "appointment".' };
+      }
+      reminders[idx].type = type;
+    }
+    if (title !== undefined) reminders[idx].title = title.slice(0, 200);
+    if (message !== undefined) reminders[idx].content = message.slice(0, 1000);
     saveReminders(reminders);
     const win = mainWindow();
     if (win && !win.isDestroyed()) win.webContents.send('reminders:updated', loadReminders());
     return { success: true, data: reminders[idx] };
   });
 
-  ipc.handle('reminders:delete', (_event, id: string) => {
+  ipc.handle('reminders:delete', async (_event, id: string) => {
+    const perm = await checkDestructiveToolPermission('delete_reminder', { target: id }, mainWindow);
+    if (!perm.allowed) {
+      return { success: false, error: perm.reason || 'Exclusão de lembrete bloqueada.' };
+    }
     let reminders = loadReminders();
     reminders = reminders.filter(r => r.id !== id);
     saveReminders(reminders);

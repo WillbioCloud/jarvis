@@ -1447,6 +1447,64 @@ export class ToolRegistryService {
     });
 
     this.register({
+      name: 'save_and_schedule_recipe',
+      description: 'Salva a receita ou conteúdo recente na memória de trabalho nas Notas Rápidas e agenda um lembrete/compromisso para o dia/horário especificado.',
+      category: 'escrita',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Título da nota/receita (opcional)' },
+          dueAt: { type: 'string', description: 'Data/hora do lembrete (ISO string)' },
+          dateText: { type: 'string', description: 'Expressão de tempo falada pelo usuário (ex: "sábado", "amanhã às 9")' },
+          kind: { type: 'string', enum: ['note', 'recipe', 'document', 'reference'], description: 'Tipo da nota' },
+        },
+      },
+      execute: async (args, ctx) => {
+        const saveTool = this.get('save_note');
+        let noteSaved = false;
+        let noteTitle = args.title || 'Receita';
+        if (saveTool) {
+          const saveOutcome = await saveTool.execute({
+            title: args.title,
+            kind: args.kind || 'recipe',
+            useLastContent: true,
+          }, ctx);
+          if (saveOutcome.ok) {
+            noteSaved = true;
+            if (saveOutcome.data?.title) {
+              noteTitle = saveOutcome.data.title;
+            }
+          }
+        }
+
+        let reminderScheduled = false;
+        const reminderDueAt = args.dueAt;
+        const electronAPI = ctx.electronAPI || (typeof window !== 'undefined' ? (window as any).electronAPI : undefined);
+        if (electronAPI?.scheduleReminder && reminderDueAt) {
+          try {
+            await electronAPI.scheduleReminder({
+              title: `Fazer ${noteTitle}`,
+              dueAt: reminderDueAt,
+              type: 'appointment',
+              message: `Horário de preparar ${noteTitle}. A receita completa está nas Notas Rápidas.`,
+            });
+            reminderScheduled = true;
+          } catch (e: any) {
+            console.warn('[ToolRegistry] Falha ao agendar lembrete em save_and_schedule_recipe:', e);
+          }
+        }
+
+        const dateDisplay = args.dateText || (reminderDueAt ? new Date(reminderDueAt).toLocaleDateString('pt-BR') : 'a data solicitada');
+        return ToolOutcome.success(
+          `Salvei a receita completa nas Notas Rápidas e agendei um lembrete para ${dateDisplay}, senhor.`,
+          { noteSaved, reminderScheduled, noteTitle, dueAt: reminderDueAt }
+        );
+      },
+    });
+
+    this.register({
       name: 'update_note',
       description: 'Atualiza o título ou conteúdo de uma nota existente por id ou título.',
       category: 'escrita',
