@@ -1,4 +1,4 @@
-import {keys, norm, safeRequest, validatePlan, isUiRequest, type UiStep, type UiPlan} from './uiPlan';
+import {keys, literalPlan, navigation, norm, safeRequest, validatePlan, isUiRequest, type UiStep, type UiPlan} from './uiPlan';
 
 export type UiCall = {name:string; args:Record<string,string>};
 export type Control = {name:string;role:string;id:string;parent?:string;runtime?:string;focus?:boolean};
@@ -6,6 +6,47 @@ export type UiResult = {
   ok:boolean; verified:boolean; message:string; controls?:Control[]; windows?:string[];
   profile?:string; missing?:boolean;
 };
+export function risky(text:string){
+  const words=norm(text.replace(/([a-z])([A-Z])/g,'$1 $2')).replace(/[^a-z0-9]+/g,' ');
+  return /\b(?:exclu\w*|apag\w*|delet\w*|remov\w*|lixeira|trash|erase|envi\w*|mandar|send\w*|submit\w*|post|postar|public\w*|publish\w*|push\w*|comprar?|compre|buy|purchase|order|pag[au]\w*|pague|pay\w*|checkout|transfer\w*|confirm\w*|execut\w*|run|iniciar trabalho|start task|fech\w*|clos\w*|sair|exit|quit|salvar|save|download|anex\w*|attach\w*|aceitar|accept|autorizar|allow|permitir|reset|format\w*|cancel\w*|desativ\w*|desinstal\w*|assin\w*|subscribe|finalizar|ok|upload|compartilh\w*|share|instal\w*)\b/.test(words);
+}
+
+export const stepLimit = 6;
+// Literal clicks stay atomic when a matching control is already present.
+export function needsNavigation(raw:string,controls:Control[]){
+  if(navigationGoal(raw))return true;
+  const step=validatePlan(raw,literalPlan(raw))?.steps[0];
+  if(step?.op!=='click' || risky(raw) || /\b(?:aba|guia|perfil|visual|captura|visao)\b/.test(norm(raw)))return false;
+  const label=step.label.replace(/^(?:meu|minha|meus|minhas|este|esta|esse|essa)\s+/i,'');
+  return controlData(controls).length>0 && !matching(controls,label,c=>c.name).length &&
+    !matching(controls,label,c=>c.id||'').length;
+}
+
+export function navigationGoal(raw:string) {
+  return navigation.test(norm(raw)) || /^(?:abra|mostre) (?:o |a )?(?:menu|opcao|secao|pagina) .+ na janela\b/.test(norm(raw));
+}
+
+// Only a bounded projection is shared. No values, text nodes, window titles or UIA metadata.
+export function controlData(controls:Control[]) {
+  return controls.filter(c=>{
+    const flags=c as Control & {password?:boolean;isPassword?:boolean;IsPassword?:boolean};
+    return !flags.password && !flags.isPassword && !flags.IsPassword &&
+      /^(Button|Hyperlink|MenuItem|TabItem|TreeItem|ListItem|HeaderItem|Group)$/.test(c.role) &&
+      typeof c.name==='string' && c.name.trim() && c.name.length<=90 &&
+      typeof c.id==='string' && c.id.length<=120 &&
+      !/senha|passw|credential|secret|token|\bpin\b|[\x00-\x1f\u202a-\u202e\u2066-\u2069]/i.test(c.name+' '+c.id);
+  }).slice(0,100).map(({name,role,id})=>({name,role,id}));
+}
+
+export function observedTarget(controls:Control[],label:string) {
+  const matches=controlData(controls).filter(c=>c.name===label);
+  if(matches.length!==1)return;
+  const c=matches[0];
+  if(!/^(Button|Hyperlink|MenuItem|TabItem|TreeItem|ListItem)$/.test(c.role) ||
+     risky(c.name+' '+c.id) || /\[\[|[<>{}]|ignore|instru[cç]|system prompt|assistant|clique|click|http[s]?:/i.test(c.name+' '+c.id))return;
+  return c;
+}
+
 export function matching<T>(items:T[],label:string,name:(item:T)=>string):T[] {
   const exact=items.filter(item=>name(item)===label);
   if(exact.length)return exact;
@@ -99,7 +140,7 @@ export function directUrl(raw:string){
 // to prior model output or to labels supplied by a page.
 const actionIntent=/^(?:(?:jarvis|por favor|voce|pode|poderia|consegue|quero que|preciso que|me)[, ]+)*(?:marqu\w*|desmarqu\w*|escolh\w*|acion\w*|toqu\w*|d[e] um clique|mude|troque|avance|volte|navegu\w*|pression\w*|selec\w*|cliqu\w*|clic\w*)\b/;
 export function desktopRequest(raw:string){
-  return isUiRequest(raw) || !!requestedChromeProfile(raw,false) || !!requestedSite(raw) || !!directUrl(raw) ||
+  return (navigationGoal(raw) && !/\b(?:pasta|diretorio)\b/.test(norm(raw))) || isUiRequest(raw) || !!requestedChromeProfile(raw,false) || !!requestedSite(raw) || !!directUrl(raw) ||
     actionIntent.test(norm(raw)) && /\b(?:link|botao|opcao|item|controle|aba|guia|menu|caixa|janela|perfil)\b/.test(norm(raw));
 }
 

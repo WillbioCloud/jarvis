@@ -126,9 +126,26 @@ async function run(){
   assert.deepEqual(arrows.map(a=>a.pulses),[0,1]);
   assert(arrows.every(a=>a.shown && a.svg && new Set(a.positions).size>1));
   if(process.argv.includes('--cursor-only'))return;
-  await act('Clique no botão Marcar');
+  // Exercise both actions against one pinned HWND, including a caption change.
+  const js=code=>main.webContents.executeJavaScript(code);
+  const id=await js('window.electronAPI.beginUiTask('+JSON.stringify('Navegue até Detalhar na janela '+title)+',true)');
+  assert(id);
+  const step=async(name,args={})=>{
+    const result=await js('window.electronAPI.executeUiTask('+JSON.stringify(id)+','+JSON.stringify({name,args})+')');
+    assert(result.ok&&result.verified,result.message);
+    return result;
+  };
+  await step('ui_list_windows');
+  const observe=()=>step('ui_observe',{window:title});
+  const initial=await observe();
+  assert(initial.controls.some(c=>c.name==='Marcar'));
+  assert(!initial.controls.some(c=>c.role==='Edit'||c.name==='teste'));
+  await step('ui_click',{label:'Marcar',window:title});
   assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button']);
-  await act('Clique no link Detalhar');
+  assert((await observe()).controls.some(c=>c.name==='Detalhar'));
+  await step('ui_click',{label:'Detalhar',window:title});
+  await observe();
+  await step('ui_finish');
   assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button','link']);
   await request(main,'Minimize a janela '+title);
   assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button','link','minimized']);

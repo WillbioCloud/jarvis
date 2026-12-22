@@ -12,7 +12,7 @@ async function run() {
   for (const command of ['Abre o Epic pra mim','Jarvis, abra o Epic Games, por favor','Pode abrir o Relógio?']) {
     const plan = await planDesktop(command, async () => {throw Error('unexpected provider');});
     assert(plan?.kind === 'launch_app');
-    const result = await openInstalled(plan.appName,false,async () => apps,async app => {launched.push(app.id);});
+    const result = await openInstalled(plan.appName,false,async () => apps,async app => {launched.push(app.id);return 123;},async()=>true);
     assert(result.ok);
   }
   assert.deepEqual(launched,['Epic','Epic','Clock']);

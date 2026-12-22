@@ -6,7 +6,7 @@ import path from 'node:path';
 import {activeGuide,executable,locateForAction,prepareArrow,type Choice} from './windowGuide';
 import {GuideError,resolveGuideModel,type Point,type Frame} from './guideCore';
 import {automation,powershell,authorizeTarget,risky} from './uiAutomation';
-import {callPlan,desktopRequest,directUrl,matching,parseCall,requestedChromeProfile,requestedSite,webUrl,type Control,type UiResult} from './uiTools';
+import {needsNavigation,observedTarget,stepLimit,callPlan,desktopRequest,directUrl,matching,parseCall,requestedChromeProfile,requestedSite,webUrl,type Control,type UiResult} from './uiTools';
 import {readChromeProfiles,navigateBrowser} from './windowsApps';
 import {norm,safeRequest,type UiStep,type UiPlan} from './uiPlan';
 import {sequence,outcome,stepName,TaskFault,type Progress,type Receipt} from './uiSequence';
@@ -150,7 +150,7 @@ class Task {
   private monitor:ReturnType<typeof worker>;
   private timer:NodeJS.Timeout;
   private inventory!: {active:number;choices:Choice[]};
-  constructor(main:BrowserWindow,readonly query:string){
+  constructor(main:BrowserWindow,readonly query:string,readonly cycle:boolean){
     this.view=new Display(main,this.cancel);
     this.monitor=worker(true,this.cancel.signal,e=>this.cancel.abort(e));
     this.timer=setTimeout(()=>this.cancel.abort(fault('timeout')),110000);
@@ -203,9 +203,19 @@ class Task {
   private window='';
   private calls=0;
   private selector=false;
+  private observed?:Control[];
+  private boundControl?:Control;
+  private navigating=false;
+  private awaitingObservation=false;
   async run(proposal:unknown):Promise<UiResult>{
+    // End the cycle only after a fresh observation following a verified action.
+    if(this.cycle && (proposal as {name?:string})?.name==='ui_finish'){
+      if(!this.observed || !this.progress.completed || this.progress.receipt!=='verified')throw fault('unsafe');
+      await this.monitor.read({op:'check'});
+      return {ok:true,verified:true,message:outcome(this.progress)};
+    }
     const call=parseCall(proposal);
-    if(!call||++this.calls>4)throw fault('unsafe');
+    if(!call||++this.calls>(this.cycle?2+stepLimit*2:4))throw fault('unsafe');
     const {name,args}=call;
     const {signal}=this.cancel;
     signal.throwIfAborted();
@@ -245,22 +255,42 @@ class Task {
       const windows=this.inventory.choices.filter(c=>c.pid!==process.pid).map(c=>c.title);
       return {ok:true,verified:true,windows,message:'Encontrei '+windows.length+' janelas visíveis, senhor.'};
     }
-    if(name==='ui_observe' && !this.chosen){
+    if(name==='ui_observe' && (!this.chosen || this.cycle)){
       const title=args.window||'';
       if(!norm(this.query).includes(norm(title)))throw fault('unsafe');
-      await this.select(title);
+      if(!this.chosen)await this.select(title);
+      else {
+        if(!this.awaitingObservation || title!==this.window)throw fault('unsafe');
+        await this.monitor.read({op:'next'});
+        this.awaitingObservation=false;
+      }
       const reader=worker(false,signal);
       try {
         const reply=await reader.read({op:'observe',hwnd:this.chosen!.hwnd,pid:this.chosen!.pid,chrome:this.selector});
         if(!Array.isArray(reply.controls))throw fault('worker');
         const controls:Control[]=reply.controls;
+        if(this.cycle && !this.progress.completed)this.navigating=needsNavigation(this.query,controls);
+        this.observed=controls;
         return {ok:true,verified:true,controls,message:'Encontrei '+controls.length+' controles visíveis, senhor.'};
       } finally {reader.dispose();}
     }
-    const plan=callPlan(this.query,call);
+    let plan=callPlan(this.query,call);
+    if(this.cycle){
+      if(!this.observed || this.progress.completed>=stepLimit)throw fault('unsafe');
+      if(this.navigating){
+        if(name!=='ui_click' || (args.window||'')!==this.window)throw fault('unsafe');
+        this.boundControl=observedTarget(this.observed,args.label);
+        if(!this.boundControl)throw fault('unsafe');
+        plan={window:this.window,steps:[{op:'click',label:this.boundControl.name}]};
+      } else if(this.progress.completed || !['ui_click','ui_key','ui_type','ui_scroll'].includes(name)){
+        throw fault('unsafe');
+      }
+      this.observed=undefined;
+    }
     const frame=this.frame;
     if(!plan||!frame||plan.window!==this.window)throw fault('unsafe');
     await sequence(plan,signal,this.progress,(step,report)=>this.perform(step,plan,frame,report));
+    this.awaitingObservation=this.cycle;
     return {ok:true,verified:true,message:outcome(this.progress)};
   }
   private async perform(step:UiStep,plan:UiPlan,frame:Frame,report:(s:Receipt)=>void) {
@@ -294,7 +324,11 @@ class Task {
       const all:Control[]=reply.candidates;
       if(!Array.isArray(all)||!all.length)throw fault('worker');
       let matches=all;
-      if('label' in step){
+      if(this.boundControl){
+        const bound=this.boundControl;
+        matches=all.filter(c=>c.name===bound.name && c.id===bound.id && c.role===bound.role);
+        if(matches.length!==1)throw fault('changed');
+      } else if('label' in step){
         matches=matching(all,step.label,c=>c.name);
         if(!matches.length)matches=matching(all,step.label,c=>c.id);
         if(!matches.length && step.op==='click'){
@@ -319,7 +353,7 @@ class Task {
     };
     try {
       let coords=await prepare();
-      if(!coords&&step.op==='key')throw fault('unsafe');
+      if(!coords&&(this.boundControl || step.op==='key'))throw fault('unsafe');
       let visualCheck:(()=>Promise<void>)|undefined;
       if(!coords){
         const selection=activeGuide(),route=resolveGuideModel(selection)!;
@@ -396,11 +430,11 @@ export function registerUiTasks(main:()=>BrowserWindow|null) {
   }
   ipcMain.on('ui:stop',e=>{if(trusted(e))stop();});
   app.on('before-quit',stop);
-  ipcMain.handle('ui:begin',async(e,query)=>{
+  ipcMain.handle('ui:begin',async(e,query,cycle)=>{
     if(!trusted(e)||!safeRequest(query)||!desktopRequest(query)||process.platform!=='win32')return null;
     stop();
     if(previous&&!previous.win.isDestroyed())previous.win.destroy();
-    const task=active=new Task(main()!,query);
+    const task=active=new Task(main()!,query,cycle===true);
     task.cancel.signal.addEventListener('abort',()=>finish(task,task.cancel.signal.reason),{once:true});
     try{return await task.begin();}
     catch(err){finish(task,err);return null;}
@@ -416,7 +450,7 @@ export function registerUiTasks(main:()=>BrowserWindow|null) {
       const read=call.name==='ui_list_windows'||call.name==='ui_observe';
       const terminalRead=call.name==='ui_list_windows' ? /\bjanelas\b/i.test(task.query) :
         /^(?:observe|inspecione)/i.test(task.query);
-      if(!result.missing && (!read || terminalRead))
+      if(!result.missing && (task.cycle ? call.name==='ui_finish' : !read || terminalRead))
         finish(task,undefined,result);
       return result;
     }catch(error){

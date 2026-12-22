@@ -1,13 +1,10 @@
 import path from 'node:path';
-import {norm,type UiStep} from './uiPlan';
-import type {Control} from './uiTools';
+import type {UiStep} from './uiPlan';
+import {risky,type Control} from './uiTools';
+export {risky};
 
 // Evaluate the actual accessible target, including icon identifiers, not just
 // the words used to request it. Never let the model provide the approval.
-export function risky(text:string){
-  const words=norm(text.replace(/([a-z])([A-Z])/g,'$1 $2')).replace(/[^a-z0-9]+/g,' ');
-  return /\b(?:exclu\w*|apag\w*|delet\w*|remov\w*|lixeira|trash|erase|envi\w*|mandar|send\w*|submit\w*|post|postar|public\w*|publish\w*|push\w*|comprar?|compre|buy|purchase|order|pag[au]\w*|pague|pay\w*|checkout|transfer\w*|confirm\w*|execut\w*|run|iniciar trabalho|start task|fechar|close|upload|compartilh\w*|share|instal\w*)\b/.test(words);
-}
 export async function authorizeTarget(step:UiStep,target:Control,approve:(description:string)=>Promise<void>,visual=false){
   if(step.op!=='click'&&step.op!=='key')return;
   const name=target.name.trim();
@@ -78,7 +75,17 @@ function Snapshot {
   $nodes=@(foreach($node in $all) {
     if (!(Usable $node)) {continue}
     $d=Describe $node
-    if ($d.role -in 'Edit','Document') {$d.name=''}
+    if ($d.role -in 'Edit','Document','ComboBox') {$d.name=''}
+    if ($request.op -eq 'observe') {
+      if ($d.role -in 'Edit','Document','ComboBox' -or $node.Current.IsPassword) {continue}
+      $ancestor=([System.Windows.Automation.TreeWalker]::ControlViewWalker).GetParent($node)
+      $private=$false
+      while ($ancestor -and $ancestor.Current.NativeWindowHandle -ne $request.hwnd) {
+        if ($ancestor.Current.IsPassword -or $ancestor.Current.ControlType.ProgrammaticName -match '\.(Edit|ComboBox)$') {$private=$true; break}
+        $ancestor=([System.Windows.Automation.TreeWalker]::ControlViewWalker).GetParent($ancestor)
+      }
+      if ($private) {continue}
+    }
     $parent=([System.Windows.Automation.TreeWalker]::ControlViewWalker).GetParent($node)
     if ($parent) {$d.parent=$parent.GetRuntimeId() -join '.'}
     $d.y=$node.Current.BoundingRectangle.Top

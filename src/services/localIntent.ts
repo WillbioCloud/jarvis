@@ -19,9 +19,10 @@ export function buildDraft(goal: string) {
     '\n\nPara cada achado, indique onde ocorre, como reproduzir, impacto e correção sugerida, em ordem de prioridade. Separe evidências de hipóteses. Termine com critérios de validação. Entregue apenas a análise, sem alterar arquivos.';
 }
 
-const excluded = /^(?:porta|janela|tela|agenda|(?:meus? |minhas? )?(?:lembretes?|compromissos?|notas?|imagens?|mem[oó]ria)|painel|hud|chat|site|youtube|google$|github$|chatgpt$|https?:|arquivo\b|hist[oó]rico|configura[cç][oõ]es)(?:\b|$)/i;
+const excluded = /^(?:porta|janela|tela|agenda|(?:meus? |minhas? )?(?:lembretes?|compromissos?|notas?|imagens?|mem[oó]ria)|painel|hud|chat|site|youtube|google$|github$|chatgpt$|https?:|arquivo\b|hist[oó]rico)(?:\b|$)/i;
 const compound = /\s+e\s+(?:depois\s+)?(?:abr|mostr|list|pesquis|apert|pression|cliqu|consult|cri|toc|envi|fech)/i;
 const createVerb = /^(?:cri[ae]|criar|fa[cç]a|fazer|monte|monta|nova)\s+/i;
+const appName = (s:string) => clean(s.replace(/^(?:(?:[oa]s?|uma?|n[oa])\s+)?(?:(?:app|aplicativo|programa)\s+)?/i,''));
 const openVerb = /^(?:abr[ae]|abrir|inici[ae]|iniciar|acesse?|acessar|execut[ae]|executar|rod[ae]|rodar|entre|entrar)\s+/i;
 
 export function directDesktop(raw: string): Decision | null {
@@ -74,9 +75,8 @@ export function directDesktop(raw: string): Decision | null {
       return ask('Posso localizar o arquivo pelo nome, senhor. A abertura de arquivos está bloqueada.');
     if (/^(?:essa pasta|esta pasta|ela)$/i.test(q.replace(openVerb,'')))
       return {kind:'open_folder',folder:'@painel'};
-    const name = clean(q.replace(openVerb,'').replace(/^(?:[oa] |n[oa] )?(?:(?:app|aplicativo|programa) )?/i,''));
+    const name = appName(q.replace(openVerb,''));
     if (/^(?:desktop|downloads|documentos|[aá]rea de trabalho|[a-z]:[\\/].+)$/i.test(name)) return {kind:'open_folder',folder:name};
-    if (/^bloco de notas do windows$/i.test(name)) return {kind:'launch_app',appName:'Bloco de Notas'};
     if (excluded.test(name) || /\.(com|org|net|br|io|dev|ai)\b/i.test(name)) return null;
     if (/^(app|programa|aplicativo)$| (?:ou|e) /i.test(name)) return ask('Qual aplicativo, senhor?');
     return {kind:'launch_app',appName:name};
@@ -106,7 +106,7 @@ export async function planDesktop(raw: string, classify: (instruction: string) =
       case 'search_files': if (literal(a.query)) return {kind:a.kind,query:a.query,foldersOnly:a.foldersOnly===true}; break;
       case 'open_folder': if (literal(a.folder) && /abrir|aces|entrar/i.test(q)) return {kind:a.kind,folder:a.folder}; break;
       case 'launch_app': if (literal(a.appName) && /abrir|iniciar|rodar|executar/i.test(q) && !/\b(?:arquivo|pasta|diret[oó]rio)\b/i.test(q))
-        return {kind:a.kind,appName:a.appName}; break;
+        return {kind:a.kind,appName:appName(a.appName)}; break;
       case 'create_folder': if (literal(a.name) && literal(a.parent) && /cri[ae]|nova pasta/i.test(q) && /\s(?:em|na|no|dentro)\s/i.test(q))
         return {kind:a.kind,name:a.name,parent:a.parent}; break;
       case 'prepare_antigravity': if (literal(a.goal) && /\bantigravity\b/i.test(q) && /prompt|rascunho/i.test(q))

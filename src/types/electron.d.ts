@@ -89,7 +89,7 @@ export interface ElectronAPI {
   ) => () => void;
   executeTool: (toolName: string, args: Record<string, unknown>) => Promise<ToolResult>;
   hideWindow: () => Promise<void>;
-  beginUiTask?: (query:string) => Promise<string|null>;
+  beginUiTask?: (query:string,cycle?:boolean) => Promise<string|null>;
   executeUiTask?: (id:string,call:import('../../electron/uiTools').UiCall) => Promise<import('../../electron/uiTools').UiResult>;
   stopUiTask?: () => void;
   openWindowGuide?: (vaultId: string) => void;

@@ -43,7 +43,7 @@ unsafe fn caption(h: HWND, p: [i32; 2], kind: u32) -> bool {
     }
     let packed = ((y as u16 as usize) << 16) | (x as u16 as usize);
     let mut hit = 0usize;
-    SendMessageTimeoutW(
+    if SendMessageTimeoutW(
         h,
         WM_NCHITTEST,
         0,
@@ -51,11 +51,20 @@ unsafe fn caption(h: HWND, p: [i32; 2], kind: u32) -> bool {
         SMTO_ABORTIFHUNG,
         300,
         &mut hit,
-    ) != 0
-        && hit == kind as usize
+    ) == 0
+    {
+        return false;
+    }
+    // WPF can report HTCAPTION for the DWM-managed minimize button.
+    // Require the exact enabled system button center again at dispatch.
+    hit == kind as usize
+        || (kind == HTMINBUTTON
+            && hit == HTCAPTION as usize
+            && GetWindowLongW(h, GWL_STYLE) as u32 & WS_MINIMIZEBOX != 0
+            && button_center(h, false) == Some(p))
 }
 
-unsafe fn button(h: HWND, closing: bool) -> Option<[i32; 2]> {
+unsafe fn button_center(h: HWND, closing: bool) -> Option<[i32; 2]> {
     let mut title = TITLEBARINFOEX::default();
     title.cbSize = size_of::<TITLEBARINFOEX>() as u32;
     let mut result = 0;
@@ -72,6 +81,9 @@ unsafe fn button(h: HWND, closing: bool) -> Option<[i32; 2]> {
         return None;
     }
     let r = title.rgrect[if closing { 5 } else { 2 }];
+    if !closing && title.rgstate[2] != 0 {
+        return None;
+    }
     if r.right <= r.left || r.bottom <= r.top {
         return None;
     }
@@ -79,6 +91,11 @@ unsafe fn button(h: HWND, closing: bool) -> Option<[i32; 2]> {
         r.left + (r.right - r.left) / 2,
         r.top + (r.bottom - r.top) / 2,
     ];
+    Some(p)
+}
+
+unsafe fn button(h: HWND, closing: bool) -> Option<[i32; 2]> {
+    let p = button_center(h, closing)?;
     caption(h, p, if closing { HTCLOSE } else { HTMINBUTTON }).then_some(p)
 }
 
@@ -135,7 +152,7 @@ pub(super) unsafe fn serve() -> ResultGuide {
             }
         }
     });
-    let mut selected: Option<(&Choice, Frame)> = None;
+    let mut selected: Option<(Choice, Frame)> = None;
     let mut armed = false;
     let _guard = crate::input::watch()?;
     let mut dispatched = false;
@@ -159,7 +176,7 @@ pub(super) unsafe fn serve() -> ResultGuide {
         {
             return Err("changed");
         }
-        if let Some((c, f)) = selected {
+        if let Some((ref c, f)) = selected {
             let h = c.hwnd as HWND;
             // An action may change the caption, never the window or its owner.
             let now = identify(h).ok_or("changed")?;
@@ -182,7 +199,7 @@ pub(super) unsafe fn serve() -> ResultGuide {
             reply(json!({"valid":true}))?;
             continue;
         }
-        let Some((choice, frame)) = selected else {
+        let Some((ref mut choice, frame)) = selected else {
             if cmd.op == "navigate" {
                 navigating = true;
                 reply(json!({"valid":true}))?;
@@ -224,11 +241,20 @@ pub(super) unsafe fn serve() -> ResultGuide {
                 }
             }
             let frame = geometry(h).ok_or("changed")?;
-            selected = Some((c, frame));
+            selected = Some((c.clone(), frame));
             reply(json!({"frame":frame}))?;
             continue;
         };
         let h = choice.hwnd as HWND;
+        // Only the local executor can advance after a verified UIA receipt.
+        // The HWND, owning thread, process, focus watch and geometry stay bound.
+        if dispatched && !armed && cmd.op == "next" {
+            choice.title = identify(h).ok_or("changed")?.title;
+            dispatched = false;
+            sent = false;
+            reply(json!({"valid":true}))?;
+            continue;
+        }
         if dispatched && cmd.op != "input" {
             return Err("input");
         }

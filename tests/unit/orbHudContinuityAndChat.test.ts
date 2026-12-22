@@ -467,9 +467,9 @@ async function runTests() {
   await askHud('abre o grafo');
   assert.equal(panel, 'graph');
   assert.match(await askHud('Qual painel está aberto?'), /Grafo/);
-  assert.deepEqual(directDesktop('abre o Bloco de Notas do Windows'), {kind:'launch_app', appName:'Bloco de Notas'});
+  assert.deepEqual(directDesktop('abre o Bloco de Notas do Windows'), {kind:'launch_app', appName:'Bloco de Notas do Windows'});
   await askOrb('abre o Bloco de Notas do Windows');
-  assert.deepEqual(external, [{kind:'launch_app', appName:'Bloco de Notas'}]);
+  assert.deepEqual(external, [{kind:'launch_app', appName:'Bloco de Notas do Windows'}]);
   assert.match(await askOrb('Quais notas eu tenho?'), /Viagem 1/);
   assert.equal(noteReads, 0);
   assert.equal(panel, 'graph');

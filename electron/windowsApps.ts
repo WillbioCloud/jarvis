@@ -44,6 +44,18 @@ do {
         if ($view.HWND -eq $h.ToInt64()) { $view.Document.Folder.Self.Path }
       })
       if ($paths.Count -ne 1 -or $paths[0] -ine $env:JARVIS_EXPECTED) {continue}
+
+    } elseif ($env:JARVIS_KIND -eq 'package') {
+      # ActivateApplication returns the PID of the activated package, even on reuse.
+      [uint32]$ownerId=0
+      [void][Jarvis.Opened]::GetWindowThreadProcessId($h,[ref]$ownerId)
+      if ($ownerId -ne [uint32]$env:JARVIS_EXPECTED) {
+        if ($ui.Current.ClassName -ne 'ApplicationFrameWindow' -or
+            (Get-Process -Id $ownerId).ProcessName -ne 'ApplicationFrameHost') {continue}
+        $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$env:JARVIS_EXPECTED)
+        $content=$ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+        if (!$content -or $content.Current.IsOffscreen) {continue}
+      }
     } elseif ($env:JARVIS_KIND -eq 'app') {
       if ((Get-Process -Id $ui.Current.ProcessId).Path -ine $env:JARVIS_EXPECTED) {continue}
     } else {
@@ -67,7 +79,7 @@ do {
 } while ($watch.ElapsedMilliseconds -lt 5500)
 `;
 
-export async function confirmOpened(kind:'folder'|'chrome'|'app', expected:string) {
+export async function confirmOpened(kind:'folder'|'chrome'|'app'|'package', expected:string) {
   const controller = new AbortController();
   try {
     const raw = await windows(openedWindow, {JARVIS_KIND:kind, JARVIS_EXPECTED:expected});
@@ -99,11 +111,16 @@ export async function catalog(): Promise<CatalogApp[]> {
 const forbidden = /(?:^|[^a-z0-9])(admin(?:istrador|istrator)?|terminal|cmd|powershell(?:_ise)?|pwsh|bash|wsl|ubuntu|debian|kali|shell|git-bash|regedit|regsvr32|rundll32|mshta|wscript|cscript|python\d*|node|ruby|perl|msiexec|uninstall|desinstalar|prompt de comando|command prompt)(?:[^a-z0-9]|$)/i;
 const key = (s: string) => normalizeName(s).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 export function matchesFor(name: string, apps: CatalogApp[]) {
-  const q = key(name);
-  if (!q) return [];
-  const exact = apps.filter(app => key(app.name) === q);
-  if (exact.length) return exact;
-  return apps.filter(app => q.split(' ').every(word => key(app.name).split(' ').some(w => w.startsWith(word))));
+  const full = key(name);
+  const short = full.replace(/\s+(?:d[oa]|de)\s+(?:windows|microsoft)$/,'');
+  for (const q of new Set([full,short])) {
+    if (!q) continue;
+    const exact = apps.filter(app => key(app.name) === q);
+    if (exact.length) return exact;
+    const prefix = apps.filter(app => q.split(' ').every(word => key(app.name).split(' ').some(w => w.startsWith(word))));
+    if (prefix.length) return prefix;
+  }
+  return [];
 }
 
 const standardUser = String.raw`
@@ -144,8 +161,9 @@ export async function startCatalogApp(app: CatalogApp, prompt = false, navigatio
   const shortcutMarker = chrome && app.id === 'Chrome' && app.args === '--source-shortcut-location=start-menu';
   if ((app.args && !shortcutMarker) || [app.name, app.id, path.basename(app.target)].some(x => forbidden.test(normalizeName(x)))) throw Error();
   if (!app.target && !prompt && /^[\w.-]+_[a-z0-9]{13}![\w.-]+$/i.test(app.id)) {
-    if (!(Number(await windows(activate, { JARVIS_APPID: app.id })) > 0)) throw Error();
-    return;
+    const pid = Number(await windows(activate, { JARVIS_APPID: app.id }));
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw Error();
+    return pid;
   }
   const target = app.target;
   const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA,
@@ -175,7 +193,7 @@ export async function startCatalogApp(app: CatalogApp, prompt = false, navigatio
   });
 }
 
-export async function openInstalled(name: string, prompt = false, list = catalog, start = startCatalogApp):
+export async function openInstalled(name: string, prompt = false, list = catalog, start: (app:CatalogApp,prompt:boolean)=>Promise<number|void> = startCatalogApp, verify = confirmOpened):
     Promise<LocalResult & { target?: string }> {
   if (typeof name !== 'string' || !/^[\p{L}\p{N} .+()_-]{1,100}$/u.test(name) ||
       !key(name) || /\.(exe|bat|lnk|cmd|ps1|com|msi)$/i.test(name) || forbidden.test(normalizeName(name)))
@@ -188,17 +206,13 @@ export async function openInstalled(name: string, prompt = false, list = catalog
     message: 'Qual desses aplicativos, senhor?' };
   try {
     const app = matches[0];
-    await start(app, prompt);
-    if (!prompt && start === startCatalogApp && /^chrome\.exe$/i.test(path.basename(app.target))) {
-      if (!await confirmOpened('chrome', app.target))
-        return rejected('Solicitei a abertura, mas não consegui confirmar a janela do Chrome em primeiro plano, senhor.');
-      return {ok:true, verified:true, message:'O Chrome está aberto em primeiro plano, senhor.'};
-    }
-    if(!prompt && start===startCatalogApp && app.target){
-      if(!await confirmOpened('app',app.target))return rejected('Não consegui confirmar o aplicativo em primeiro plano, senhor.');
-      return {ok:true,verified:true,message:'O aplicativo está em primeiro plano, senhor.'};
-    }
-    return { ok: true, message: 'O Windows iniciou o aplicativo, senhor.', target: prompt ? app.target : undefined };
+    const pid = await start(app, prompt);
+    if (prompt) return {ok:true, message:'O Windows iniciou o aplicativo, senhor.',target:app.target};
+    const kind = !app.target ? 'package' : /^chrome\.exe$/i.test(path.basename(app.target)) ? 'chrome' : 'app';
+    if ((!app.target && (!pid || !Number.isSafeInteger(pid) || pid<1)) ||
+        !await verify(kind,app.target || String(pid)))
+      return rejected('Não consegui confirmar o aplicativo em primeiro plano, senhor.');
+    return {ok:true,verified:true,message:kind==='chrome'?'O Chrome está aberto em primeiro plano, senhor.':'O aplicativo está em primeiro plano, senhor.'};
   } catch { return rejected('O Windows não confirmou uma inicialização segura desse aplicativo, senhor.'); }
 }
 

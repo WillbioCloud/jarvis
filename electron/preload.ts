@@ -169,7 +169,7 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:execute', toolName, args);
   },
 
-  beginUiTask: (query:string) => ipcRenderer.invoke('ui:begin',query),
+  beginUiTask: (query:string,cycle?:boolean) => ipcRenderer.invoke('ui:begin',query,cycle),
   executeUiTask: (id:string,plan:unknown) => ipcRenderer.invoke('ui:execute',id,plan),
   stopUiTask: () => ipcRenderer.send('ui:stop'),
   openWindowGuide: (vaultId: string) => ipcRenderer.send('guide:open', vaultId),
