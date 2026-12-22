@@ -424,7 +424,99 @@ async function runTests() {
   assert.equal(ownerChatMessages.some((m) => m.text === SEVEN_QUESTIONS), false, 'Chat de Ana não vazou para o owner');
   console.log('  ✅ [PASS] Aceite 5: falha de TTS preserva texto, interrupção explícita + correção no contexto e isolamento de vault');
 
-  console.log('\n🎉 TODOS OS 5 CRITÉRIOS DE ACEITE ORB → HUD PASSARAM COM 100% DE SUCESSO!');
+  const { bindHud, observeEngine, readHud } = await import('../../src/services/hudControl');
+  const { voiceChoice } = await import('../../src/services/voiceChoice');
+  const { directDesktop } = await import('../../src/services/localIntent');
+  const api = (window as any).electronAPI;
+  let panel: import('../../src/services/hudControl').HudPanel = 'chat';
+  let state = 'idle', color = '#1d4ed8', version = 1;
+  const unbind = bindHud({
+    open(next) { panel = next; return true; },
+    read: () => ({ panel, theme: 'dark', background: 'navy', hudState: 'thinking',
+      signal: 'amber', orb: { state, color } }),
+  });
+  const external: any[] = [];
+  const notes: any[] = [];
+  let noteReads = 0;
+  api.localAction = async (action: any) => { external.push(action); return {message:'ok'}; };
+  api.beginUiTask = async () => { external.push('uia'); return 'fixture'; };
+  api.executeUiTask = async () => 'ok';
+  api.noteTitles = async () => [{id:'abc', title:'Viagem ' + version}];
+  api.notesGet = async (id: string) => { noteReads++; return {id, title:'Viagem', content:'Kyoto ' + version}; };
+  api.notesCreate = async (note: any) => {
+    notes.push({ ...note, id:'note' });
+    return { success:true, note:notes[0] };
+  };
+  api.notesList = async () => notes;
+  api.hudRuntime = async () => ({ stt:'Whisper local', vision:'anexo-' + version });
+  api.getWindowGuideModel = async () => ({ provider:'Guia', model:'visual-' + version, key:'NUNCA',
+    observed: { vaultId:'owner', provider:'Anterior', model:'modelo-' + version } });
+  api.ttsGetState = async () => ({ primaryProfileId:'x', profiles:[
+    {id:'x', name:'Perfil ' + version, provider:'Motor', model:'modelo-' + version, key:'NUNCA'}] });
+  const askHud = async (text: string) => {
+    let answer = '';
+    await service.streamQuery(text, {onComplete: r => { answer = r; }}, undefined, 'hud');
+    return answer;
+  };
+  await askOrb('Abre a Agenda');
+  await askHud('Abre a Agenda');
+  await askOrb('Clique na aba Agenda do HUD');
+  assert.equal(panel, 'agenda');
+  await askOrb('Mostra minhas notas no HUD');
+  assert.equal(panel, 'notes');
+  await askHud('abre o grafo');
+  assert.equal(panel, 'graph');
+  assert.match(await askHud('Qual painel está aberto?'), /Grafo/);
+  assert.deepEqual(directDesktop('abre o Bloco de Notas do Windows'), {kind:'launch_app', appName:'Bloco de Notas'});
+  await askOrb('abre o Bloco de Notas do Windows');
+  assert.deepEqual(external, [{kind:'launch_app', appName:'Bloco de Notas'}]);
+  assert.match(await askOrb('Quais notas eu tenho?'), /Viagem 1/);
+  assert.equal(noteReads, 0);
+  assert.equal(panel, 'graph');
+  assert.match(await askHud('Leia a nota Viagem 1'), /Kyoto 1/);
+  assert.equal(noteReads, 1);
+  assert.match(await askHud('Qual STT transcreveu?'), /Sem execução observada/);
+  for (version of [1,2]) {
+    observeEngine('stt','owner','Transcritor-' + version);
+    voiceChoice.update({lastUsed: {vaultId:'owner', provider:'Fallback', model:'tts-' + version,
+      profileName:'Voz ' + version} as any});
+    const engines = await askHud('Qual modelo de visão do Guia Visual, STT e TTS estão em uso?');
+    for (const key of ['anexo-', 'visual-', 'Transcritor-', 'Perfil ', 'tts-', 'Voz ']) assert(engines.includes(key + version), engines);
+    assert.doesNotMatch(engines, /NUNCA/);
+    assert.match(await askHud('Qual a cor do HUD e o estado do Orb?'), new RegExp('navy.*amber.*' + state + '.*' + color));
+    state = 'listening'; color = '#00f5ff';
+  }
+  assert.equal(await readHud({kind:'note', title:'Viagem 2'}, 'guest'), '');
+  assert.equal(noteReads, 1);
+  const { htmlArtifact } = await import('../../src/services/hudChatBridge');
+  assert.match(htmlArtifact('```html\n<html><body>trecho', false), /parcial/);
+  const html = '```html\n<html><body>[[ACTION:save_note]]\n\n\n' + 'biscoito '.repeat(750) + '</body></html>\n```';
+  let truncated = false;
+  internal.getStreamResponse = async function* () { yield {text:html, truncated}; };
+  const task = 'Cria o código HTML completo de uma loja de biscoitos';
+  assert.equal(await askHud(task), html);
+  const count = chatHistoryService.loadMessages().length;
+  await askOrb(task);
+  assert.equal(chatHistoryService.loadMessages().length, count);
+  await askOrb('Põe no chat');
+  assert.equal(panel, 'chat');
+  assert.equal(chatHistoryService.loadMessages().at(-1)?.text, html);
+  truncated = true;
+  const incomplete = await askOrb(task + ' e coloca no chat');
+  assert.match(incomplete, /parcial/);
+  assert.doesNotMatch(incomplete, /pronto|completo|coloquei/i);
+  assert.match(await askHud(task), /parcial/);
+  service.recordEphemeralExchange('Teste', 'Rascunho de viagem');
+  assert.match(await askOrb('salva isso'), /chat ativo ou nas Notas/);
+  assert.match(await askOrb('sim'), /destino/);
+  assert.equal(notes.length, 0);
+  await askOrb('salva nas Notas Rápidas');
+  assert.equal(notes[0]?.content, 'Rascunho de viagem');
+  assert.equal(external.length, 1);
+  await askOrb('Clique no botão Detalhes na janela Ensaio');
+  assert.equal(external.at(-1), 'uia');
+  unbind();
+  console.log('PASS HUD, notas, HTML integral e parcial, motores, aparência e roteamento externo');
 }
 
 runTests().catch((err) => {

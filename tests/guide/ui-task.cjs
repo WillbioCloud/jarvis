@@ -55,7 +55,24 @@ async function run(){
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));
   const main=new BrowserWindow({show:false,width:460,height:56,x:12,y:20,webPreferences:{preload:path.join(out,'preload.js')}});
   await main.loadURL('data:text/html,<title>Test</title>');
+  const arrows=[];
   app.on('browser-window-created',(_,win)=>{
+    if(win.getSize().every(n=>n===104)){
+      const trace={shown:false,positions:[],pulses:0,svg:false};
+      arrows.push(trace);
+      const position=win.setPosition.bind(win);
+      win.setPosition=(x,y,...args)=>{trace.positions.push(x+','+y);return position(x,y,...args);};
+      const show=win.showInactive.bind(win);
+      win.showInactive=()=>{show();trace.shown=win.isVisible();};
+      const css=win.webContents.insertCSS.bind(win.webContents);
+      win.webContents.insertCSS=(s,...args)=>{if(s.includes('@keyframes pulse'))trace.pulses++;return css(s,...args);};
+      const load=win.loadURL.bind(win);
+      win.loadURL=(url,...args)=>{
+        const svg=decodeURIComponent(url);
+        trace.svg=svg.includes('stroke="#000"') && svg.includes('M0 0 L20') && svg.includes('stroke-linejoin="round"');
+        return load(url,...args);
+      };
+    }
     const send=win.webContents.send.bind(win.webContents);
     win.webContents.send=(channel,view,...rest)=>{
       if(channel==='task:view'){
@@ -84,8 +101,17 @@ async function run(){
     console.log(result, output);
     return result;
   };
-  const q='Digite teste no campo Pesquisa na janela '+title+' e selecione a aba Detalhes e minimize a janela';
-  assert.match(await request(q),/verifiquei 3/);
+  const controls='Digite teste no campo Pesquisa na janela '+title+' e selecione a aba Detalhes';
+  if(process.argv.includes('--cursor-only')){
+    assert.match(await request(controls),/verifiquei as 2/);
+    assert.deepEqual(output.trim().split(/\r?\n/),['ready','value=t','value=te','value=tes','value=test','value=teste','selected']);
+    assert.deepEqual(arrows.map(a=>a.pulses),[0,1]);
+    assert(arrows.every(a=>a.shown && a.svg && new Set(a.positions).size>1));
+    console.log('PASS cursor visível em dois alvos, pulso apenas na seleção');
+    return;
+  }
+  const q=controls+' e minimize a janela';
+  assert.match(await request(q),/verifiquei as 3/);
   assert.deepEqual(output.trim().split(/\r?\n/),['ready','value=t','value=te','value=tes','value=test','value=teste','selected','minimized']);
 }
 app.whenReady().then(async()=>{

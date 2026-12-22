@@ -92,10 +92,12 @@ export interface ElectronAPI {
   beginUiTask?: (query:string) => Promise<string|null>;
   executeUiTask?: (id:string,plan:unknown) => Promise<string>;
   stopUiTask?: () => void;
-  openWindowGuide?: () => void;
-  getWindowGuideModel?: () => Promise<{ provider: string; model: string } | null>;
+  openWindowGuide?: (vaultId: string) => void;
+  hudRuntime?: () => Promise<{ stt: string; vision: string; fallback?: string }>;
+  noteTitles?: () => Promise<{ id: string; title: string }[]>;
+  getWindowGuideModel?: (vaultId?: string) => Promise<{ provider: string; model: string; observed?: {vaultId: string; provider: string; model: string} } | null>;
   onWindowGuideModelChange?: (callback: (info: { provider: string; model: string }) => void) => () => void;
-  hudWindow: (action: 'status' | 'minimize' | 'toggle-maximize') => Promise<void>;
+  hudWindow: (action: 'status' | 'show' | 'minimize' | 'toggle-maximize') => Promise<void>;
   onHudWindowChange: (callback: (state: { visible: boolean; maximized: boolean }) => void) => () => void;
   showWindow: () => Promise<void>;
   setWindowMode: (mode: 'hud' | 'orb' | 'stage') => Promise<void>;
@@ -304,7 +306,7 @@ export interface ElectronAPI {
       { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
     > }>;
     maxTokens: number;
-  }, onToken?: (token: string) => void) => Promise<{ text?: string; model?: string; provider?: string; fallback?: boolean; error?: string; interrupted?: boolean }>;
+  }, onToken?: (token: string) => void) => Promise<{ text?: string; truncated?: boolean; model?: string; provider?: string; fallback?: boolean; error?: string; interrupted?: boolean }>;
   cancelLocalTts?: () => void;
   speakOpenRouterTts?: (text: string, options?: any) => Promise<{
     presetAvailable?: boolean;

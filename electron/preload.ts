@@ -172,9 +172,9 @@ const electronAPI = {
   beginUiTask: (query:string) => ipcRenderer.invoke('ui:begin',query),
   executeUiTask: (id:string,plan:unknown) => ipcRenderer.invoke('ui:execute',id,plan),
   stopUiTask: () => ipcRenderer.send('ui:stop'),
-  openWindowGuide: () => ipcRenderer.send('guide:open'),
-  getWindowGuideModel: (): Promise<{ provider: string; model: string } | null> =>
-    ipcRenderer.invoke('guide:get-model'),
+  openWindowGuide: (vaultId: string) => ipcRenderer.send('guide:open', vaultId),
+  hudRuntime: () => ipcRenderer.invoke('hud:runtime'),
+  getWindowGuideModel: (vaultId?: string) => ipcRenderer.invoke('guide:get-model', vaultId),
   onWindowGuideModelChange: (callback: (info: { provider: string; model: string }) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, info: { provider: string; model: string }) =>
       callback(info);
@@ -183,7 +183,7 @@ const electronAPI = {
       ipcRenderer.removeListener('guide:model-changed', handler);
     };
   },
-  hudWindow: (action: 'status' | 'minimize' | 'toggle-maximize'): Promise<void> =>
+  hudWindow: (action: 'status' | 'show' | 'minimize' | 'toggle-maximize'): Promise<void> =>
     ipcRenderer.invoke('hud:window', action),
 
   onHudWindowChange: (callback: (state: { visible: boolean; maximized: boolean }) => void) => {
@@ -423,6 +423,7 @@ const electronAPI = {
     ipcRenderer.on('reminders:panel-open', handler);
     return () => ipcRenderer.removeListener('reminders:panel-open', handler);
   },
+  noteTitles: () => ipcRenderer.invoke('notes:titles'),
   notesList: (): Promise<any[]> => ipcRenderer.invoke('notes:list'),
   notesGet: (id: string): Promise<any> => ipcRenderer.invoke('notes:get', id),
   notesCreate: (input: { title: string; content: string; kind?: string }): Promise<any> =>

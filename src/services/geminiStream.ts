@@ -1,3 +1,5 @@
+import { observeEngine, openHud, panels, readHud } from './hudControl';
+import { htmlArtifact, PARTIAL_HTML } from './hudChatBridge';
 import { OrbMemory, parseOrbNote } from './orbMemory';
 import {
   OrbSessionMemory,
@@ -1024,7 +1026,8 @@ export class JarvisStreamService {
   private readonly orbSessionMemory = new OrbSessionMemory();
   private pendingChatWrite: {
     vaultId: string;
-    kind: 'verbatim' | 'generate';
+    kind: 'verbatim' | 'generate' | 'ask';
+    orb: boolean;
     text?: string;
     dedupeKey?: string;
     generationTask?: string;
@@ -2205,12 +2208,16 @@ export class JarvisStreamService {
 
   }
 
+  private authorizedOwner(voice: boolean) {
+    return vaults.active.vault_id === 'owner' && (!voice || (this.isManualVoiceSessionTurn
+      ? !this.lastPassiveSpeakerCheck?.ownerEnrolled || this.lastPassiveSpeakerCheck.verified
+      : !!this.lastSpeakerVerification?.verified));
+  }
+
   private async desktopTurn(query: string, voice: boolean, cb: StreamCallbacks, current: () => boolean) {
     const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
     if (!api?.localAction) return false;
-    const owner = vaults.active.vault_id === 'owner' && (!voice || (this.isManualVoiceSessionTurn
-      ? !this.lastPassiveSpeakerCheck?.ownerEnrolled || this.lastPassiveSpeakerCheck.verified
-      : this.lastSpeakerVerification?.verified));
+    const owner = this.authorizedOwner(voice);
     if (api.beginUiTask && api.executeUiTask && isUiRequest(query)) {
       let reply = 'Essa ação exige o perfil do proprietário, senhor.';
       if (owner && !interrupted(query)) {
@@ -2565,11 +2572,17 @@ export class JarvisStreamService {
    * - Pergunta antes de escrever quando o destino é ambíguo;
    * - Recupera trechos relevantes de chats antigos do perfil ativo sem misturar vaults nem inventar.
    */
+  public isHudRequest(text: string) {
+    return Boolean(parseHudChatIntent(text, vaults.active.name) ||
+      (this.pendingChatWrite && !this.pendingChatWrite.orb && this.pendingChatWrite.vaultId === vaults.active.vault_id));
+  }
+
   private async handleHudChatBridgeTurn(
     userText: string,
     cb: StreamCallbacks,
     isCurrent: () => boolean,
-    isOrb: boolean
+    isOrb: boolean,
+    voice = false
   ): Promise<'handled' | 'read_context_injected' | 'none'> {
     const activeVault = vaults.active;
     const activeVaultId = activeVault.vault_id;
@@ -2590,191 +2603,171 @@ export class JarvisStreamService {
         }
       }
       if (!isCurrent() || activeVault !== vaults.active) return;
-      cb.onComplete?.(reply, cleanInput);
+      // O artefato já registrado não pode ser substituído pela confirmação falada.
+      cb.onComplete?.(reply, recordAssistantInSession ? cleanInput : undefined);
       if (cb.textOnly) cb.onAudioEnd?.();
     };
 
-    const generateFormattedForChat = async (
-      generationTask: string,
-      isPromptArtifact: boolean,
-      dedupeKey: string
-    ) => {
-      const prevTextOnly = this.textOnly;
-      let generated = '';
-      try {
-        this.textOnly = true;
-        const genPrompt = buildGenerateForChatPrompt(generationTask, isPromptArtifact);
-        const sys = this.buildSystemPrompt(genPrompt);
-        const history = this.getRecentHistory(cleanInput);
-        const contents = [
-          ...history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.content }] })),
-          { role: 'user', parts: [{ text: `${sys}\n\n${genPrompt}` }] },
-        ];
-        const fallbackPrompt = `${sys}\n\n${genPrompt}`;
-        const ai = this.geminiKey ? new GoogleGenAI({ apiKey: this.geminiKey }) : null;
-        const stream = this.getStreamResponse(ai, contents, fallbackPrompt, 2048, undefined, undefined, sys);
-        for await (const chunk of stream) {
-          if (!isCurrent() || activeVault !== vaults.active) return;
-          if (chunk.text) generated += chunk.text;
-        }
-      } finally {
-        this.textOnly = prevTextOnly;
-      }
-
-      if (!isCurrent() || activeVault !== vaults.active) return;
-      const cleanArtifact = normalizePreservingStructure(
-        stripActionTags(stripThinkBlocks(generated))
-      );
-      if (!cleanArtifact) {
-        await finishWithReply('Senhor, não consegui gerar o conteúdo solicitado para enviar ao chat. Tente novamente.');
-        return;
-      }
-
-      // Guarda a versão completa também na RAM da sessão para ajustes nos turnos seguintes
-      if (isOrb) {
-        this.orbSessionMemory.recordAssistantTurn(activeVaultId, cleanArtifact, { now: Date.now() });
-      }
-
-      const writeRes = chatHistoryService.appendMessageToActiveChat({
-        sender: 'jarvis',
-        text: cleanArtifact,
-        source: 'text',
-        toolUsed: 'orb_generate_to_chat',
-        dedupeKey,
-      });
-
-      if (!writeRes.ok || !writeRes.verified) {
-        await finishWithReply(
-          'Gerei o conteúdo, mas não consegui confirmar a gravação no chat ativo, senhor. Por favor, tente novamente.'
-        );
-        return;
-      }
-
-      const confirmation = writeRes.duplicate
-        ? `Esse conteúdo já estava no chat ativo (${activeVault.name}), senhor, então mantive uma única cópia.`
-        : isPromptArtifact
-        ? `Pronto, senhor. Criei o prompt completo e coloquei no chat ativo.`
-        : `Pronto, senhor. Criei o texto completo e coloquei no chat ativo.`;
-
-      // Não sobrescreve na RAM o artefato completo recém-gerado com a confirmação curta
-      await finishWithReply(confirmation, false);
-    };
-
-    // 0. Verifica resposta a uma confirmação pendente de destino ambíguo
-    if (this.pendingChatWrite && this.pendingChatWrite.vaultId === activeVaultId) {
-      if (Date.now() - this.pendingChatWrite.createdAt > 5 * 60 * 1000) {
-        this.pendingChatWrite = null;
-      } else if (/^(?:sim|pode|pode\s+colocar|coloca|coloque|nesse|neste|no\s+chat\s+ativo|confirmo|ok|claro|positivo)\b/i.test(cleanInput)) {
-        const pending = this.pendingChatWrite;
-        this.pendingChatWrite = null;
-        if (pending.kind === 'verbatim' && pending.text) {
-          const writeRes = chatHistoryService.appendMessageToActiveChat({
-            sender: 'jarvis',
-            text: pending.text,
-            source: 'text',
-            toolUsed: 'orb_to_chat',
-            dedupeKey: pending.dedupeKey,
-          });
-          if (!writeRes.ok || !writeRes.verified) {
-            await finishWithReply('Senhor, não consegui confirmar a gravação no chat ativo.');
-            return 'handled';
-          }
-          await finishWithReply(
-            writeRes.duplicate
-              ? 'Esse conteúdo já estava no chat ativo, senhor, então não dupliquei.'
-              : 'Pronto, senhor. Coloquei no chat ativo exatamente como foi apresentado.'
-          );
-          return 'handled';
-        }
-        if (pending.kind === 'generate' && pending.generationTask) {
-          await generateFormattedForChat(
-            pending.generationTask,
-            Boolean(pending.isPromptArtifact),
-            pending.dedupeKey || `orb-gen:${activeVaultId}:${Date.now()}`
-          );
-          return 'handled';
-        }
-      } else if (/^(?:n[aã]o|cancela|cancelar|deixa|esquece)\b/i.test(cleanInput)) {
-        this.pendingChatWrite = null;
-        await finishWithReply('Entendido, senhor. Não gravei nada no chat.');
-        return 'handled';
-      }
-    }
-
     const intent = parseHudChatIntent(cleanInput, activeVault.name);
-    if (!intent) return 'none';
-
-    if (intent.kind === 'write_session_to_chat') {
-      const targetTurn = this.orbSessionMemory.findAssistantTurnForTransfer(
-        activeVaultId,
-        intent.targetHint,
-        this.sessionConversationBoundaryAt
-      );
-      if (!targetTurn) {
-        await finishWithReply(
-          'Ainda não encontrei uma resposta anterior nesta sessão para colocar no chat, senhor.'
-        );
-        return 'handled';
-      }
-
-      const dedupeKey = `orb-transfer:${activeVaultId}:${targetTurn.id}`;
-      if (intent.destinationAmbiguous) {
-        this.pendingChatWrite = {
-          vaultId: activeVaultId,
-          kind: 'verbatim',
-          text: targetTurn.content,
-          dedupeKey,
-          createdAt: Date.now(),
-        };
-        await finishWithReply(
-          `No momento só há o chat ativo do perfil ${activeVault.name} (não encontrei "${intent.requestedDestination || 'outro chat'}"). Deseja que eu coloque neste chat ativo, senhor?`
-        );
-        return 'handled';
-      }
-
-      const writeRes = chatHistoryService.appendMessageToActiveChat({
-        sender: 'jarvis',
-        text: targetTurn.content,
-        source: 'text',
-        toolUsed: 'orb_to_chat',
-        dedupeKey,
-      });
-
-      if (!writeRes.ok || !writeRes.verified) {
-        await finishWithReply(
-          'Senhor, não consegui confirmar a gravação no chat ativo. Tente novamente em instantes.'
-        );
-        return 'handled';
-      }
-
-      await finishWithReply(
-        writeRes.duplicate
-          ? 'Esse conteúdo já estava no chat ativo, senhor, então não dupliquei.'
-          : 'Pronto, senhor. Coloquei no chat ativo exatamente como foi apresentado.'
-      );
+    const pending = this.pendingChatWrite;
+    this.pendingChatWrite = null;
+    if (!intent && !pending) return 'none';
+    const owner = this.authorizedOwner(voice);
+    const notes = (intent?.kind === 'open' && intent.panel === 'notes') ||
+      (intent?.kind === 'inspect' && ['note', 'notes'].includes(intent.query.kind));
+    if (notes && !owner) {
+      await finishWithReply('As notas exigem o perfil do proprietário, senhor.');
+      return 'handled';
+    }
+    if (intent?.kind === 'unknown_panel') {
+      await finishWithReply('Qual painel do HUD deseja abrir, senhor?');
+      return 'handled';
+    }
+    if (intent?.kind === 'open') {
+      const opened = openHud(intent.panel);
+      await finishWithReply(opened ? panels[intent.panel] + ' em exibição, senhor.' : 'Não consegui abrir o HUD, senhor.');
+      return 'handled';
+    }
+    if (intent?.kind === 'inspect') {
+      const response = await readHud(intent.query, activeVaultId).catch(() => 'Não consegui consultar esse estado, senhor.');
+      await finishWithReply(response);
       return 'handled';
     }
 
-    if (intent.kind === 'generate_and_write_to_chat') {
-      const normalizedTask = intent.generationTask.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 120);
-      const dedupeKey = `orb-gen:${activeVaultId}:${this.sessionConversationBoundaryAt}:${normalizedTask}`;
+    const writeChat = async (text: string, dedupeKey: string, generated = false, prompt = false) => {
+      if (!isCurrent() || activeVault !== vaults.active) return;
+      const result = chatHistoryService.appendMessageToActiveChat({
+        sender: 'jarvis', text, source: 'text', dedupeKey,
+        toolUsed: generated ? 'orb_generate_to_chat' : 'orb_to_chat',
+      });
+      if (!result.ok || !result.verified || result.vaultId !== activeVaultId) {
+        await finishWithReply('Senhor, não consegui confirmar a gravação no chat ativo.', false);
+        return;
+      }
+      const opened = openHud('chat');
+      const reply = text.startsWith(PARTIAL_HTML) ? 'O código ficou parcial, senhor. Confira o trecho no chat ativo.'
+        : result.duplicate ? 'Esse conteúdo já estava no chat ativo, senhor, então não dupliquei.'
+        : prompt ? 'Pronto, senhor. Criei o prompt completo e coloquei no chat ativo.'
+        : 'Pronto, senhor. Coloquei no chat ativo exatamente como foi apresentado.';
+      await finishWithReply(reply + (opened || typeof window === 'undefined' || !window.electronAPI?.hudWindow ? '' : ' Não consegui exibir o HUD.'), false);
+    };
 
-      if (intent.destinationAmbiguous) {
-        this.pendingChatWrite = {
-          vaultId: activeVaultId,
-          kind: 'generate',
-          generationTask: intent.generationTask,
-          isPromptArtifact: intent.isPromptArtifact,
-          dedupeKey,
-          createdAt: Date.now(),
-        };
-        await finishWithReply(
-          `No momento só há o chat ativo do perfil ${activeVault.name} (não encontrei "${intent.requestedDestination || 'outro chat'}"). Deseja que eu crie e coloque neste chat ativo, senhor?`
-        );
+    const generateFormattedForChat = async (task: string, prompt: boolean, dedupeKey?: string) => {
+      await this.loadKeys();
+      if (!isCurrent() || activeVault !== vaults.active) return;
+      const html = /\bhtml\b/i.test(task);
+      const prevTextOnly = this.textOnly;
+      let generated = '';
+      let truncated = false;
+      try {
+        this.textOnly = true;
+        const genPrompt = html ? task : buildGenerateForChatPrompt(task, prompt);
+        const sys = html
+          ? 'Produza um documento HTML autocontido, de <!doctype html> até </html>, em um único bloco de código html. Não execute ações. Entregue só o código.'
+          : this.buildSystemPrompt(genPrompt);
+        const history = this.getRecentHistory(cleanInput);
+        const fallback = sys + '\n\n' + genPrompt;
+        const contents = [
+          ...history.map(h => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.content }] })),
+          { role: 'user', parts: [{ text: fallback }] },
+        ];
+        const ai = this.geminiKey ? new GoogleGenAI({ apiKey: this.geminiKey }) : null;
+        for await (const chunk of this.getStreamResponse(ai, contents, fallback, html ? 8192 : 2048, undefined, undefined, sys)) {
+          if (!isCurrent() || activeVault !== vaults.active) return;
+          generated += chunk.text || '';
+          truncated ||= Boolean(chunk.truncated);
+        }
+      } catch {
+        truncated = true;
+      } finally {
+        if (isCurrent()) this.textOnly = prevTextOnly;
+      }
+      if (!isCurrent() || activeVault !== vaults.active) return;
+      if (!generated.trim()) {
+        await finishWithReply('Não consegui gerar o conteúdo solicitado, senhor.');
+        return;
+      }
+      const artifact = html ? htmlArtifact(generated, truncated)
+        : normalizePreservingStructure(stripActionTags(stripThinkBlocks(generated)));
+      if (!artifact || (!html && truncated)) {
+        await finishWithReply('A geração ficou incompleta, senhor.');
+        return;
+      }
+      if (isOrb) this.orbSessionMemory.recordAssistantTurn(activeVaultId, artifact);
+      if (dedupeKey) await writeChat(artifact, dedupeKey, true, prompt);
+      else if (!isOrb) await finishWithReply(artifact);
+      else await finishWithReply(artifact.startsWith(PARTIAL_HTML)
+        ? 'O código ficou parcial, senhor. Quer o trecho no chat?'
+        : 'Preparei o HTML, senhor. Quer que eu coloque no chat?', false);
+    };
+
+    const saveNote = async (content: string) => {
+      if (!owner) return finishWithReply('As notas exigem o perfil do proprietário, senhor.');
+      if (!content) return finishWithReply('Qual conteúdo devo salvar nas Notas Rápidas, senhor?');
+      const result = await this.executeOsTool('save_note', {
+        title: content.split('\n')[0].slice(0, 70), content, kind: 'note',
+      }, 'user');
+      await finishWithReply(result.ok ? 'Salvei nas Notas Rápidas, senhor.' : result.message, false);
+    };
+
+    if (pending && pending.vaultId === activeVaultId && pending.orb === isOrb && Date.now() - pending.createdAt <= 300000) {
+      const answer = cleanInput.toLowerCase().replace(/[.!?]+$/, '');
+      if (/^(?:n[aã]o|cancela|cancelar|deixa|esquece)\b/.test(answer)) {
+        await finishWithReply('Entendido, senhor. Não gravei nada no chat.', false);
         return 'handled';
       }
-
-      await generateFormattedForChat(intent.generationTask, intent.isPromptArtifact, dedupeKey);
+      if (pending.kind === 'ask' && (/^(?:nas? )?notas?(?: r[aá]pidas?)?$/.test(answer) ||
+          (intent?.kind === 'destination' && intent.target === 'notes' && !intent.content))) {
+        await saveNote(pending.text || '');
+        return 'handled';
+      }
+      const activeChat = /^(?:no )?chat(?: ativo)?$/.test(answer);
+      const confirm = /^(?:sim|pode|pode colocar|coloca|coloque|nesse|neste|confirmo|ok|claro|positivo)$/.test(answer);
+      if (pending.kind === 'ask' && confirm) {
+        this.pendingChatWrite = pending;
+        await finishWithReply('Em qual destino, senhor? Chat ou Notas Rápidas?', false);
+        return 'handled';
+      }
+      if (activeChat || confirm ||
+          (pending.kind === 'ask' && intent?.kind === 'write_session_to_chat' && !intent.destinationAmbiguous)) {
+        if (pending.generationTask) await generateFormattedForChat(pending.generationTask, !!pending.isPromptArtifact, pending.dedupeKey);
+        else if (pending.text) await writeChat(pending.text, pending.dedupeKey!);
+        else await finishWithReply('Que conteúdo devo colocar no chat, senhor?');
+        return 'handled';
+      }
+    }
+    if (!intent) return 'none';
+    if (intent.kind === 'html') {
+      await generateFormattedForChat(intent.task, false);
+      return 'handled';
+    }
+    const base = { vaultId: activeVaultId, orb: isOrb, createdAt: Date.now() };
+    if (intent.kind === 'write_session_to_chat' || intent.kind === 'destination') {
+      const source = isOrb ? this.orbSessionMemory.findAssistantTurnForTransfer(
+        activeVaultId, cleanInput, this.sessionConversationBoundaryAt
+      ) : chatHistoryService.loadMessages().reverse().find(m => m.sender === 'jarvis');
+      const text = source && ('content' in source ? source.content : source.text) || '';
+      const dedupeKey = 'orb-transfer:' + activeVaultId + ':' + source?.id;
+      if (intent.kind === 'destination') {
+        if (intent.target === 'ask') {
+          this.pendingChatWrite = { ...base, kind: 'ask', text, dedupeKey };
+          await finishWithReply('No chat ativo ou nas Notas Rápidas, senhor?', false);
+        } else await saveNote(intent.content || text);
+      } else if (!text) {
+        await finishWithReply('Ainda não encontrei uma resposta anterior nesta sessão para colocar no chat, senhor.');
+      } else if (intent.destinationAmbiguous) {
+        this.pendingChatWrite = { ...base, kind: 'verbatim', text, dedupeKey };
+        await finishWithReply('Não encontrei esse destino. Deseja que eu coloque no chat ativo do perfil ' + activeVault.name + ', senhor?', false);
+      } else await writeChat(text, dedupeKey);
+      return 'handled';
+    }
+    if (intent.kind === 'generate_and_write_to_chat') {
+      const dedupeKey = 'orb-gen:' + activeVaultId + ':' + this.sessionConversationBoundaryAt + ':' + intent.generationTask.slice(0, 120);
+      if (intent.destinationAmbiguous) {
+        this.pendingChatWrite = { ...base, kind: 'generate', generationTask: intent.generationTask,
+          isPromptArtifact: intent.isPromptArtifact, dedupeKey };
+        await finishWithReply('Deseja que eu crie e coloque no chat ativo do perfil ' + activeVault.name + ', senhor?', false);
+      } else await generateFormattedForChat(intent.generationTask, intent.isPromptArtifact, dedupeKey);
       return 'handled';
     }
 
@@ -2864,6 +2857,10 @@ export class JarvisStreamService {
   private lastExecutedSideEffectBatch: { turnId: number; keys: Set<string>; at: number } | null = null;
 
   public async executeOsTool(name: string, args: Record<string, any>, origin: 'model' | 'user' = 'model'): Promise<ToolOutcome> {
+    // Também protege a rota legada de ferramentas, inclusive chamadas propostas pelo modelo.
+    if (vaults.active.vault_id !== 'owner' && /^(?:list_notes|search_notes|show_notes|save_note|update_note|delete_note|search_and_save_note|save_and_schedule_recipe)$/.test(name)) {
+      return ToolOutcome.failure('As notas exigem o perfil do proprietário, senhor.', 'PERMISSION_DENIED');
+    }
     // Promoção de list_* para show_* se o usuário pediu para abrir/mostrar/ver/exibir/visualizar
     const userQuery = (this.currentQuery || '').toLowerCase();
     const hasShowIntent = /(?:abr[ae]|abrir|mostr[ae]|mostrar|ver|exib[ae]|exibir|visualiz[ae]|visualizar)/i.test(userQuery);
@@ -4049,7 +4046,7 @@ export class JarvisStreamService {
     system?: string,
     voiceProgress?: (text: string) => void,
     attachment = false
-  ): AsyncGenerator<{ text: string }> {
+  ): AsyncGenerator<{ text: string; truncated?: boolean }> {
     // Se a requisição contiver imagem multimodal, filtra modelos para os que suportam visão
     const hasImage = contents.some((c) =>
       c.parts?.some((p: any) => p.inlineData?.mimeType?.startsWith('image/'))
@@ -4077,6 +4074,7 @@ export class JarvisStreamService {
       }));
       const voiceId = voiceProgress || this.orbChannel ? crypto.randomUUID() : undefined;
       if (voiceId) this.voiceRequestId = voiceId;
+      const requestVault = vaults.active.vault_id;
       let partial = '';
       const result = await api.completeModel({ route: hasImage ? 'vision' : 'chat', messages: system ? [{role:'system',content:system}, ...messages] : messages, maxTokens,
         model: routing?.model, role: routing?.route === 'FAST_MEMORY' ? 'fast' : 'heavy', voiceId },
@@ -4089,7 +4087,8 @@ export class JarvisStreamService {
       if (result.text) {
         this.lastLlmProvider = result.provider || (hasImage ? 'cheaper-inference' : 'openrouter');
         this.lastLlmModel = result.model || '';
-        yield { text: result.text };
+        if (hasImage) observeEngine('attachment', requestVault, [this.lastLlmProvider, result.model].filter(Boolean).join(' / '));
+        yield { text: result.text, truncated: result.truncated };
         return;
       }
       if (hasImage) {
@@ -4101,7 +4100,8 @@ export class JarvisStreamService {
         if (backup.text) {
           this.lastLlmProvider = 'openrouter';
           this.lastLlmModel = backup.model || '';
-          yield { text: backup.text };
+          observeEngine('attachment', requestVault, ['OpenRouter', backup.model].filter(Boolean).join(' / '));
+          yield { text: backup.text, truncated: backup.truncated };
           return;
         }
         visionError = result.error;
@@ -4195,13 +4195,13 @@ export class JarvisStreamService {
         this.lastLlmProvider = 'gemini';
         this.lastLlmModel = model;
         if (first.value) {
-          yield { text: first.value.text || '' };
+          yield { text: first.value.text || '', truncated: first.value.candidates?.[0]?.finishReason === 'MAX_TOKENS' };
         }
 
         while (true) {
           const next = await iterator.next();
           if (next.done) break;
-          yield { text: next.value?.text || '' };
+          yield { text: next.value?.text || '', truncated: next.value?.candidates?.[0]?.finishReason === 'MAX_TOKENS' };
         }
         return;
       } catch (err: any) {
@@ -5654,8 +5654,11 @@ export class JarvisStreamService {
     }
 
     // FASE -1: Confirmação vocal de ações sensíveis pendentes (Etapa 5 - SDD v2 §T3)
-    if (!isSystemMessage && await this.desktopTurn(prompt,false,cb,isCurrent)) return;
-    if (!isSystemMessage && (await this.runCommandSequence(prompt,false,cb) || await this.directButton(prompt,false,cb))) return;
+    if (orb && !isSystemMessage) this.orbSessionMemory.recordUserTurn(profile.vault_id, prompt);
+    const chatBridgeOutcome = isSystemMessage ? 'none' : await this.handleHudChatBridgeTurn(prompt, cb, isCurrent, orb);
+    if (!isCurrent() || chatBridgeOutcome === 'handled') return;
+    if (!isSystemMessage && chatBridgeOutcome === 'none' &&
+        (await this.desktopTurn(prompt,false,cb,isCurrent) || await this.runCommandSequence(prompt,false,cb) || await this.directButton(prompt,false,cb))) return;
     if (!isSystemMessage && toolRegistry.hasPendingConfirmation()) {
       if (toolRegistry.isConfirmationAffirmative(prompt)) {
         const outcome = await toolRegistry.executePendingConfirmation({
@@ -5726,18 +5729,6 @@ export class JarvisStreamService {
     }
 
     await this.loadKeys();
-
-    if (orb && !isSystemMessage) {
-      this.orbSessionMemory.recordUserTurn(profile.vault_id, prompt, Date.now());
-    }
-
-    // Ponte controlada Orb ↔ Chat persistido do HUD (leitura seletiva / escrita verbatim / geração formatada)
-    const chatBridgeOutcome = isSystemMessage
-      ? 'none'
-      : await this.handleHudChatBridgeTurn(prompt, cb, isCurrent, orb);
-    if (chatBridgeOutcome === 'handled') {
-      return;
-    }
 
     // Fase 0 determinística de lembretes (suporta complemento em outro turno entre Orb e HUD sem duplicar nem passar pelo LLM)
     if (!isSystemMessage && chatBridgeOutcome === 'none' && await this.handleReminderTurnIfMatched(prompt, cb, isCurrent, orb)) {
@@ -6435,8 +6426,9 @@ export class JarvisStreamService {
       if (options?.skipSpeakerAuth && turn !== this.turnId) return '';
       if (window.electronAPI?.transcribeAudio) {
         const tSttIpc0 = Date.now();
+        const requestVault = vaults.active.vault_id;
         const res = await window.electronAPI.transcribeAudio(audioBufferToSend, 'active', {
-          id: vaults.active.vault_id,
+          id: requestVault,
           words: options?.localOnly && options.skipSpeakerAuth ? [] : vocabulary(),
           localOnly: options?.localOnly,
           skipSpeakerAuth: options?.skipSpeakerAuth,
@@ -6463,6 +6455,7 @@ export class JarvisStreamService {
           this.lastAudioBuffer = audioBufferToSend;
         }
         if (res.success && res.text) {
+          if (res.text.trim()) observeEngine('stt', requestVault, res.provider);
           return res.text.trim();
         }
         if (res.error) {
@@ -6859,7 +6852,9 @@ export class JarvisStreamService {
       }
     };
 
-    if (await this.desktopTurn(merged,true,cb,isCurrent) || await this.runCommandSequence(merged,true,cb) || !isCurrent() || await this.directButton(merged,true,cb)) {
+    const audioChatBridgeOutcome = await this.handleHudChatBridgeTurn(merged, cb, isCurrent, isManualSession || this.orbChannel, true);
+    if (!isCurrent() || audioChatBridgeOutcome === 'handled' || (audioChatBridgeOutcome === 'none' &&
+        (await this.desktopTurn(merged,true,cb,isCurrent) || await this.runCommandSequence(merged,true,cb) || !isCurrent() || await this.directButton(merged,true,cb)))) {
       if (isCurrent()) this.segments=[];
       return;
     }
@@ -6950,18 +6945,6 @@ export class JarvisStreamService {
 
     if (!this.hasOpenRouterChat && !this.hasNvidia && !this.localLlmEnabled && !this.geminiKey && !this.cloudflareApiToken && !this.openaiKey && !this.huggingFaceKey && !this.apinexApiKey) {
       cb.onError?.('Nenhum provedor de IA configurado (Gemini / Cloudflare / Apinex).');
-      return;
-    }
-
-    // Ponte controlada Orb ↔ Chat persistido do HUD (leitura seletiva / escrita verbatim / geração formatada)
-    const audioChatBridgeOutcome = await this.handleHudChatBridgeTurn(
-      merged,
-      cb,
-      isCurrent,
-      isManualSession || this.orbChannel
-    );
-    if (audioChatBridgeOutcome === 'handled') {
-      this.segments = [];
       return;
     }
 

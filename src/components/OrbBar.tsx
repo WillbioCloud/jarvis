@@ -214,6 +214,7 @@ export const OrbBar: React.FC<OrbBarProps> = ({
           {/* Indicador interno persistente do estado operacional atual */}
           <span
             aria-hidden="true"
+            data-orb-state={visualState}
             className="absolute bottom-1 right-1 w-[6px] h-[6px] rounded-full transition-colors"
             style={{
               backgroundColor: palette.hex,

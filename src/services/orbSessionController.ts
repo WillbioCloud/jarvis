@@ -50,7 +50,7 @@ export interface OrbSessionControllerDeps {
     registerInterruption: () => void;
     stopCurrent: () => void;
     resetSessionConversationBoundary?: () => void;
-    streamQuery: (prompt: string, callbacks: StreamCallbacks, attachment?: ChatAttachment, channel?: 'orb') => Promise<void>;
+    streamQuery: (prompt: string, callbacks: StreamCallbacks, attachment?: ChatAttachment, channel?: 'orb' | 'hud') => Promise<void>;
     streamAudioQuery: (
       audioBlob: Blob | null,
       callbacks: StreamCallbacks,
@@ -488,7 +488,7 @@ export class OrbSessionController {
   /**
    * Envia texto pela barra do Orb sem ativar automaticamente o microfone se a sessão estiver desligada.
    */
-  public async submitText(rawText: string, attachment?: ChatAttachment): Promise<void> {
+  public async submitText(rawText: string, attachment?: ChatAttachment, hud?: StreamCallbacks): Promise<void> {
     const query = (rawText || '').trim();
     if (!query) return;
 
@@ -571,6 +571,7 @@ export class OrbSessionController {
           if (trimmed && !audioStarted) {
             this.setTemporaryHint(trimmed.slice(0, 96), 5000);
           }
+          hud?.onComplete?.(finalText, query);
           this.eventCallbacks.onTurnComplete?.(
             trimmed,
             query,
@@ -583,10 +584,11 @@ export class OrbSessionController {
           turnCompleted = true;
           const msg = typeof err === 'string' ? err : err?.message || 'Falha no processamento.';
           this.setTemporaryHint('Não foi possível responder. Tente novamente.');
+          hud?.onError?.(err);
           this.eventCallbacks.onTurnError?.(msg, false);
           this.returnToIdleOrAwaiting(myGen, activeTurnId);
         },
-      }, attachment, 'orb');
+      }, attachment, hud ? 'hud' : 'orb');
       activeTurnId = this.streamService.turnNumber;
       this.updateSnapshot({ currentTurnId: activeTurnId });
       await streamPromise;

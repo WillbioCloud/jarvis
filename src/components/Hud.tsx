@@ -1,4 +1,6 @@
 import { voiceChoice } from '../services/voiceChoice';
+import type { HudPanel } from '../services/hudControl';
+import { vaults } from '../services/vaults';
 import { useSyncExternalStore, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AudioLines, CalendarDays, ChevronDown, ChevronRight, CircleDot, Clock, Files,
@@ -14,7 +16,7 @@ const tools = [
   ['notes', NotepadText, 'Bloco de notas', 'Anotações e ideias'],
   ['graph', Network, 'Grafo da memória', 'Conhecimentos e conexões'],
 ] as const;
-export type HudPanel = typeof tools[number][0] | 'memory' | 'chat';
+export type { HudPanel } from '../services/hudControl';
 type State = 'idle' | 'listening' | 'thinking' | 'speaking';
 const labels = { idle: 'Pronto para ajudar', listening: 'Ouvindo…', thinking: 'Processando…', speaking: 'Falando…' };
 
@@ -68,11 +70,12 @@ export function Hud(props: HudProps) {
     };
     window.addEventListener('online', sync);
     window.addEventListener('offline', sync);
-    window.addEventListener('pointerdown', outside);
+    const view = picker.current?.ownerDocument.defaultView ?? window;
+    view.addEventListener('pointerdown', outside);
     return () => {
       window.removeEventListener('online', sync);
       window.removeEventListener('offline', sync);
-      window.removeEventListener('pointerdown', outside);
+      view.removeEventListener('pointerdown', outside);
     };
   }, []);
   const show = (key: HudPanel) => open(key === panel ? 'chat' : key);
@@ -84,7 +87,7 @@ export function Hud(props: HudProps) {
     if (menu) setMenu(null);
     else if (panel !== 'chat') open('chat');
     else if (media) setMedia(null);
-    else return;
+    else props.close();
     e.stopPropagation();
   }}>
     {(voice.lastError || voice.lastUsed?.fallbackUsed || voice.unavailable || voice.allowPreset) && (
@@ -146,7 +149,7 @@ export function Hud(props: HudProps) {
           <Icon /><span>{title}<small>{hint}</small></span>
           {key === 'agenda' && props.pending > 0 && <b>{props.pending}</b>}
         </button>)}
-        {window.electronAPI?.openWindowGuide && <button title="Guia visual" onClick={() => window.electronAPI?.openWindowGuide?.()}>
+        {window.electronAPI?.openWindowGuide && <button title="Guia visual" onClick={() => window.electronAPI?.openWindowGuide?.(vaults.active.vault_id)}>
           <MousePointer2 /><span>Guia visual<small>Localizar em uma janela</small></span>
         </button>}
       </nav>
@@ -182,7 +185,7 @@ export function Hud(props: HudProps) {
           <input hidden type="file" ref={picker} accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
             onChange={e => {
               const file = e.target.files?.[0];
-              if (file) { setMedia({ file }); open('chat'); }
+              if (file) { open('chat'); setMedia({ file }); }
               e.target.value = '';
             }} />
         </div>

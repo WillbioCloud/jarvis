@@ -246,7 +246,7 @@ class ChatHistoryService {
 
     // 1. Deduplicação por dedupeKey explícita
     if (options.dedupeKey) {
-      const byKey = existing.find((m) => m.dedupeKey && m.dedupeKey === options.dedupeKey);
+      const byKey = existing.find(m => m.dedupeKey === options.dedupeKey && m.sender === options.sender && m.text === cleanText);
       if (byKey) {
         return {
           ok: true,

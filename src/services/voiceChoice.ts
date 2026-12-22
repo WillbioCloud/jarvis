@@ -1,4 +1,5 @@
 export interface VoiceLastUsedInfo {
+  vaultId?: string;
   profileId: string;
   profileName: string;
   provider: string;

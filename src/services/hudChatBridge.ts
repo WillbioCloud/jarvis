@@ -1,6 +1,13 @@
 import type { ChatHistorySearchResult } from './chatHistoryService';
 
+import type { HudPanel, HudQuery } from './hudControl';
+
 export type HudChatIntent =
+  | { kind: 'open'; panel: HudPanel }
+  | { kind: 'unknown_panel' }
+  | { kind: 'inspect'; query: HudQuery }
+  | { kind: 'destination'; target: 'notes' | 'ask'; content?: string }
+  | { kind: 'html'; task: string }
   | {
       kind: 'write_session_to_chat';
       targetHint: string;
@@ -79,7 +86,54 @@ export function parseHudChatIntent(rawText: string, activeVaultName: string): Hu
   if (!text || text.startsWith('[SISTEMA:')) return null;
   const norm = normalizeAccents(text);
 
-  // Não confundir comandos de bloco de notas ou troca de modo
+  const q = norm.replace(/^(?:(?:jarvis|por favor|voce pode|pode|poderia|me|quero que voce)[, ]+)+/, '')
+    .replace(/[.!?]+$/, '').replace(/,? (?:por favor|pra mim|para mim)$/, '');
+  if (/\b(?:do windows|no windows|notepad|no antigravity|no navegador|no whatsapp|no telegram)\b/.test(q)) return null;
+  const open = q.match(/^(?:abr[ae]|abrir|mostr[ae]|mostrar|exib[ae]|exibir|quero ver|va para|vai para|(?:clique|clica|clicar|pressione|aperte|selecione|seleciona)(?: em)?|acess[ae])\s+(.+)$/);
+  if (open) {
+    const target = open[1].replace(/^(?:o hud (?:n[ao]|e abre) |no hud,? )/, '')
+      .replace(/^(?:n[ao]|[oa]) botao (?=.*\bhud\b)/, '')
+      .replace(/^(?:[oa]s? |n[oa]s? |minhas? |meus? |aba (?:d[eoas]+ )?|painel (?:d[eoas]+ )?)+/, '')
+      .replace(/ (?:[nd]o (?:hud|jarvis))$/, '');
+    if (/^(?:chat|chat ativo|hud)$/.test(target)) return { kind: 'open', panel: 'chat' };
+    if (target === 'agenda') return { kind: 'open', panel: 'agenda' };
+    if (/^notas(?: rapidas)?$/.test(target) || (target === 'bloco de notas' && /\bhud\b/.test(q)))
+      return { kind: 'open', panel: 'notes' };
+    if (/^grafo(?: (?:da|de) memoria)?$/.test(target)) return { kind: 'open', panel: 'graph' };
+    if (/^configuracoes(?: de perfil e memoria)?$/.test(target) && /\b(?:hud|jarvis)\b/.test(q))
+      return { kind: 'open', panel: 'memory' };
+    if (/\bhud\b/.test(q) && !/\b(?:historico|conteudo|antigo)\b/.test(q)) return { kind: 'unknown_panel' };
+  }
+  const note = q.match(/^(?:lei[ao]|ler|le|mostr[ae] (?:o )?conteudo d[ae]|o que (?:diz|tem n[a]|esta (?:escrito )?na)) (?:a |minha )*nota(?: chamada| intitulada)?[: ]+(.+)$/);
+  if (note) return { kind: 'inspect', query: { kind: 'note', title: note[1].replace(/^["“]|["”]$/g, '') } };
+  if (/^(?:quais|quantas|list[ae]|listar|que)\b.*\bnotas\b/.test(q))
+    return { kind: 'inspect', query: { kind: 'notes' } };
+  if (/^(?:qual|quais|que|como|quem|o que|em qual|em que|voce|me diga|diga|onde|esta|tem|seu|sua)\b/.test(q)) {
+    const runtime = /\b(?:modelo|motor|configurad[oa]|provedor|perfil|voz|usando|usa|usou|ativo|ativa|jarvis|hud|orb|voce|seu|sua)\b/.test(q);
+    const vision = /\b(?:guia visual|guia de janela|modelo visual)\b/.test(q) ||
+      (runtime && /\b(?:visao|anexos?)\b/.test(q));
+    const stt = /\b(?:stt|transcrev\w*|transcri\w*|reconhecimento de voz|whisper)\b/.test(q);
+    const tts = (/\btts\b/.test(q) || (runtime && /\b(?:voz|sintese|fala|falando)\b/.test(q))) && (!stt || /\b(?:tts|sintese|fala|falando)\b/.test(q));
+    if (vision || stt || tts) return { kind: 'inspect', query: { kind: 'engines', vision, stt, tts } };
+    if (/\b(?:cor|cores|tema|aparencia|estado)\b/.test(q) && /\b(?:hud|orb|orbe|jarvis|seu|sua|suas|voce|indicador)\b/.test(q))
+      return { kind: 'inspect', query: { kind: 'appearance' } };
+    if ((/\b(?:aba|abas|painel|paineis|capacidades|funcionalidades|ferramentas)\b/.test(q) &&
+        /\b(?:hud|voce|jarvis|abert[ao]|ativ[ao]|suas?|disponiveis|tem)\b/.test(q)) || /o que voce (?:pode|consegue|sabe) fazer (?:no|com o) hud/.test(q))
+      return { kind: 'inspect', query: { kind: 'panels' } };
+  }
+  const save = /^(?:salv[ae]|salvar|guard[ae]|guardar|anot[ae])\b/.test(q);
+  if (save && /^(?:\w+) (?:isso|isto|essa resposta|esse conteudo|este conteudo)$/.test(q))
+    return { kind: 'destination', target: 'ask' };
+  if (save && /\b(?:nas?|em|no) (?:minhas |uma )?(?:notas?(?: rapidas?)?|bloco de notas)\b/.test(q)) {
+    if (/\bchat\b/.test(q)) return { kind: 'destination', target: 'ask' };
+    const literal = text.match(/(?:notas? r[aá]pidas?|bloco de notas|notas?)\s*:\s*(.+)$/is)?.[1];
+    // Pedidos com assunto ou texto próprio seguem o analisador de conteúdo de save_note.
+    if (literal || /^\w+ (?:(?:isso|isto|essa resposta|esse conteudo|este conteudo) )?(?:nas?|em|no) (?:minhas |uma )?(?:notas?(?: rapidas?)?|bloco de notas)$/.test(q))
+      return { kind: 'destination', target: 'notes', content: literal };
+  }
+  const html = /^(?:cri[ae]r?|ger[ae]r?|escrev[ae]r?|fa[cz]a?|fazer|mont[ae]r?|desenvolv[ae]r?|quero)\b.*\bhtml\b/s.test(q);
+  if (html && !/\bchat\b/.test(q)) return { kind: 'html', task: text };
+
   if (!/\bchats?\b/.test(norm)) return null;
   if (/\b(?:bloco\s+de\s+notas|notas\s+rapidas|modo\s+hud)\b/.test(norm) && !/\b(?:coloc|coloqu|mand|envi|jog|bot|post|ponh|por|recuper|busc|procur|historico|antig)\b/.test(norm)) {
     return null;
@@ -91,7 +145,7 @@ export function parseHudChatIntent(rawText: string, activeVaultName: string): Hu
   // Ex.: "cria um prompt curto sobre produtividade e coloca no chat"
   // Ex.: "gere um resumo sobre X e manda pro chat"
   const genAndWriteMatch = text.match(
-    /^(?:por\s+favor[, ]+|jarvis[, ]+)*(?:(?:quero|gostaria|pode|poderia|pe[cç]o)\s+(?:que\s+(?:voc[eê]\s+)?)?)?(?:cri[ae]|criar|ger[ae]|gerar|fa[cç]a|faz|fazer|escrev[ae]|escrever|elabor[ae]|elaborar|mont[ae]|montar|redij[ae]|redigir|produz[ae]|produzir)\s+(.+?)\s+(?:e\s+)?(?:coloc[aeo]|coloqu[ae]|colocar|mand[aeo]|mandar|envi[aeo]|enviar|jog[aeo]|jogar|bot[aeo]|botar|salv[aeo]|salvar|post[aeo]|postar|ponh[ae]|p[oô]r|deix[aeo]|deixar)\b.*?\bchat\b/i
+    /^(?:por\s+favor[, ]+|jarvis[, ]+)*(?:(?:quero|gostaria|pode|poderia|pe[cç]o)\s+(?:que\s+(?:voc[eê]\s+)?)?)?(?:cri[ae]|criar|ger[ae]|gerar|fa[cç]a|faz|fazer|escrev[ae]|escrever|elabor[ae]|elaborar|mont[ae]|montar|redij[ae]|redigir|produz[ae]|produzir)\s+(.+?)\s+(?:e\s+)?(?:coloc[aeo]|coloqu[ae]|colocar|mand[aeo]|mandar|envi[aeo]|enviar|jog[aeo]|jogar|bot[aeo]|botar|salv[aeo]|salvar|post[aeo]|postar|ponh[ae]|p[oõ]e|p[oô]r|deix[aeo]|deixar)\b.*?\bchat\b/i
   );
   if (genAndWriteMatch && genAndWriteMatch[1]) {
     const generationTask = genAndWriteMatch[1].trim();
@@ -106,10 +160,12 @@ export function parseHudChatIntent(rawText: string, activeVaultName: string): Hu
     }
   }
 
+  if (html) return { kind: 'html', task: text };
+
   // 2. Transferir resposta/conteúdo da sessão atual verbatim para o chat:
   // Ex.: "coloca essas perguntas no chat", "manda essa resposta pro chat", "envia isso para o chat"
   const writeToChatRe =
-    /\b(?:coloc[aeo]|coloqu[ae]|colocar|mand[aeo]|mandar|envi[aeo]|enviar|jog[aeo]|jogar|bot[aeo]|botar|copi[aeo]|copiar|pass[aeo]|passar|salv[aeo]|salvar|post[aeo]|postar|ponh[ae]|p[oô]r|deix[aeo]|deixar)\b.*?\b(?:n[oa]|pro|para\s+o|ao|em\s+(?:um|outro)|num|neste|nesse)\s+(?:outro\s+|algum\s+|um\s+)?chat\b/i;
+    /\b(?:coloc[aeo]|coloqu[ae]|colocar|mand[aeo]|mandar|envi[aeo]|enviar|jog[aeo]|jogar|bot[aeo]|botar|copi[aeo]|copiar|pass[aeo]|passar|salv[aeo]|salvar|post[aeo]|postar|ponh[ae]|p[oõ]e|p[oô]r|deix[aeo]|deixar)\b.*?\b(?:n[oa]|pro|para\s+o|ao|em\s+(?:um|outro)|num|neste|nesse)\s+(?:outro\s+|algum\s+|um\s+)?chat\b/i;
   if (writeToChatRe.test(norm)) {
     return {
       kind: 'write_session_to_chat',
@@ -160,6 +216,17 @@ export function buildRetrievedHistoryDataBlock(search: ChatHistorySearchResult):
 
   lines.push('[/HISTÓRICO DO CHAT RECUPERADO]');
   return lines.join('\n');
+}
+
+export const PARTIAL_HTML = 'Código parcial — a geração terminou antes da conclusão.';
+
+export function htmlArtifact(raw: string, truncated: boolean): string {
+  const code = raw.trim().replace(/\r\n?/g, '\n');
+  const fence = /^```(?:html)?\s*\n/i.test(code);
+  const closed = !fence || /\n```$/.test(code);
+  const body = fence ? code.replace(/^```(?:html)?\s*\n/i, '').replace(/\n```$/, '') : code;
+  const complete = !truncated && closed && /<html\b[^>]*>[\s\S]*<\/html>\s*$/i.test(body);
+  return (complete ? '' : PARTIAL_HTML + '\n\n') + (fence ? code : '```html\n' + code + '\n```');
 }
 
 export function buildGenerateForChatPrompt(task: string, isPromptArtifact: boolean): string {

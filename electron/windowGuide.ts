@@ -144,9 +144,9 @@ export async function prepareArrow(point: Point, signal: AbortSignal) {
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <style>body{margin:0;overflow:hidden}svg{filter:drop-shadow(0 1px 3px #001632)}</style>
     <svg width="104" height="104" viewBox="${-offsetX} ${-offsetY} 104 104" xmlns="http://www.w3.org/2000/svg">
-    <g transform="scale(${dx} ${dy})"><path d="M0 0L-9 27 -14 19 -33 38 -39 32 -20 13 -28 9Z"
-      fill="#00f5ff" stroke="#03234a" stroke-width="3" stroke-linejoin="round"/>
-    <path d="M-31 33L-15 17" stroke="white" stroke-width="2"/></g></svg>`;
+    <path transform="scale(${offsetX > 80 ? -1 : 1} ${offsetY > 80 ? -1 : 1})"
+      d="M0 0 L20 8 Q23 9.3 20 11 L11 20 Q9.3 23 8 20 Z"
+      fill="#f9fcff" stroke="#000" stroke-width="2" stroke-linejoin="round"/></svg>`;
   await arrow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
   signal.throwIfAborted();
   const actual = arrow.getBounds();
@@ -198,6 +198,8 @@ export function registerWindowGuide(main: () => BrowserWindow | null, mockReques
   let choices: Choice[] = [];
   let current: AbortController | undefined;
   let revision = 0;
+  let guideVault = '';
+  let observed: { vaultId: string; provider: string; model: string } | undefined;
   selectedModel = DEFAULT_GUIDE;
   function stop(code = 'stopped') {
     revision++;
@@ -212,9 +214,10 @@ export function registerWindowGuide(main: () => BrowserWindow | null, mockReques
   function status(text: string, busy = false) {
     if (panel && !panel.isDestroyed()) panel.webContents.send('guide:status', text, busy);
   }
-  ipcMain.handle('guide:get-model', (event) => {
+  ipcMain.handle('guide:get-model', (event, vaultId?: string) => {
     if (event.sender !== main()?.webContents || event.senderFrame !== event.sender.mainFrame) return null;
-    return resolveGuideModel(selectedModel);
+    const selected = resolveGuideModel(selectedModel);
+    return selected && observed && observed.vaultId === vaultId ? { ...selected, observed } : selected;
   });
   ipcMain.on('guide:select-model', (e, selection: unknown) => {
     if (e.sender !== panel?.webContents || e.senderFrame !== e.sender.mainFrame) return;
@@ -222,8 +225,9 @@ export function registerWindowGuide(main: () => BrowserWindow | null, mockReques
     selectedModel = selection as GuideSelection;
     notifyModel();
   });
-  ipcMain.on('guide:open', (event) => {
+  ipcMain.on('guide:open', (event, vaultId: string) => {
     if (event.sender !== main()?.webContents || event.senderFrame !== event.sender.mainFrame) return;
+    guideVault = vaultId;
     if (panel) {
       panel.show();
       return;
@@ -322,6 +326,7 @@ export function registerWindowGuide(main: () => BrowserWindow | null, mockReques
       if (!resolved || selection !== selectedModel)
         return status('Confirme o modelo visual e autorize novamente, senhor.');
       const { provider, model } = resolved;
+      const vaultId = guideVault;
       const keyName = provider === 'CheaperInference' ? 'CHEAPER_INFERENCE_API_KEY' : 'NVIDIA_API_KEY';
       const key = process.env[keyName]?.trim();
       if (!key) return status(`Falta configurar a credencial de ${provider}, senhor.`);
@@ -376,6 +381,7 @@ export function registerWindowGuide(main: () => BrowserWindow | null, mockReques
                 trace.sendToHttpMs = Math.round(performance.now() - sentAt);
                 if (!mockRequest) trace.upload = 'http_' + http;
               });
+              if (vaultId && !mockRequest && !signal.aborted) observed = { vaultId, provider, model };
               trace.stage = 'validate_position';
               return answer;
             },

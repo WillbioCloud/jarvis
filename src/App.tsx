@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom';
+import { useHudHost } from './components/useHudHost';
 import { useHudDictation } from './components/useHudDictation';
 import { readAttachment, type ChatAttachment } from './services/chatAttachment';
 import { memoryCompressor as startupMemory } from './services/memoryCompressor';
@@ -136,10 +138,18 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<HudPanel>('chat');
   const [settingsInitialTab, setSettingsInitialTab] = useState<'Voz do Jarvis' | undefined>(undefined);
   const [media, setMedia] = useState<HudMedia | null>(null);
+  const selectPanel = useCallback((next: HudPanel) => {
+    if (next !== 'memory') setSettingsInitialTab(undefined);
+    setMedia(null);
+    setActiveTab(next);
+  }, []);
+  const hud = useHudHost(activeTab, selectPanel);
+  const hudVisible = Boolean(hud.container) || mode === 'hud';
+  const hudOpenRef = useRef(hudVisible);
+  hudOpenRef.current = hudVisible;
   const { caption, reset: clearTranscript } = useHudTranscript();
   const [reminders, setReminders] = useState<any[]>([]);
   const [isNotesOpen, setIsNotesOpen] = useState(false);
-  const [notes, setNotes] = useState<any[]>([]);
   const [isNotesPanelOpen, setIsNotesPanelOpen] = useState(false);
   const [foundImages, setFoundImages] = useState<{ url: string }[]>([]);
   const [lastImageQuery, setLastImageQuery] = useState('');
@@ -200,7 +210,7 @@ export default function App() {
         behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
       });
     }
-  }, [messages, liveStreamText, mode]);
+  }, [messages, liveStreamText, hud.container, activeTab]);
 
   // Ao redimensionar, acompanhe a última mensagem sem tirar o leitor do histórico.
   useEffect(() => {
@@ -208,20 +218,24 @@ export default function App() {
     if (!list) return;
     let follow = true;
     const remember = () => { follow = list.scrollHeight - list.scrollTop - list.clientHeight < 8; };
-    const observer = new ResizeObserver(() => {
-      if (follow) list.scrollTop = list.scrollHeight;
+    const view = list.ownerDocument.defaultView!;
+    const observer = new view.ResizeObserver(() => {
+      if (follow) list.scrollTo({ top: list.scrollHeight, behavior: 'instant' });
     });
-    list.addEventListener('scroll', remember);
+    list.addEventListener('scrollend', remember);
     observer.observe(list);
     return () => {
-      list.removeEventListener('scroll', remember);
+      list.removeEventListener('scrollend', remember);
       observer.disconnect();
     };
-  }, [mode]);
+  }, [hud.container, activeTab]);
 
   useEffect(() => {
     const reset = () => {
       draftVersion.current++;
+      setActiveTab('chat');
+      setIsNotesPanelOpen(false);
+      setIsNotesOpen(false);
       dictation.cancel();
       setFile(undefined);
       setNotice('');
@@ -308,7 +322,7 @@ export default function App() {
     window.addEventListener('jarvis:apinex-quota-exhausted', handleApinexQuota);
     const handleTtsCriticalError = (e: any) => {
       const errMsg = e?.detail?.message;
-      if (!errMsg || !isTestingVoice || orbSessionController.sessionActive || modeRef.current !== 'hud') return;
+      if (!errMsg || !isTestingVoice || orbSessionController.sessionActive || !hudOpenRef.current) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -456,12 +470,16 @@ export default function App() {
   useEffect(() => {
     if (window.electronAPI) {
       const cleanupMode = window.electronAPI.onSetMode((newMode) => {
+        if (newMode === 'hud') {
+          hud.show();
+          return;
+        }
         setMode(newMode);
         modeRef.current = newMode;
       });
       return cleanupMode;
     }
-  }, []);
+  }, [hud.show]);
 
   // Foco automático no input e gerenciamento de segundo plano (preventScroll evita qualquer deslocamento)
   useEffect(() => {
@@ -845,7 +863,7 @@ export default function App() {
         setLoadingFile(false);
       }
       if (version !== draftVersion.current) return;
-      if (orb.sessionGeneration !== orbSessionController.getSnapshot().sessionGeneration || modeRef.current !== 'hud') {
+      if (orb.sessionGeneration !== orbSessionController.getSnapshot().sessionGeneration || !hudOpenRef.current) {
         setNotice('A sessão mudou. Revise o anexo e envie novamente.');
         return;
       }
@@ -862,13 +880,13 @@ export default function App() {
       setMessages(prev => [...prev, userMessage]);
     }
     clearTranscript();
-    if (orb.sessionActive) {
+    if (orb.sessionActive && (content || !jarvisStreamService.isHudRequest(query))) {
       await orbSessionController.submitText(query, content);
       return;
     }
     turnActiveRef.current = true;
 
-    if (assistantStateRef.current === 'speaking') {
+    if (!orb.sessionActive && assistantStateRef.current === 'speaking') {
       jarvisStreamService.registerInterruption();
     }
 
@@ -954,7 +972,8 @@ export default function App() {
         setAssistantState('idle');
       },
     };
-      await jarvisStreamService.streamQuery(query, callbacks, content, system ? 'system' : 'hud');
+      if (orb.sessionActive) await orbSessionController.submitText(query, content, callbacks);
+      else await jarvisStreamService.streamQuery(query, callbacks, content, system ? 'system' : 'hud');
     } finally {
       if (version !== draftVersion.current || orbSessionController.sessionActive) return;
       if ((isProcessingVoiceRef.current || wakeWordService.isAssistantSpeaking) && jarvisStreamService.getCurrentQuery() !== query) return;
@@ -1014,21 +1033,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (window.electronAPI?.notesList) {
-      window.electronAPI.notesList().then((list) => {
-        if (Array.isArray(list)) setNotes(list);
-      });
-    }
-    if (window.electronAPI?.onNotesUpdated) {
-      return window.electronAPI.onNotesUpdated((list) => {
-        if (Array.isArray(list)) setNotes(list);
-      });
-    }
-  }, []);
-
-  useEffect(() => {
     if (window.electronAPI?.onNotesPanelOpen) {
-      return window.electronAPI.onNotesPanelOpen((open) => setIsNotesPanelOpen(open));
+      return window.electronAPI.onNotesPanelOpen((open) => setIsNotesPanelOpen(open && vaults.active.vault_id === 'owner'));
     }
   }, []);
 
@@ -1060,9 +1066,9 @@ export default function App() {
         const images = detail.images.filter(safeImage);
         setFoundImages(images.map((url: string) => ({ url })));
         setLastImageQuery(typeof detail.query === 'string' ? detail.query : '');
-        if (orbSessionController.sessionActive || modeRef.current !== 'hud') return;
+        if (orbSessionController.sessionActive || !hudOpenRef.current) return;
         pendingImagesRef.current = images;
-        if (modeRef.current === 'hud' && images.length) setMedia({ image: images[0] });
+        if (images.length) setMedia({ image: images[0] });
       }
     };
     window.addEventListener('jarvis:images-found', onImagesFound);
@@ -1192,15 +1198,15 @@ export default function App() {
 
   const handleClose = () => {
     dictation.cancel();
-    if (isVoiceRecording) {
-      cancelVoiceListening();
-    }
-    if (window.electronAPI) {
-      window.electronAPI.hideWindow();
-    }
+    if (hud.container) hud.close();
+    else switchToMode('orb');
   };
 
   const switchToMode = useCallback((targetMode: AppMode) => {
+    if (targetMode === 'hud' && window.electronAPI) {
+      window.electronAPI.setWindowMode('hud');
+      return;
+    }
     setMode(targetMode);
     modeRef.current = targetMode;
     if (window.electronAPI) {
@@ -1241,16 +1247,17 @@ export default function App() {
   }, [switchToMode]);
 
   useEffect(() => {
-    if (mode !== 'hud') {
+    if (!hudVisible) {
       dictation.cancel();
       setMedia(null);
       clearTranscript();
     }
-  }, [mode, clearTranscript]);
+  }, [hudVisible, clearTranscript]);
 
   /* =========================================================================
      MODO 1: ORBE FLUTUANTE PURO / PALCO HOLOGRÁFICO FULLSCREEN (Etapa 15)
      ========================================================================= */
+  let orbView: React.ReactNode = null;
   if (mode === 'orb' || mode === 'stage') {
     const now = Date.now();
     const pendingReminders = reminders.filter((r: any) => r.status === 'pending' && r.type !== 'appointment');
@@ -1259,7 +1266,7 @@ export default function App() {
     const upcomingAppointments = pendingAppointments.filter((r: any) => r.dueAt >= now);
     const upcomingReminders = pendingReminders.filter((r: any) => r.dueAt >= now);
 
-    return (
+    orbView = (
       <div
         className={`w-full h-full flex ${
           mode === 'stage'
@@ -1413,6 +1420,7 @@ export default function App() {
     );
   }
 
+  if (!hudVisible) return <>{orbView}</>;
   const dismiss = () => {
     setSettingsInitialTab(undefined);
     setActiveTab('chat');
@@ -1427,7 +1435,8 @@ export default function App() {
   ) : activeTab === 'graph' ? (
     <KnowledgeGraphView key={vaults.active.vault_id} onClose={dismiss} />
   ) : activeTab === 'notes' ? (
-    <NotesEditor mode="fullscreen" onClose={dismiss} />
+    vaults.active.vault_id === 'owner' ? <NotesEditor mode="fullscreen" onClose={dismiss} />
+      : <p>As notas estão disponíveis apenas no perfil do proprietário.</p>
   ) : activeTab === 'agenda' ? (
       <div className="flex-1 min-h-0 flex flex-col p-4 bg-slate-950/70 overflow-hidden font-mono text-xs">
         <div className="flex items-center justify-between pb-3 border-b border-cyan-500/20 mb-3">
@@ -1504,12 +1513,12 @@ export default function App() {
       </div>
   ) : null;
 
-  return (
+  const hudView = (
     <Hud state={assistantState} recording={dictation.phase === 'recording'} caption={caption}
       transcribing={dictation.phase === 'transcribing'} orbActive={orbSession.sessionActive}
       background={hasRunningTasks} testing={isTestingVoice || dictating || orbSession.sessionActive} testVoice={handleTestVoice}
-      showOrb={() => switchToMode('orb')} close={handleClose}
-      panel={activeTab} open={(next) => { if (next !== 'memory') setSettingsInitialTab(undefined); setActiveTab(next); }} openVoiceSettings={openVoiceSettings} toolView={toolView}
+      showOrb={handleClose} close={handleClose}
+      panel={activeTab} open={selectPanel} openVoiceSettings={openVoiceSettings} toolView={toolView}
       media={media} setMedia={setMedia} pending={reminders.filter(r => r.status === 'pending').length}
       submit={query => { setPrompt(query); inputRef.current?.focus(); }} generate={() => {
         setPrompt(text => text.startsWith('Crie um texto sobre ') ? text : 'Crie um texto sobre ' + text);
@@ -1685,7 +1694,6 @@ export default function App() {
       {file && <div className="hud-notice">
         <strong>{file.name}</strong> · Ao enviar, o modelo remoto receberá a imagem ou o texto do arquivo.
       </div>}
-      {orbSession.sessionActive && <div className="hud-notice">A resposta será falada no Orb.</div>}
       {pendingReminderDraft && (
         <div
           className="no-drag mx-3 mb-1.5 px-3 py-2 rounded-xl bg-cyan-950/65 border border-cyan-400/35 flex flex-wrap items-center gap-2 text-xs text-cyan-100"
@@ -1752,4 +1760,5 @@ export default function App() {
       </form>
     </Hud>
   );
+  return <>{orbView}{hud.container ? createPortal(hudView, hud.container) : hudView}</>;
 }

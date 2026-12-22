@@ -38,6 +38,7 @@ const MAX_OLDER_TURN_CHARS = 1600;
  * removendo apenas espaços excessivos horizontais sem destruir estrutura.
  */
 export function normalizePreservingStructure(raw: string): string {
+  if (raw?.includes('```')) return raw.replace(/\r\n?/g, '\n').trim();
   return (raw || '')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
@@ -181,7 +182,7 @@ export class OrbSessionMemory {
       id: `orb-a-${++this.seq}-${now}`,
       vaultId,
       role: 'assistant',
-      content: content.slice(0, MAX_LAST_ASSISTANT_CHARS),
+      content: content.includes('```') ? content : content.slice(0, MAX_LAST_ASSISTANT_CHARS),
       createdAt: now,
       ...(options?.interrupted ? { interrupted: true } : {}),
       ...(options?.partialSpoken ? { partialSpoken: normalizePreservingStructure(options.partialSpoken) } : {}),

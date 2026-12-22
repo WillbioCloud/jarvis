@@ -3,7 +3,7 @@ const { join } = require('node:path');
 const { writeFileSync, mkdirSync } = require('node:fs');
 const assert = require('node:assert/strict');
 const dir = process.argv[2];
-const { bindHudWindow, configureHudWindow } = require(join(dir, 'hudWindow.js'));
+const { attachHudWindow, configureHudWindow } = require(join(dir, 'hudWindow.js'));
 const { JarvisTtsService } = require(join(dir, 'jarvisTts.js'));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 mkdirSync(join(dir, 'profile'), { recursive:true });
@@ -15,16 +15,17 @@ async function run() {
   await session.defaultSession.clearStorageData();
   session.defaultSession.setPermissionRequestHandler((_wc, _request, allow) => allow(false));
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, next) => next({ cancel:true }));
-  const win = new BrowserWindow({ width:400, height:400, frame:false, transparent:true, resizable:false, show:false,
+  let win = new BrowserWindow({ width:400, height:400, frame:false, transparent:true, resizable:false, show:false,
     webPreferences:{ preload: join(dir,'preload.js'), contextIsolation:true, backgroundThrottling:false } });
   const wc = win.webContents;
   wc.on('console-message', event => { if (event.level === 'error') console.error(event.message); });
+  const orb = win;
+  const getHud = attachHudWindow(orb);
   let hud = false;
-  bindHudWindow(win, () => hud);
   function mode(value) {
     hud = value === 'hud';
-    configureHudWindow(win, hud);
-    if (!hud) win.setSize(400, 400);
+    if (!hud) getHud()?.hide();
+    win = hud ? getHud() : orb;
     wc.send('set-mode', value);
   }
   ipcMain.handle('window:set-mode', (_, value) => mode(value));
@@ -134,10 +135,11 @@ async function run() {
   }
   await win.loadFile(join(dir,'tests/hud/index.html'));
   win.showInactive();
-  const js = code => wc.executeJavaScript(code, true);
+  const js = code => wc.executeJavaScript(hud ?
+    code.replaceAll('document.', 'hudTest.popup.document.').replaceAll('innerWidth, innerHeight','hudTest.popup.innerWidth, hudTest.popup.innerHeight') : code, true);
   const click = async selector => { await js('document.querySelector(' + JSON.stringify(selector) + ').click()'); await wait(135); };
   const title = name => click('[title="' + name + '"]');
-  const shot = async name => writeFileSync(join(dir,name+'.png'), (await wc.capturePage()).toPNG());
+  const shot = async name => writeFileSync(join(dir,name+'.png'), (await win.webContents.capturePage()).toPNG());
   const check = async label => {
     await wait(300);
     await shot(label);
@@ -154,9 +156,20 @@ async function run() {
     assert(data.input > 125 && data.height > 130);
   };
   await wait(550);
-  mode('hud');
+  await js('hudTest.bar = document.querySelector("[data-orb-state]"); void 0');
+  await js('hudTest.voice("Abre a Agenda")');
   await wait(450);
-  assert(win.isResizable());
+  hud = true;
+  win = getHud();
+  assert(win && win.isResizable());
+  assert(orb.isVisible() && orb.isAlwaysOnTop());
+  assert(await wc.executeJavaScript('hudTest.bar === document.querySelector("[data-orb-state]") && !!hudTest.bar'));
+  await js('hudTest.panel("Abre a Agenda")');
+  await wait(150);
+  assert.match(await js('document.querySelector(".hud-stage").innerText'), /Reunião de teste/);
+  await js('hudTest.panel("Abre o Chat")');
+  await js('delete hudTest.spoken');
+  await wait(150);
   await check('default');
   const draft = 'document.querySelector(".hud-compose input[type=text]").value';
   async function dictate() {
@@ -169,8 +182,8 @@ async function run() {
     assert.deepEqual(dictations.at(-1).hints, {id:'owner',words:[],localOnly:true,skipSpeakerAuth:true});
     assert.equal(await js('document.querySelector(".hud-status small").innerText'), 'Pronto para ajudar');
     await js('document.querySelector(".hud-compose input[type=text]").select()');
-    wc.sendInputEvent({type:'keyDown',keyCode:'Backspace'});
-    wc.sendInputEvent({type:'keyUp',keyCode:'Backspace'});
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:'Backspace'});
+    win.webContents.sendInputEvent({type:'keyUp',keyCode:'Backspace'});
     await wait(150);
     assert.equal(await js(draft),'');
   }
@@ -180,8 +193,10 @@ async function run() {
   assert.deepEqual(win.getSize(), [Math.min(1562, area.width), Math.min(768, area.height)]);
   mode('orb');
   assert.deepEqual(win.getSize(), [400,400]);
+  configureHudWindow(win, false);
   win.setSize(760,400);
   assert.deepEqual(win.getSize(), [760,400]);
+  win.setSize(400,400);
   mode('hud');
   await wait(500);
   const quiet = async () => {
@@ -227,7 +242,7 @@ async function run() {
   assert(await js('document.querySelector(".hud-extras .hud-pop").getBoundingClientRect().right <= document.querySelector(".hud-conversation").getBoundingClientRect().left'));
   await click('.hud-extras .hud-pop button:last-child');
   assert.equal(await js('hudTest.query'), undefined);
-  await wc.insertText('o oceano');
+  await win.webContents.insertText('o oceano');
   await click('.hud-compose button[type=submit]');
   assert.equal(await js('hudTest.query'), 'Crie um texto sobre o oceano');
   await js('hudTest.attach(".hud-compose input[type=file]")');
@@ -241,9 +256,13 @@ async function run() {
   mode('orb');
   await wait(250);
   await click('button[aria-pressed]');
-  await js('hudTest.ask()');
+  await js('hudTest.ask(); hudTest.speech()');
   mode('hud');
   await wait(300);
+  assert.equal(await js('hudTest.stops'), 0);
+  assert.equal(await js('hudTest.orb.getSnapshot().phase'), 'speaking');
+  assert.equal(await js('hudTest.opens'), 1);
+  await js('hudTest.orb.updateSnapshot({phase:"listening"})');
   win.hide();
   await wait(150);
   win.showInactive();
@@ -270,7 +289,7 @@ async function run() {
   assert.match(log,/Resposta privada 1/);
   assert.doesNotMatch(log,/Manda o print|Resposta privada 2/);
   await js('document.querySelector(".hud-compose input[type=text]").focus()');
-  await wc.insertText('Que horas são?');
+  await win.webContents.insertText('Que horas são?');
   await wait(120);
   assert.equal(await js('hudTest.spoken.length'),1);
   await click('.hud-compose button[type=submit]');
@@ -280,6 +299,13 @@ async function run() {
   assert.match(time, /^(São|É) /);
   assert.equal(await js('document.querySelector(".hud-messages").innerText.includes(hudTest.spoken[1])'),false);
   assert.match(await js('document.querySelector(".hud-messages").innerText'), /Que horas são/);
+  await js('document.querySelector(".hud-compose input[type=text]").focus()');
+  await win.webContents.insertText('Cria o código HTML completo de uma loja de biscoitos');
+  await wait(120);
+  await click('.hud-compose button[type=submit]');
+  await wait(150);
+  assert.match(await js('document.querySelector(".hud-messages").innerText'), /<body>Loja de biscoitos \[\[ACTION:save_note\]\]<\/body>/);
+  assert.equal(await js('hudTest.spoken.length'), 2);
   await js('hudTest.orb.stopSession()');
   await wait(200);
   await js('hudTest.file("conteúdo secreto","rascunho.txt")');
@@ -316,7 +342,8 @@ async function run() {
   await check('medium');
   win.setSize(1152,720);
   await check('expanded');
-  assert(await js('((el) => el.scrollHeight - el.clientHeight - el.scrollTop < 3)(document.querySelector(".hud-messages"))'));
+  const gap = await js('((el) => el.scrollHeight - el.clientHeight - el.scrollTop)(document.querySelector(".hud-messages"))');
+  assert(gap < 3, 'Distância do fim do chat após redimensionar: ' + gap);
   await title('Maximizar');
   await wait(400);
   assert(win.isMaximized());
@@ -356,9 +383,13 @@ async function run() {
   await title('Maximizar');
   await wait(350);
   assert(win.isMaximized());
+  const beforeClose = orb.getBounds();
   await title('Abrir Orbe 3D');
   await wait(450);
-  assert.deepEqual(win.getSize(), [400,400]);
+  assert(!getHud());
+  hud = false;
+  win = orb;
+  assert.deepEqual(orb.getBounds(), beforeClose);
   assert(!win.isResizable());
   // A barra do Orb substituiu o canvas no modo orb.
   for (const pressed of [true, false, true, false]) {
@@ -368,9 +399,13 @@ async function run() {
   assert.equal(await js('hudTest.opens'), 3);
   mode('hud');
   await wait(400);
+  win = getHud();
+  assert(win?.isVisible());
   assert(await js('document.querySelector(".hud-messages").innerText.includes("Sim, senhor.")'));
   // Validação real Orb -> HUD: gravação verbatim das 7 perguntas, sem duplicação e persistida ao reabrir
+  win.hide();
   const sevenText = await js('hudTest.orbSevenToChat()');
+  assert(win.isVisible() && orb.isVisible() && orb.isAlwaysOnTop());
   await wait(200);
   const hudTextAfterTransfer = await js('document.querySelector(".hud-messages").innerText');
   assert.equal(hudTextAfterTransfer.split('7. Projeto pessoal do ano?').length - 1, 1, 'Sete perguntas devem aparecer exatamente uma vez no HUD');
@@ -379,11 +414,13 @@ async function run() {
   await wait(500);
   mode('hud');
   await wait(400);
+  win = getHud();
+  assert(win?.isVisible());
   const hudTextAfterReload = await js('document.querySelector(".hud-messages").innerText');
   assert.equal(hudTextAfterReload.split('7. Projeto pessoal do ano?').length - 1, 1, 'Sete perguntas devem permanecer salvas após reabrir o HUD');
   assert.ok(sevenText.includes('7. Projeto pessoal do ano?'));
   await title('Fechar (Esc)');
-  assert(!win.isVisible());
+  assert(!getHud() && orb.isVisible());
   assert.deepEqual(await js('hudTest.errors'), []);
   console.log('HUD OK');
 }

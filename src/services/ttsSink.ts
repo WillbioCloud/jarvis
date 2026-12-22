@@ -1,4 +1,5 @@
 import { voiceChoice } from './voiceChoice';
+import { vaults } from './vaults';
 import { voiceStyle, assistantPersona } from './assistantPersona';
 import { extractHoloCues, hologramEngine } from './hologramEngine';
 
@@ -712,6 +713,7 @@ export class TtsSink {
     // Caminho unificado por perfis locais (Voz principal + Fallback opcional explícito)
     if (typeof api?.ttsSpeak === 'function') {
       try {
+        const vaultId = vaults.active.vault_id;
         const res = await api.ttsSpeak(sentence, {
           personaStyle: voiceStyle(assistantPersona()),
         });
@@ -720,6 +722,7 @@ export class TtsSink {
             unavailable: false,
             lastError: null,
             lastUsed: {
+              vaultId,
               profileId: res.profileId,
               profileName: res.profileName,
               provider: res.provider,

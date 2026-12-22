@@ -18,11 +18,12 @@ export function configureHudWindow(win: BrowserWindow, enabled: boolean) {
   }
 }
 
-export function bindHudWindow(win: BrowserWindow, isHud: () => boolean) {
+export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = win) {
   // A voz usa backgroundThrottling=false. A visibilidade do documento por si só não basta.
   const report = () => {
     if (win.isDestroyed() || win.webContents.isDestroyed()) return;
-    win.webContents.send('hud:window-state', {
+    if (owner.isDestroyed()) return;
+    owner.webContents.send('hud:window-state', {
       visible: win.isVisible() && !win.isMinimized(),
       maximized: win.isMaximized(),
     });
@@ -33,8 +34,15 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean) {
   win.on('restore', report);
   win.on('maximize', report);
   win.on('unmaximize', report);
-  win.webContents.ipc.handle('hud:window', (event, action: string) => {
-    if (event.senderFrame !== win.webContents.mainFrame || !isHud()) return;
+  const ipc = owner.webContents.ipc;
+  ipc.handle('hud:window', (event, action: string) => {
+    if (event.senderFrame !== owner.webContents.mainFrame || !isHud()) return;
+    if (action === 'show') {
+      if (win.isMinimized()) win.restore();
+      revealOrb(owner);
+      win.show();
+      win.focus();
+    }
     if (action === 'minimize') win.minimize();
     if (action === 'toggle-maximize') {
       if (win.isMaximized()) win.unmaximize();
@@ -42,4 +50,40 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean) {
     }
     report();
   });
+  win.once('closed', () => {
+    if (!owner.isDestroyed()) ipc.removeHandler('hud:window');
+  });
+}
+
+function revealOrb(win: BrowserWindow) {
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.showInactive();
+  win.setAlwaysOnTop(true);
+}
+
+export function attachHudWindow(win: BrowserWindow) {
+  let hudWindow: BrowserWindow | null = null;
+  // Portal React vazio. Apenas o Orb inicializa App e os serviços de voz.
+  win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url !== 'about:blank' || frameName !== 'jarvis-hud' || hudWindow) return { action: 'deny' };
+    return { action: 'allow', overrideBrowserWindowOptions: {
+      frame: false, transparent: true, show: false, alwaysOnTop: false, resizable: true,
+      webPreferences: { nodeIntegration: false, contextIsolation: true, backgroundThrottling: false },
+    } };
+  });
+  win.webContents.on('did-create-window', child => {
+    hudWindow = child;
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    child.webContents.on('will-navigate', event => event.preventDefault());
+    child.once('closed', () => { hudWindow = null; });
+    configureHudWindow(child, true);
+    bindHudWindow(child, () => hudWindow === child, win);
+    revealOrb(win);
+    child.show();
+  });
+  win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) hudWindow?.destroy();
+  });
+
+  return () => hudWindow;
 }

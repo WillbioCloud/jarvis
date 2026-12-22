@@ -3,7 +3,7 @@ import { registerUiTasks } from './uiTask';
 import { SUPER_VL } from './guideCore';
 import { registerLocalDesktop } from './localDesktop';
 import { invokeButton } from './desktopInvoke';
-import { bindHudWindow, configureHudWindow } from './hudWindow';
+import { attachHudWindow } from './hudWindow';
 import { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
 import path from 'path';
 import fs from 'fs';
@@ -226,7 +226,7 @@ function createMainWindow(): BrowserWindow {
   });
 
   mainWindow = win;
-  bindHudWindow(win, () => currentMode === 'hud');
+  getHudWindow = attachHudWindow(win);
 
   // Encaminha logs e erros do renderer para o subsistema unificado de observabilidade
   win.webContents.on('console-message', (event: any, ...args: any[]) => {
@@ -333,7 +333,8 @@ function createTray() {
   });
 }
 
-let currentMode: 'hud' | 'orb' | 'stage' = 'orb';
+let getHudWindow: () => BrowserWindow | null = () => null;
+let currentMode: 'orb' | 'stage' = 'orb';
 let orbHitTestInterval: NodeJS.Timeout | null = null;
 let savedBoundsBeforePanel: Electron.Rectangle | null = null;
 let savedOrbBoundsBeforeStage: Electron.Rectangle | null = null;
@@ -451,8 +452,12 @@ function closeImagePanel() {
 function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
-  if (currentMode === 'hud' && mode !== 'hud') {
-    configureHudWindow(mainWindow, false);
+  if (mode === 'hud') {
+    if (currentMode === 'stage') applyWindowMode('orb');
+    if (!mainWindow.isVisible()) mainWindow.showInactive();
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.webContents.send('set-mode', 'hud');
+    return;
   }
   closeRemindersPanel();
   closeNotesPanel();
@@ -500,11 +505,6 @@ function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
     }
     // Conforme AGENTS.md Regra 4: manter setIgnoreMouseEvents(false) ativo no modo Orbe (sem polling)
     mainWindow.setIgnoreMouseEvents(false);
-  } else {
-    savedOrbBoundsBeforeStage = null;
-    mainWindow.setSkipTaskbar(false);
-    if (isChangingMode) configureHudWindow(mainWindow, true);
-    mainWindow.setIgnoreMouseEvents(false);
   }
   mainWindow.setAlwaysOnTop(true);
   mainWindow.show();
@@ -521,14 +521,9 @@ function registerShortcuts() {
   const textShortcut = 'CommandOrControl+Shift+Space';
   globalShortcut.register(textShortcut, () => {
     if (!mainWindow) return;
-    if (mainWindow.isVisible() && !mainWindow.isMinimized() && currentMode === 'hud') {
-      mainWindow.hide();
-    } else {
-      applyWindowMode('hud');
-      mainWindow.show();
-      mainWindow.focus();
-      mainWindow.webContents.send('set-mode', 'hud');
-    }
+    const hudWindow = getHudWindow();
+    if (hudWindow?.isVisible() && !hudWindow.isMinimized()) hudWindow.hide();
+    else applyWindowMode('hud');
   });
 
   // 2. Modo Voz / Orbe Flutuante de Partículas: Ctrl+Shift+V
@@ -569,9 +564,6 @@ function registerShortcuts() {
       // Captura ANTES de focar o HUD para que Ctrl+C seja enviado à janela ativa do usuário
       const captured = await readSelectedText();
       applyWindowMode('hud');
-      mainWindow.show();
-      mainWindow.focus();
-      mainWindow.webContents.send('set-mode', 'hud');
       if (captured?.data) {
         mainWindow.webContents.send('selection:captured', captured.data);
       }
@@ -1585,7 +1577,7 @@ function setupIPC() {
       const routingOutcome = await executeModeAwareStt(arrayBuffer, {
         mode,
         localOnly: isLocalOnlySession,
-        preferCloud: !isLocalOnlySession && process.env.STT_PRIMARY === 'groq',
+        preferCloud: !isLocalOnlySession && preferGroq(),
         whisperLocalReady: process.env.LOCAL_STT_PRIORITY !== 'false' && localStt.isWhisperLocalReady(isLocalOnlySession && skipSpeakerAuth),
         // Sem fallback automático para Groq: exige opt-in explícito === 'true'
         allowCloudSttFallback: !isLocalOnlySession && process.env.ALLOW_CLOUD_STT_FALLBACK === 'true',
@@ -1929,6 +1921,12 @@ function setupIPC() {
     return jarvisTts.testProfile(payload);
   });
 
+  const attachmentModel = 'muse-ember-1.1';
+  const preferGroq = () => process.env.STT_PRIMARY === 'groq';
+  ipcMain.handle('hud:runtime', () => ({
+    stt: preferGroq() ? 'Groq' : process.env.LOCAL_STT_PRIORITY !== 'false' ? 'Whisper local' : 'Whisper local desativado',
+    vision: attachmentModel, fallback: process.env.OPENROUTER_VISION_MODEL,
+  }));
   const voiceStreams = new Map<string, AbortController>();
   ipcMain.on('orb:cancel-llm', (event, id: string) => voiceStreams.get(event.sender.id + ':' + id)?.abort());
   ipcMain.handle('llm:complete', async (_event, request: {
@@ -1945,7 +1943,7 @@ function setupIPC() {
     const nim = chat && (selected?.startsWith('nim:') || (!selected && Boolean(process.env.NVIDIA_API_KEY?.trim())));
     const apiKey = (vision ? process.env.CHEAPER_INFERENCE_API_KEY : nim ? process.env.NVIDIA_API_KEY : process.env.OPENROUTER_API_KEY)?.trim();
     const light = role && role !== 'heavy';
-    const model = vision ? 'muse-ember-1.1' : request.route === 'vision-fallback' ? process.env.OPENROUTER_VISION_MODEL
+    const model = vision ? attachmentModel : request.route === 'vision-fallback' ? process.env.OPENROUTER_VISION_MODEL
       : selected?.replace(/^(nim|openrouter):/, '') || (nim ? NVIDIA_NIM_MODELS[light ? 1 : 0]
         : light ? process.env.OPENROUTER_FAST_MODEL || NVIDIA_NIM_MODELS[1] : process.env.OPENROUTER_CHAT_MODEL);
     if (!apiKey || !model) return { fallback: true, error: 'Provedor sem configuração.' };
@@ -1974,13 +1972,15 @@ function setupIPC() {
             ...(nim && role === 'fast' && model === 'nvidia/nemotron-3.5-lightning-30b-a3b'
               ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           }, { signal: AbortSignal.any([signal, controller.signal]) });
+          let truncated = true;
           for await (const chunk of stream) {
+            if (chunk.choices[0]?.finish_reason) truncated = chunk.choices[0].finish_reason !== 'stop';
             const delta = chunk.choices[0]?.delta.content;
             if (!delta) continue;
             text += delta;
             _event.sender.send('orb:token:' + request.voiceId, delta);
           }
-          if (text.trim()) return { text: text.trim(), model, provider: nim ? 'nvidia' : 'openrouter' };
+          if (text.trim()) return { text: text.trim(), truncated, model, provider: nim ? 'nvidia' : 'openrouter' };
         } catch (error) {
           if (controller.signal.aborted || text) return { interrupted: true };
           throw error;
@@ -1994,7 +1994,8 @@ function setupIPC() {
         ...(role === 'router' || role === 'consolidator' ? { temperature: 0, response_format: { type: 'json_object' as const } } : {}),
       }, { signal });
       const text = result.choices[0]?.message.content?.trim();
-      return text ? { text, model, provider: nim ? 'nvidia' : vision ? 'cheaper-inference' : 'openrouter' } : { fallback: !vision, error: 'Resposta vazia do provedor.' };
+      return text ? { text, truncated: result.choices[0]?.finish_reason !== 'stop', model,
+        provider: nim ? 'nvidia' : vision ? 'cheaper-inference' : 'openrouter' } : { fallback: !vision, error: 'Resposta vazia do provedor.' };
     } catch (error: unknown) {
       if (visionController.signal.aborted) return { interrupted: true };
       const status = error instanceof OpenAI.APIError ? error.status : undefined;

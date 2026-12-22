@@ -76,6 +76,7 @@ export function directDesktop(raw: string): Decision | null {
       return {kind:'open_folder',folder:'@painel'};
     const name = clean(q.replace(openVerb,'').replace(/^(?:[oa] |n[oa] )?(?:(?:app|aplicativo|programa) )?/i,''));
     if (/^(?:desktop|downloads|documentos|[aá]rea de trabalho|[a-z]:[\\/].+)$/i.test(name)) return {kind:'open_folder',folder:name};
+    if (/^bloco de notas do windows$/i.test(name)) return {kind:'launch_app',appName:'Bloco de Notas'};
     if (excluded.test(name) || /\.(com|org|net|br|io|dev|ai)\b/i.test(name)) return null;
     if (/^(app|programa|aplicativo)$| (?:ou|e) /i.test(name)) return ask('Qual aplicativo, senhor?');
     return {kind:'launch_app',appName:name};

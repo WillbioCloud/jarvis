@@ -88,7 +88,7 @@ export function createNote(
   saveNotes(notes);
   // Releitura do disco para assegurar que a nota foi persistida em jarvis_notes.json (Etapa 4.4 - D5)
   const verified = loadNotes();
-  const exists = verified.some((n) => n.id === note.id);
+  const exists = verified.some(n => n.id === note.id && n.title === note.title && n.content === note.content);
   if (!exists) {
     console.error(`[Notes] ❌ Erro de persistência: nota "${title}" não encontrada em jarvis_notes.json após gravação!`);
     throw new Error('Falha de integridade: a nota não pôde ser gravada no disco');
@@ -137,6 +137,7 @@ export function registerNotesIPC(
   ipc: Electron.IpcMain,
   mainWindow: () => BrowserWindow | null
 ) {
+  ipc.handle('notes:titles', () => loadNotes().map(({ id, title }) => ({ id, title })));
   ipc.handle('notes:list', () => loadNotes());
   ipc.handle('notes:get', (_e, id: string) => loadNotes().find((n) => n.id === id) || null);
 

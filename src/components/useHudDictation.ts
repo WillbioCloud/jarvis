@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { voiceRecorder } from '../services/voiceRecorder';
 import { wakeWordService } from '../services/wakeWordService';
 import { orbSessionController } from '../services/orbSessionController';
+import { observeEngine } from '../services/hudControl';
 import { vaults } from '../services/vaults';
 import { cleanTranscript } from './useHudTranscript';
 
@@ -60,7 +61,10 @@ export function useHudDictation(append: (text: string) => void, notify: (text: s
         if (!active()) return;
         if (!result?.success) throw Error();
         const text = cleanTranscript(result.text || '');
-        if (text) append(text);
+        if (text) {
+          observeEngine('stt', profile.vault_id, result.provider);
+          append(text);
+        }
         else notify('Não detectei fala. Tente ditar novamente.');
       } catch {
         if (active()) notify('O Whisper local não conseguiu transcrever. Nenhum áudio saiu do computador.');
