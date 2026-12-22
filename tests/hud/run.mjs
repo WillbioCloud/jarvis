@@ -16,6 +16,6 @@ await build({
 });
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
-const guideOnly = process.argv.includes('--guide-only') ? ['--guide-only'] : [];
-const run = spawnSync(electron, ['tests/hud/window.cjs', outDir, ...guideOnly], { stdio:'inherit', timeout: 60000, env });
+const options = process.argv.filter(arg => ['--guide-only', '--open-only'].includes(arg));
+const run = spawnSync(electron, ['tests/hud/window.cjs', outDir, ...options], { stdio:'inherit', timeout: 60000, env });
 process.exitCode = run.status ?? 1;

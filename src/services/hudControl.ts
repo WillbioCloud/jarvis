@@ -14,7 +14,7 @@ export type HudAppearance = {
   orb?: { state: string; color: string };
 };
 interface HudHost {
-  open(panel: HudPanel): boolean;
+  open(panel: HudPanel): boolean | Promise<boolean>;
   read(): HudAppearance;
 }
 let host: HudHost | undefined;

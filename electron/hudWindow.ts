@@ -1,4 +1,26 @@
-import { screen, type BrowserWindow } from 'electron';
+import { globalShortcut, screen, type BrowserWindow } from 'electron';
+
+// about:blank precisa compartilhar o processo do Orb para receber o portal React.
+export const portalPreferences = {
+  sandbox: true, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false,
+};
+
+function onDisplay(win: BrowserWindow) {
+  const b = win.getBounds();
+  const a = screen.getDisplayMatching(b).workArea;
+  return Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) >= 100 &&
+    Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) >= 80;
+}
+
+export function registerHudShortcut(getHud: () => BrowserWindow | null, open: () => void) {
+  const registered = globalShortcut.register('CommandOrControl+Shift+Space', () => {
+    const hud = getHud();
+    if (hud?.isVisible() && !hud.isMinimized() && onDisplay(hud)) hud.hide();
+    else open();
+  });
+  if (!registered) console.warn('[HUD] action=shortcut result=failed stage=register');
+  return registered;
+}
 
 export function configureHudWindow(win: BrowserWindow, enabled: boolean) {
   if (!enabled && win.isMaximized()) win.unmaximize();
@@ -24,7 +46,7 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
     if (win.isDestroyed() || win.webContents.isDestroyed()) return;
     if (owner.isDestroyed()) return;
     owner.webContents.send('hud:window-state', {
-      visible: win.isVisible() && !win.isMinimized(),
+      visible: win.isVisible() && !win.isMinimized() && onDisplay(win),
       maximized: win.isMaximized(),
     });
   };
@@ -39,6 +61,7 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
     if (event.senderFrame !== owner.webContents.mainFrame || !isHud()) return;
     if (action === 'show') {
       if (win.isMinimized()) win.restore();
+      if (!onDisplay(win)) configureHudWindow(win, true);
       revealOrb(owner);
       win.show();
       win.focus();
@@ -49,6 +72,7 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
       else win.maximize();
     }
     report();
+    return win.isVisible() && !win.isMinimized() && onDisplay(win);
   });
   win.once('closed', () => {
     if (!owner.isDestroyed()) ipc.removeHandler('hud:window');
@@ -68,7 +92,7 @@ export function attachHudWindow(win: BrowserWindow) {
     if (url !== 'about:blank' || frameName !== 'jarvis-hud' || hudWindow) return { action: 'deny' };
     return { action: 'allow', overrideBrowserWindowOptions: {
       frame: false, transparent: true, show: false, alwaysOnTop: false, resizable: true,
-      webPreferences: { nodeIntegration: false, contextIsolation: true, backgroundThrottling: false },
+      webPreferences: { ...portalPreferences },
     } };
   });
   win.webContents.on('did-create-window', child => {
@@ -78,8 +102,7 @@ export function attachHudWindow(win: BrowserWindow) {
     child.once('closed', () => { hudWindow = null; });
     configureHudWindow(child, true);
     bindHudWindow(child, () => hudWindow === child, win);
-    revealOrb(win);
-    child.show();
+    // A solicitação de exibição vem do renderer após obter o documento do portal.
   });
   win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
     if (mainFrame && !inPlace) hudWindow?.destroy();

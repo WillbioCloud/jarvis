@@ -183,7 +183,7 @@ const electronAPI = {
       ipcRenderer.removeListener('guide:model-changed', handler);
     };
   },
-  hudWindow: (action: 'status' | 'show' | 'minimize' | 'toggle-maximize'): Promise<void> =>
+  hudWindow: (action: 'status' | 'show' | 'minimize' | 'toggle-maximize'): Promise<boolean> =>
     ipcRenderer.invoke('hud:window', action),
 
   onHudWindowChange: (callback: (state: { visible: boolean; maximized: boolean }) => void) => {

@@ -3,7 +3,7 @@ const { join } = require('node:path');
 const { writeFileSync, mkdirSync } = require('node:fs');
 const assert = require('node:assert/strict');
 const dir = process.argv[2];
-const { attachHudWindow, configureHudWindow } = require(join(dir, 'hudWindow.js'));
+const { attachHudWindow, configureHudWindow, portalPreferences, registerHudShortcut } = require(join(dir, 'hudWindow.js'));
 const { JarvisTtsService } = require(join(dir, 'jarvisTts.js'));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 mkdirSync(join(dir, 'profile'), { recursive:true });
@@ -16,7 +16,7 @@ async function run() {
   session.defaultSession.setPermissionRequestHandler((_wc, _request, allow) => allow(false));
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, next) => next({ cancel:true }));
   let win = new BrowserWindow({ width:400, height:400, frame:false, transparent:true, resizable:false, show:false,
-    webPreferences:{ preload: join(dir,'preload.js'), contextIsolation:true, backgroundThrottling:false } });
+    webPreferences:{ preload: join(dir,'preload.js'), ...portalPreferences, webSecurity:false } });
   const wc = win.webContents;
   wc.on('console-message', event => { if (event.level === 'error') console.error(event.message); });
   const orb = win;
@@ -137,6 +137,55 @@ async function run() {
   win.showInactive();
   const js = code => wc.executeJavaScript(hud ?
     code.replaceAll('document.', 'hudTest.popup.document.').replaceAll('innerWidth, innerHeight','hudTest.popup.innerWidth, hudTest.popup.innerHeight') : code, true);
+  if (process.argv.includes('--open-only')) {
+    const until = async check => {
+      for (let i=0;i<80;i++) {
+        if (await check()) return;
+        await wait(50);
+      }
+      assert.fail('Tempo limite ao conferir o HUD');
+    };
+    wc.on('console-message', e => {
+      if (e.message?.startsWith('[HUD]')) console.log(e.message);
+    });
+    await until(() => js('!!document.querySelector("[data-orb-state]")'));
+    await js('document.querySelector("button[aria-pressed]").click()');
+    await until(() => js('hudTest.orb.sessionActive && !!hudTest.continuous'));
+    const generation = await js('hudTest.orb.getSnapshot().sessionGeneration');
+    const stable = async () => {
+      assert(orb.isVisible() && orb.isAlwaysOnTop());
+      assert(await js('hudTest.orb.sessionActive && !!hudTest.continuous && hudTest.opens === 1'));
+      assert.equal(await js('hudTest.orb.getSnapshot().sessionGeneration'), generation);
+    };
+    assert(registerHudShortcut(getHud, () => wc.send('set-mode','hud')));
+    try {
+      orb.show();
+      orb.focus();
+      await wait(200);
+      assert(orb.isFocused());
+      require('node:child_process').execFileSync('powershell.exe',
+        ['-NoProfile','-NonInteractive','-Command',"(New-Object -ComObject WScript.Shell).SendKeys('^+ ')"],
+        { windowsHide:true, timeout:4000 });
+      await until(() => getHud()?.isVisible() && js('!!hudTest.popup?.document.querySelector(".hud-chat")?.clientHeight'));
+      await stable();
+      console.log('PASS Ctrl+Shift+Space, chat montado e Orb no topo');
+      await js('hudTest.popup.document.querySelector(\'[title="Fechar (Esc)"]\').click()');
+      await until(() => !getHud());
+      await stable();
+      console.log('PASS fechamento só do HUD');
+      await js('hudTest.voice("Abre o Grafo")');
+      assert(getHud()?.isVisible() && !getHud().isMinimized());
+      assert(await js('hudTest.popup.document.querySelector(".hud-graph")?.innerText.includes("REDE NEURAL")'));
+      assert.match(await js('hudTest.spoken.at(-1)'), /Grafo em exibição/);
+      await stable();
+      assert.equal(calls.length,0);
+      console.log('PASS Grafo visível, mesma sessão, uma captura simulada, chamadas ao modelo=0');
+    } finally {
+      require('electron').globalShortcut.unregister('CommandOrControl+Shift+Space');
+      getHud()?.destroy();
+    }
+    return;
+  }
   const click = async selector => { await js('document.querySelector(' + JSON.stringify(selector) + ').click()'); await wait(135); };
   const title = name => click('[title="' + name + '"]');
   const shot = async name => writeFileSync(join(dir,name+'.png'), (await win.webContents.capturePage()).toPNG());

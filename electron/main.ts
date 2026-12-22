@@ -3,7 +3,7 @@ import { registerUiTasks } from './uiTask';
 import { SUPER_VL } from './guideCore';
 import { registerLocalDesktop } from './localDesktop';
 import { invokeButton } from './desktopInvoke';
-import { attachHudWindow } from './hudWindow';
+import { attachHudWindow, portalPreferences, registerHudShortcut } from './hudWindow';
 import { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
 import path from 'path';
 import fs from 'fs';
@@ -217,10 +217,7 @@ function createMainWindow(): BrowserWindow {
     hasShadow: false,
     webPreferences: {
       preload: preloadPath,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-      backgroundThrottling: false,
+      ...portalPreferences,
       webSecurity: false, // Desabilita restrições CORS para requisições do assistente
     },
   });
@@ -518,13 +515,7 @@ function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
 
 function registerShortcuts() {
   // 1. Modo Texto / HUD Completo: Ctrl+Shift+Espaço
-  const textShortcut = 'CommandOrControl+Shift+Space';
-  globalShortcut.register(textShortcut, () => {
-    if (!mainWindow) return;
-    const hudWindow = getHudWindow();
-    if (hudWindow?.isVisible() && !hudWindow.isMinimized()) hudWindow.hide();
-    else applyWindowMode('hud');
-  });
+  registerHudShortcut(() => getHudWindow(), () => applyWindowMode('hud'));
 
   // 2. Modo Voz / Orbe Flutuante de Partículas: Ctrl+Shift+V
   const voiceShortcut = 'CommandOrControl+Shift+V';

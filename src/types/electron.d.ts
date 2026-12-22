@@ -97,7 +97,7 @@ export interface ElectronAPI {
   noteTitles?: () => Promise<{ id: string; title: string }[]>;
   getWindowGuideModel?: (vaultId?: string) => Promise<{ provider: string; model: string; observed?: {vaultId: string; provider: string; model: string} } | null>;
   onWindowGuideModelChange?: (callback: (info: { provider: string; model: string }) => void) => () => void;
-  hudWindow: (action: 'status' | 'show' | 'minimize' | 'toggle-maximize') => Promise<void>;
+  hudWindow: (action: 'status' | 'show' | 'minimize' | 'toggle-maximize') => Promise<boolean>;
   onHudWindowChange: (callback: (state: { visible: boolean; maximized: boolean }) => void) => () => void;
   showWindow: () => Promise<void>;
   setWindowMode: (mode: 'hud' | 'orb' | 'stage') => Promise<void>;

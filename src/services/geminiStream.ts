@@ -2624,7 +2624,7 @@ export class JarvisStreamService {
       return 'handled';
     }
     if (intent?.kind === 'open') {
-      const opened = openHud(intent.panel);
+      const opened = await openHud(intent.panel);
       await finishWithReply(opened ? panels[intent.panel] + ' em exibição, senhor.' : 'Não consegui abrir o HUD, senhor.');
       return 'handled';
     }
@@ -2644,7 +2644,7 @@ export class JarvisStreamService {
         await finishWithReply('Senhor, não consegui confirmar a gravação no chat ativo.', false);
         return;
       }
-      const opened = openHud('chat');
+      const opened = await openHud('chat');
       const reply = text.startsWith(PARTIAL_HTML) ? 'O código ficou parcial, senhor. Confira o trecho no chat ativo.'
         : result.duplicate ? 'Esse conteúdo já estava no chat ativo, senhor, então não dupliquei.'
         : prompt ? 'Pronto, senhor. Criei o prompt completo e coloquei no chat ativo.'
