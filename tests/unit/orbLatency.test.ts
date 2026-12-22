@@ -171,7 +171,7 @@ async function run() {
   assert.equal(errors, 1);
   assert.equal(jarvis.isTurnInFlight, false);
 
-  // Interrompa enquanto a primeira frase já toca e a geração segue aberta.
+  // Interrompa durante a geração, antes de descartar a possibilidade de uma ação tardia.
   const requests: string[] = [];
   const played: string[] = [];
   const answers: string[] = [];
@@ -204,8 +204,9 @@ async function run() {
     onError: err => { throw Error(String(err)); },
   }, { manualSession: true, text });
   const prior = ask('Escreva uma mensagem sobre a visita de sexta.');
-  for (let i = 0; !played.length && i < 40; i++) await new Promise(r => setTimeout(r, 5));
-  assert.equal(played.length, 1);
+  for (let i = 0; !requests.length && i < 40; i++) await new Promise(r => setTimeout(r, 5));
+  assert.equal(requests.length, 1);
+  assert.deepEqual(played, []);
   jarvis.registerInterruption();
   resume();
   await prior;
@@ -213,7 +214,7 @@ async function run() {
   assert.match(requests[1], /visita de sexta/);
   assert.match(requests[1], /sábado à tarde/);
   assert.deepEqual(answers, ['A visita será no sábado. À tarde.']);
-  assert.deepEqual(played, ['A visita será na sexta.', 'A visita será no sábado.', 'À tarde.']);
+  assert.deepEqual(played, ['A visita será no sábado.', 'À tarde.']);
   console.log('Orb: sessão, parcial, pausa, interrupção, timeout, texto e liberação das tracks OK');
 }
 run().catch(e => { console.error(e); process.exitCode = 1; });

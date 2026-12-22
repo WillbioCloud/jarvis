@@ -276,3 +276,22 @@ test('IPC do uiTask vincula a janela, distingue nomes e só despacha depois da a
     }
   }
 });
+
+test('voz aguarda a tag tardia e não confirma sem recibo',async()=>{
+  const f=fixture();
+  const events:string[]=[];
+  Object.assign(f.service,{
+    hasNvidia:true, loadKeys:async()=>{}, detectLocalToolIntent:async()=>null,
+    getStreamResponse:async function* (...args:any[]){
+      args[7]?.('Feito, senhor. ');
+      yield {text:'Feito, senhor. '};
+      yield {text:'[[ACTION:launch_app, appName:"Chrome"]]'};
+    },
+    executeOsTool:async()=>{ events.push('ação'); return {ok:true,data:{verified:false},message:'Feito.'}; },
+    speakTextFallback:async(text:string)=>{events.push(text);return true;},
+  });
+  await f.voice('Pode prosseguir com a sugestão?',true);
+  assert.equal(events[0],'ação');
+  assert.match(events[1],/verificar/);
+  assert.doesNotMatch(events.join(' '),/feito/i);
+});

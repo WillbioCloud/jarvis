@@ -938,6 +938,29 @@ const REGISTERED_APP_ALIASES_DEFAULT = new Set([
   'league of legends', 'lol', 'league',
 ]);
 
+function claimsCompletion(text: string) {
+  return /(?:^|[.!?]\s+)(?:senhor[, ]+)?(?:feito|pronto|concluído|executado|realizado|finalizado)(?=\s*[,!.]|$)/i.test(text.trim());
+}
+
+const QUERY_TOOLS = new Set([
+  'list_directory',
+  'list_folder',
+  'search_files',
+  'read_file',
+  'search_web',
+  'fetch_url',
+  'search_memory',
+  'search_notes',
+  'list_notes',
+  'list_reminders',
+  'scan_workspace_projects',
+  'inspect_project_summary',
+  'get_active_window',
+  'read_logs',
+  'runtime_status',
+  'diagnose_last_failure',
+]);
+
 export class JarvisStreamService {
   private geminiKey = '';
   private elevenLabsKey = '';
@@ -2302,7 +2325,10 @@ export class JarvisStreamService {
     else if (action) {
       if (action.kind === 'cancel' || (ownerProfile && await api?.approveVoiceLocal?.(query))) {
         if (!current() || (action.kind !== 'cancel' && vaults.active.vault_id !== 'owner')) return;
-        reply = (await api?.localAction?.(action))?.message || 'Não consegui confirmar a ação, senhor.';
+        const result = await api?.localAction?.(action);
+        reply = result?.ok && result.verified !== true && ['launch_app','open_folder','create_folder','search_files'].includes(action.kind)
+          ? 'Solicitei a ação, mas não confirmei o resultado, senhor.'
+          : result?.message || 'Não consegui confirmar a ação, senhor.';
       }
     } else if (reminder) {
       const result = await this.executeOsTool('set_reminder', {...reminder}, 'user');
@@ -2314,7 +2340,7 @@ export class JarvisStreamService {
         {role:'system',content:'Você é Jarvis. Converse em português, com precisão e cordialidade. Trate o interlocutor por senhor. Sem acesso a dados pessoais ou ferramentas. Não peça identificação. Para ações ou informações privadas, solicite confirmação escrita no HUD. Nunca afirme ter executado uma ação.'},
         {role:'user',content:query},
       ]});
-      reply = response?.text?.trim() || 'Não consegui obter uma resposta, senhor.';
+      reply = claimsCompletion(response?.text || '') ? confirmation : response?.text?.trim() || 'Não consegui obter uma resposta, senhor.';
     }
     if (!current()) return;
     cb.onToken?.(reply,reply);
@@ -6144,10 +6170,14 @@ export class JarvisStreamService {
       const extractedFinal = this.extractActionTags(spokenAnswer);
       const { cleanText: cleanSpoken, actions, hasUnclosedTag } = extractedFinal;
       const batch = this.mergeActions(pendingActions, actions);
-      if (hasUnclosedTag || batch.length > 1) {
+      if (hasUnclosedTag || batch.length > 1 || (batch.length === 1 && !QUERY_TOOLS.has(batch[0].toolName))) {
         const report = hasUnclosedTag ? 'A sequência chegou incompleta. Parei antes de executar, senhor.'
           : await this.modelSequence(batch,cb,isCurrent);
         if (isCurrent()) await finishTextDirect(report);
+        return;
+      }
+      if (!batch.length && claimsCompletion(cleanSpoken)) {
+        await finishTextDirect('Não consegui verificar o resultado, senhor.');
         return;
       }
       for (const act of batch) {
@@ -6210,25 +6240,6 @@ export class JarvisStreamService {
       }
 
       // 2º Passo Obrigatório do Loop ReAct (Hotfix 7.1)
-      const QUERY_TOOLS = new Set([
-        'list_directory',
-        'list_folder',
-        'search_files',
-        'read_file',
-        'run_shell_command',
-        'search_web',
-        'fetch_url',
-        'search_memory',
-        'search_notes',
-        'list_notes',
-        'list_reminders',
-        'scan_workspace_projects',
-        'inspect_project_summary',
-        'get_active_window',
-        'read_logs',
-        'runtime_status',
-        'diagnose_last_failure',
-      ]);
 
       const hasQueryTool = executedResults.some(r => QUERY_TOOLS.has(r.toolName));
       const isShortIntro = cleanSpoken.length < 220 && /(?:vou|indo|irei|j[aá]\s+vou|deixe-me|aguarde|verificando|buscando|listando|consultando|pesquisando)/i.test(cleanSpoken);
@@ -7275,7 +7286,7 @@ export class JarvisStreamService {
           tFirstToken = performance.now();
           console.info('[Orb] Primeiro texto útil do modelo (ms)', Math.round(tFirstToken - modelStart));
         }
-        if (isManualSession && !localTool && !isProg && !screenImagePart) early.observe(full);
+        // A later chunk may contain an action. Only release speech after parsing the full turn.
       };
       modelStart = performance.now();
       const responseStream = this.getStreamResponse(
@@ -7361,10 +7372,14 @@ export class JarvisStreamService {
       const extractedFinal = this.extractActionTags(spokenAnswer);
       const { cleanText: cleanSpoken, actions, hasUnclosedTag } = extractedFinal;
       const batch = this.mergeActions(pendingActions, actions);
-      if (hasUnclosedTag || batch.length > 1) {
+      if (hasUnclosedTag || batch.length > 1 || (batch.length === 1 && !QUERY_TOOLS.has(batch[0].toolName))) {
         const report = hasUnclosedTag ? 'A sequência chegou incompleta. Parei antes de executar, senhor.'
           : await this.modelSequence(batch,cb,isCurrent);
         if (isCurrent()) await finishAudioDirect(report);
+        return;
+      }
+      if (!batch.length && claimsCompletion(cleanSpoken)) {
+        await finishAudioDirect('Não consegui verificar o resultado, senhor.');
         return;
       }
       for (const act of batch) {
@@ -7424,25 +7439,6 @@ export class JarvisStreamService {
       }
 
       // 2º Passo Obrigatório do Loop ReAct (Hotfix 7.1)
-      const QUERY_TOOLS = new Set([
-        'list_directory',
-        'list_folder',
-        'search_files',
-        'read_file',
-        'run_shell_command',
-        'search_web',
-        'fetch_url',
-        'search_memory',
-        'search_notes',
-        'list_notes',
-        'list_reminders',
-        'scan_workspace_projects',
-        'inspect_project_summary',
-        'get_active_window',
-        'read_logs',
-        'runtime_status',
-        'diagnose_last_failure',
-      ]);
 
       const hasQueryTool = executedResults.some(r => QUERY_TOOLS.has(r.toolName));
       const isShortIntro = cleanSpoken.length < 220 && /(?:vou|indo|irei|j[aá]\s+vou|deixe-me|aguarde|verificando|buscando|listando|consultando|pesquisando)/i.test(cleanSpoken);
@@ -7511,6 +7507,9 @@ export class JarvisStreamService {
           const candidateText = preExecutedToolsAudio.has('search_web') ? outputSpoken.trim() : (cleanSpoken.trim() || outputSpoken.trim());
           if ((isManualSession || this.orbChannel) && candidateText) {
             this.orbSessionMemory.recordAssistantTurn(vaults.active.vault_id, candidateText, { now: Date.now() });
+          }
+          if (!batch.length && isManualSession && !localTool && !isProg && !screenImagePart) {
+            early.observe(candidateText);
           }
           const textToSpeak = await early.remainder(candidateText);
           if ((isManualSession || this.orbChannel) && earlyTtsFailed) {
