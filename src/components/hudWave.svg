@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 210" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="ink">
+      <stop stop-color="#008cff" stop-opacity=".06"/>
+      <stop offset=".36" stop-color="#00baff" stop-opacity=".38"/>
+      <stop offset=".67" stop-color="#0073ff" stop-opacity=".15"/>
+      <stop offset="1" stop-color="#00beff" stop-opacity=".4"/>
+    </linearGradient>
+    <g id="wave" fill="none" stroke="url(#ink)" stroke-width=".8">
+      <path d="M0 130 Q185 41 390 146 T900 44"/>
+      <path d="M0 120 Q175 65 390 151 T900 36" stroke-dasharray="1 5" stroke-width="2"/>
+      <path d="M0 118 Q164 87 390 156 T900 28"/>
+      <path d="M0 110 Q155 105 390 161 T900 20" stroke-dasharray="1 4"/>
+    </g>
+  </defs>
+  <use href="#wave"/>
+  <use href="#wave" y="6"/>
+  <use href="#wave" y="12"/>
+  <use href="#wave" y="18"/>
+  <use href="#wave" y="24"/>
+  <use href="#wave" y="30"/>
+  <use href="#wave" y="36"/>
+  <use href="#wave" y="42"/>
+  <use href="#wave" y="48"/>
+</svg>

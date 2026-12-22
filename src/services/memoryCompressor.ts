@@ -1,3 +1,6 @@
+import { stemPtToken, vaults, normalizeAtoms, type Kind } from './vaults';
+import { SystemOneEngine } from '../../electron/systemOne';
+
 export type MemoryCategory =
   | 'preferencias'
   | 'projetos'
@@ -10,6 +13,14 @@ export type MemoryCategory =
   | 'comercial';      // NOVO: Clientes, propostas, preços, receios de venda
 
 export interface MemoryAtom {
+  id?: string;
+  vault_id?: string;
+  type?: Kind;
+  content?: string;
+  confidence?: number;
+  created_at?: number;
+  updated_at?: number;
+  last_accessed_at?: number | null;
   k: string;          // ID/Slug semântico único (ex: "pref_cafe", "proj_jarvis_os")
   title?: string;     // Rótulo curto e legível para exibir no nó do Grafo (2 a 4 palavras, ex: "Jarvis Desktop OS")
   v: string;          // Fato completo, claro e legível em português natural (ex: "Desenvolvendo assistente Jarvis em Electron, React e Three.js")
@@ -29,6 +40,267 @@ export interface CompressedMemoryStore {
   episodicDigest: string[]; // Últimas interações ultra-comprimidas
 }
 
+export interface AmbientObservationEntry {
+  transcript: string;
+  speaker: string;
+  speakerRole: 'owner' | 'family' | 'guest' | 'unknown';
+  category: 'doubt' | 'project_thought' | 'art_technique' | 'commercial_thought' | 'style_or_habit' | 'household_person' | 'preference';
+  timestamp: number;
+  consolidated: boolean;
+}
+
+const BANAL_AMBIENT_NOISE_REGEX =
+  /^(?:oi|ol[aá]|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|beleza|valeu|obrigad[oa]|tchau|at[eé]\s+mais|sim|n[aã]o|uhum|aham|haha|kkk|nossa|caramba|eita|opa|passa\s+o\s+sal|fecha\s+a\s+porta|abre\s+a\s+janela|vou\s+(?:ali|no\s+banheiro|beber\s+[aá]gua|tomar\s+banho|dormir|comer)|est[aá]\s+(?:frio|quente|chovendo)|que\s+(?:calor|frio|sono|fome)|cad[eê]\s+o\s+controle|aumenta\s+o\s+volume|abaixa\s+a\s+tv|j[aá]\s+vou|espera\s+a[ií]|um\s+minuto)[.!?,;\s]*$/i;
+
+/**
+ * Funil Anti-Bloat 100% em RAM para Escuta Contínua 24/7 (Etapa 14 — Parte E):
+ * - Retém no máximo as últimas 30 falas ambientes com TTL de 1 hora em RAM.
+ * - Rejeita ruído cotidiano banal via SystemOne sem tocar o SSD.
+ * - Consolida padrões recorrentes a cada 10 minutos ou a cada 8 observações relevantes acumuladas,
+ *   fundindo com átomos existentes em vez de criar duplicatas.
+ */
+export class AmbientObservationBuffer {
+  private entries: AmbientObservationEntry[] = [];
+  private readonly maxEntries: number;
+  private readonly ttlMs: number;
+  private readonly batchThreshold: number;
+  private readonly consolidationIntervalMs: number;
+  private localSystemOne = new SystemOneEngine();
+  private consolidationTimer: any = null;
+  private lastConsolidatedAt = Date.now();
+  private rejectedBanalCount = 0;
+  private consolidationsRun = 0;
+
+  constructor(
+    private compressor: MemoryCompressorService,
+    options?: {
+      maxEntries?: number;
+      ttlMs?: number;
+      batchThreshold?: number;
+      consolidationIntervalMs?: number;
+      autoStartTimer?: boolean;
+    }
+  ) {
+    this.maxEntries = options?.maxEntries ?? 30;
+    this.ttlMs = options?.ttlMs ?? 60 * 60 * 1000; // 1 hora
+    this.batchThreshold = options?.batchThreshold ?? 8;
+    this.consolidationIntervalMs = options?.consolidationIntervalMs ?? 10 * 60 * 1000; // 10 minutos
+
+    if (options?.autoStartTimer !== false) {
+      this.consolidationTimer = setInterval(() => {
+        this.consolidateIfDue();
+      }, this.consolidationIntervalMs);
+      if (this.consolidationTimer && typeof this.consolidationTimer.unref === 'function') {
+        this.consolidationTimer.unref();
+      }
+    }
+  }
+
+  public stopTimer(): void {
+    if (this.consolidationTimer) {
+      clearInterval(this.consolidationTimer);
+      this.consolidationTimer = null;
+    }
+  }
+
+  public pruneExpired(now: number = Date.now()): void {
+    this.entries = this.entries.filter((e) => now - e.timestamp <= this.ttlMs);
+  }
+
+  public getEntries(now: number = Date.now()): AmbientObservationEntry[] {
+    this.pruneExpired(now);
+    return [...this.entries];
+  }
+
+  public getStats(now: number = Date.now()) {
+    this.pruneExpired(now);
+    return {
+      inRamCount: this.entries.length,
+      pendingUnconsolidatedCount: this.entries.filter((e) => !e.consolidated).length,
+      rejectedBanalCount: this.rejectedBanalCount,
+      consolidationsRun: this.consolidationsRun,
+    };
+  }
+
+  public clear(): void {
+    this.entries = [];
+    this.rejectedBanalCount = 0;
+  }
+
+  public ingest(
+    transcript: string,
+    speakerVerification?: {
+      verified?: boolean;
+      speaker?: string;
+      role?: 'owner' | 'family' | 'guest' | 'unknown';
+    },
+    now: number = Date.now()
+  ): { accepted: boolean; consolidatedNow: boolean; reason: string } {
+    this.pruneExpired(now);
+
+    const clean = (transcript || '').trim();
+    if (clean.length < 12 || BANAL_AMBIENT_NOISE_REGEX.test(clean)) {
+      this.rejectedBanalCount++;
+      return { accepted: false, consolidatedNow: false, reason: 'banal_or_short' };
+    }
+
+    const words = clean.split(/\s+/).filter((w) => w.length >= 3);
+    if (words.length < 3) {
+      this.rejectedBanalCount++;
+      return { accepted: false, consolidatedNow: false, reason: 'insufficient_semantic_tokens' };
+    }
+
+    const s1Decision = this.localSystemOne.evaluateAmbientIntervention(clean);
+    const hasHouseholdOrStyleSignal =
+      /(?:meu\s+irm[aã]o|minha\s+m[aã]e|meu\s+pai|minha\s+irm[aã]|minha\s+esposa|minha\s+namorada|costumo\s+dizer|sempre\s+fa[cç]o|toda\s+manh[aã]|toda\s+noite|h[aá]bito\s+de)/i.test(
+        clean
+      );
+
+    if (!s1Decision.shouldMemorizeSilently && !hasHouseholdOrStyleSignal) {
+      this.rejectedBanalCount++;
+      return { accepted: false, consolidatedNow: false, reason: 'system_one_filtered_noise' };
+    }
+
+    let mappedCategory: AmbientObservationEntry['category'] = 'preference';
+    if (s1Decision.category !== 'none') {
+      mappedCategory = s1Decision.category;
+    } else if (/irm[aã]o|m[aã]e|pai|irm[aã]|esposa|namorada|tia|av[oó]/i.test(clean)) {
+      mappedCategory = 'household_person';
+    } else if (/costumo|sempre\s+fa[cç]o|toda\s+manh[aã]|toda\s+noite|h[aá]bito|estilo/i.test(clean)) {
+      mappedCategory = 'style_or_habit';
+    }
+
+    const speaker = speakerVerification?.speaker || 'Senhor';
+    const speakerRole =
+      speakerVerification?.role ||
+      (speakerVerification?.verified ? 'owner' : 'unknown');
+
+    this.entries.push({
+      transcript: clean.slice(0, 280),
+      speaker,
+      speakerRole,
+      category: mappedCategory,
+      timestamp: now,
+      consolidated: false,
+    });
+
+    while (this.entries.length > this.maxEntries) {
+      this.entries.shift();
+    }
+
+    const pendingCount = this.entries.filter((e) => !e.consolidated).length;
+    const elapsedSinceLast = now - this.lastConsolidatedAt;
+    if (pendingCount >= this.batchThreshold || elapsedSinceLast >= this.consolidationIntervalMs) {
+      this.consolidateBatch(now);
+      return { accepted: true, consolidatedNow: true, reason: 'accepted_and_consolidated' };
+    }
+
+    return { accepted: true, consolidatedNow: false, reason: 'buffered_in_ram' };
+  }
+
+  public consolidateIfDue(now: number = Date.now()): number {
+    this.pruneExpired(now);
+    const pendingCount = this.entries.filter((e) => !e.consolidated).length;
+    if (pendingCount === 0) return 0;
+    if (pendingCount >= this.batchThreshold || now - this.lastConsolidatedAt >= this.consolidationIntervalMs) {
+      return this.consolidateBatch(now);
+    }
+    return 0;
+  }
+
+  /**
+   * Consolida observações acumuladas em RAM fundindo por tema semântico com átomos existentes no Grafo
+   */
+  public consolidateBatch(now: number = Date.now()): number {
+    this.pruneExpired(now);
+    const pending = this.entries.filter((e) => !e.consolidated);
+    if (pending.length === 0) return 0;
+
+    const grouped = new Map<AmbientObservationEntry['category'], AmbientObservationEntry[]>();
+    for (const item of pending) {
+      item.consolidated = true;
+      const arr = grouped.get(item.category) || [];
+      arr.push(item);
+      grouped.set(item.category, arr);
+    }
+
+    let atomsTouched = 0;
+    for (const [cat, items] of grouped.entries()) {
+      const combinedSnippet = items
+        .map((i) => i.transcript)
+        .slice(-3)
+        .join(' | ')
+        .slice(0, 360);
+
+      let targetCategory: MemoryCategory = 'comportamento';
+      let keyPrefix = 'amb_habito';
+      let title = 'Padrão Ambiente';
+      let hierarchyPath = ['Senhor', 'Comportamento', 'Observações Ambientes'];
+
+      if (cat === 'project_thought' || cat === 'doubt') {
+        targetCategory = 'projetos';
+        keyPrefix = 'amb_proj';
+        title = 'Contexto de Projeto (Ambiente)';
+        hierarchyPath = ['Senhor', 'Projetos', 'Observações Ambientes'];
+      } else if (cat === 'art_technique') {
+        targetCategory = 'conhecimentos';
+        keyPrefix = 'amb_arte';
+        title = 'Técnica Artística (Ambiente)';
+        hierarchyPath = ['Senhor', 'Conhecimentos', 'Observações Ambientes'];
+      } else if (cat === 'commercial_thought') {
+        targetCategory = 'comercial';
+        keyPrefix = 'amb_comercial';
+        title = 'Contexto Comercial (Ambiente)';
+        hierarchyPath = ['Senhor', 'Comportamento', 'Comercial'];
+      } else if (cat === 'household_person') {
+        targetCategory = 'biometria';
+        keyPrefix = 'amb_casa';
+        title = 'Menção Familiar na Casa';
+        hierarchyPath = ['Senhor', 'Relações', 'Ambiente Doméstico'];
+      } else if (cat === 'preference') {
+        targetCategory = 'preferencias';
+        keyPrefix = 'amb_pref';
+        title = 'Preferência Observada';
+        hierarchyPath = ['Senhor', 'Preferências', 'Observações Ambientes'];
+      }
+
+      const key = this.compressor.generateSemanticKey(keyPrefix, items[0].transcript);
+      // Verifica se já existe átomo ambiente da mesma categoria com sobreposição para fundir sem duplicar
+      const existingSameCat = this.compressor.store.atoms.find(
+        (a) =>
+          !a.pinned &&
+          a.k.startsWith(keyPrefix) &&
+          (a.k === key || this.compressor.calculateSimilarity(a.v, combinedSnippet) >= 0.45)
+      );
+
+      const finalKey = existingSameCat ? existingSameCat.k : key;
+      const mergedValue = existingSameCat
+        ? `${existingSameCat.v.split(' | ')[0]} | Recente: ${combinedSnippet}`.slice(0, 380)
+        : combinedSnippet;
+
+      this.compressor.upsertAtom(
+        finalKey,
+        mergedValue,
+        Math.min(7, 5 + items.length),
+        targetCategory,
+        title,
+        undefined,
+        {
+          pinned: false,
+          source: 'heuristic',
+          expiresAt: now + 14 * 24 * 3600 * 1000,
+          hierarchyPath,
+        }
+      );
+      atomsTouched++;
+    }
+
+    this.lastConsolidatedAt = now;
+    this.consolidationsRun++;
+    return atomsTouched;
+  }
+}
+
 const STORAGE_KEY = 'jarvis_compressed_memory_v2';
 
 // Stop-words do português que inflam tokens sem adicionar semântica para a IA
@@ -40,7 +312,23 @@ const STOP_WORDS = new Set([
 ]);
 
 export class MemoryCompressorService {
+  public static readonly HARD_MAX_TOTAL_ATOMS = 150;
   private listeners: Array<() => void> = [];
+  private mutationListeners: Array<(evt: { action: 'upsert' | 'delete' | 'commit' | 'clear'; key?: string; value?: string }) => void> = [];
+  public ambientBuffer: AmbientObservationBuffer;
+
+  public onMutation(fn: (evt: { action: 'upsert' | 'delete' | 'commit' | 'clear'; key?: string; value?: string }) => void): () => void {
+    this.mutationListeners.push(fn);
+    return () => {
+      this.mutationListeners = this.mutationListeners.filter(l => l !== fn);
+    };
+  }
+
+  private emitMutation(evt: { action: 'upsert' | 'delete' | 'commit' | 'clear'; key?: string; value?: string }): void {
+    for (const fn of this.mutationListeners) {
+      try { fn(evt); } catch {}
+    }
+  }
 
   private static readonly INITIAL_SEEDS: MemoryAtom[] = [
     {
@@ -90,22 +378,22 @@ export class MemoryCompressorService {
     {
       k: 'arquitetura_ia',
       title: 'Modelos de IA',
-      v: 'Google Gemini e cascata neural avançada com streaming token-a-token',
+      v: 'NVIDIA NIM MoE (Nemotron 3.5 Super VL 120B, Lightning 30B, Kimi K3.1 Pro, Mistral Large 4) com contingência offline Ollama gemma4:e2b e Kyutai Pocket TTS (portuguese_24l)',
       w: 10,
       t: Date.now(),
       c: 'decisoes',
-      tags: ['gemini', 'modelo', 'inteligencia', 'streaming'],
+      tags: ['nvidia', 'nemotron', 'kimi', 'mistral', 'moe', 'ollama', 'pocket-tts'],
       pinned: true,
       source: 'explicit',
     },
     {
       k: 'audio_engine',
-      title: 'Motor de Voz',
-      v: 'Síntese ElevenLabs PCM linear 24kHz com Barge-in',
+      title: 'Motor de Voz e Ouvido',
+      v: 'Transcrição em português por Whisper local, com alternativas Groq e Cloudflare. Síntese de voz via OpenRouter.',
       w: 8,
       t: Date.now(),
       c: 'decisoes',
-      tags: ['audio', 'voz', 'elevenlabs', 'pcm', 'bargein'],
+      tags: ['audio', 'voz', 'openrouter', 'whisper-local', 'pocket-tts', 'bargein'],
       pinned: true,
       source: 'explicit',
     },
@@ -139,16 +427,154 @@ export class MemoryCompressorService {
   };
 
   public isLoaded: boolean = false;
+  public ready: Promise<void> = Promise.resolve();
+  private principal?: CompressedMemoryStore;
+
+  public switchStore(next: typeof vaults.active, source: string) {
+    if (!this.isLoaded) throw Error('Aguarde o carregamento da memória');
+    if (next !== vaults.active || next === vaults.guest) {
+      const store = next === vaults.guest ? { atoms: [], episodicDigest: [] }
+        : next.vault_id === 'owner' ? this.principal! : vaults.read(next.vault_id);
+      if (vaults.active.vault_id === 'owner') this.principal = this.store;
+      this.ambientBuffer.clear();
+      this.store = store;
+      vaults.active = next;
+    }
+    vaults.source = source;
+    normalizeAtoms(next, this.store.atoms);
+    vaults.notify();
+    this.notify();
+  }
+
+  public commit() {
+    this.saveLocal();
+    this.emitMutation({ action: 'commit' });
+  }
   private pendingSave: boolean = false;
 
   constructor() {
+    this.ambientBuffer = new AmbientObservationBuffer(this);
     this.loadLocal();
     if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
       this.isLoaded = false;
-      this.loadFromDiskOrMigrate().catch(() => {});
+      this.ready = this.loadFromDiskOrMigrate().catch(() => {});
     } else {
       this.isLoaded = true;
     }
+  }
+
+  /**
+   * Garante teto máximo absoluto de 150 átomos totais em jarvis_memory.json no SSD (Etapa 14 — Parte E),
+   * evictando primeiro átomos não-fixados mais antigos/fracos.
+   */
+  public enforceHardAtomCeiling(maxTotal: number = MemoryCompressorService.HARD_MAX_TOTAL_ATOMS): void {
+    const now = Date.now();
+    this.store.atoms = this.store.atoms.filter((a) => !a.expiresAt || a.expiresAt > now);
+    if (this.store.atoms.length <= maxTotal) return;
+
+    const nonPinned = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
+    const pinned = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
+
+    nonPinned.sort((a, b) => a.w - b.w || a.t - b.t);
+    const excess = this.store.atoms.length - maxTotal;
+
+    if (nonPinned.length >= excess) {
+      const survivingNonPinned = nonPinned.slice(excess);
+      this.store.atoms = [...pinned, ...survivingNonPinned];
+    } else {
+      pinned.sort((a, b) => {
+        const aCrit = a.k === 'regra_comportamento' || a.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
+        const bCrit = b.k === 'regra_comportamento' || b.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
+        return (aCrit + a.w) - (bCrit + b.w) || a.t - b.t;
+      });
+      this.store.atoms = pinned.slice(pinned.length - maxTotal);
+    }
+
+    this.store.atoms.sort((a, b) => b.w - a.w || b.t - a.t);
+  }
+
+  /**
+   * Ingere fala ambiente passiva através do AmbientObservationBuffer em RAM (sem inchar o SSD)
+   */
+  public ingestAmbientObservation(
+    transcript: string,
+    speakerVerification?: {
+      verified?: boolean;
+      speaker?: string;
+      role?: 'owner' | 'family' | 'guest' | 'unknown';
+      householdVoiceSummary?: string | null;
+    },
+    now: number = Date.now()
+  ) {
+    if (speakerVerification?.householdVoiceSummary) {
+      this.syncHouseholdVoicesHypothesis(speakerVerification.householdVoiceSummary);
+    }
+    return this.ambientBuffer.ingest(transcript, speakerVerification, now);
+  }
+
+  /**
+   * Registra/atualiza um único nó consolidado de hipótese de vozes recorrentes na casa (Etapa 14 — Parte C.2)
+   */
+  public syncHouseholdVoicesHypothesis(summaryText?: string | null): void {
+    if (!summaryText || !summaryText.trim()) return;
+    this.upsertAtom(
+      'bio_hipotese_vozes_casa',
+      summaryText.trim(),
+      8,
+      'biometria',
+      'Vozes Recorrentes na Casa',
+      ['biometria', 'ambiente', 'casa', 'vozes', 'moradores'],
+      {
+        pinned: false,
+        source: 'biometric',
+        hierarchyPath: ['Senhor', 'Biometria', 'Ambiente Doméstico'],
+        parentKey: 'cat_biometria',
+      }
+    );
+  }
+
+  /**
+   * Registra pessoa identificada no diálogo social em 2 perguntas no Grafo Cognitivo (Etapa 14 — Parte D.1):
+   * ['Senhor', 'Relações', role === 'family' ? 'Família' : 'Visitantes', `${name} (${relation})`]
+   */
+  public registerSocialRelationNode(
+    name: string,
+    relation: string,
+    role: 'family' | 'guest',
+    samplesCount = 3
+  ): MemoryAtom {
+    const cleanName = name.trim();
+    const cleanRel = relation.trim();
+    const label = `${cleanName} (${cleanRel})`;
+    const branch = role === 'family' ? 'Família' : 'Visitantes';
+    const slug = cleanName
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '') || 'pessoa';
+
+    const key = `rel_${role}_${slug}`;
+    const hierarchyPath = ['Senhor', 'Relações', branch, label];
+    const val = `${cleanName} é ${cleanRel} do Ricardo (perfil biométrico vocal '${role}' salvo com ${samplesCount} amostras).`;
+
+    this.upsertAtom(
+      key,
+      val,
+      10,
+      'biometria',
+      label,
+      ['relacoes', role === 'family' ? 'familia' : 'visitantes', slug, cleanRel.toLowerCase()],
+      {
+        pinned: true,
+        source: 'biometric',
+        hierarchyPath,
+        parentKey: 'cat_biometria',
+      }
+    );
+
+    return this.store.atoms.find((a) => a.k === key)!;
   }
 
   public subscribe(cb: () => void) {
@@ -168,7 +594,7 @@ export class MemoryCompressorService {
     try {
       if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
         const res = await window.electronAPI.memoryLoad();
-        if (res?.success && res.data && Array.isArray(res.data.atoms) && res.data.atoms.length > 0) {
+        if (res?.success && res.data && Array.isArray(res.data.atoms)) {
           const diskAtoms = res.data.atoms;
           const seedKeys = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
           const pendingAtoms = this.store.atoms.filter((a) => !seedKeys.has(a.k));
@@ -226,6 +652,8 @@ export class MemoryCompressorService {
       console.warn('[Memory] Erro ao carregar ou migrar memória:', e?.message || e);
     } finally {
       this.isLoaded = true;
+      normalizeAtoms(vaults.active, this.store.atoms);
+      vaults.notify();
       if (this.pendingSave) {
         this.pendingSave = false;
         this.saveLocal();
@@ -291,14 +719,20 @@ export class MemoryCompressorService {
   }
 
   private saveLocal() {
+    this.enforceHardAtomCeiling(MemoryCompressorService.HARD_MAX_TOTAL_ATOMS);
     if (!this.isLoaded) {
       this.pendingSave = true;
       this.notify();
       return;
     }
+    normalizeAtoms(vaults.active, this.store.atoms);
+    vaults.save(this.store);
+    if (vaults.active.vault_id !== 'owner') { this.notify(); return; }
     try {
       if (typeof window !== 'undefined' && window.electronAPI?.memorySave) {
-        window.electronAPI.memorySave(this.store).catch(() => {});
+        window.electronAPI.memorySave(this.store).then(r => {
+          if (!r.success) throw Error();
+        }).catch(() => { vaults.error = 'Falha ao salvar memória principal'; vaults.notify(); });
       }
     } catch {}
     this.notify();
@@ -707,9 +1141,35 @@ export class MemoryCompressorService {
     // 1. Busca existente por chave exata
     let existingIdx = this.store.atoms.findIndex((a) => a.k === key);
 
-    // 2. Se não encontrar por chave exata, busca por similaridade semântica (apenas entre heurísticos)
-    // Etapa 3.4.3: dedupe por similaridade SÓ entre heurísticos; explícitos só por chave exata
-    if (existingIdx === -1 && atomSource === 'heuristic' && !isPinned) {
+    // 2. Se não encontrar por chave exata:
+    // - Para explícitos em 'preferencias', atualiza se o mesmo assunto/tópico explícito já existe (evita versão antiga vencendo).
+    // - Para heurísticos, deduplica por similaridade semântica (>= 0.8) apenas entre heurísticos.
+    if (existingIdx === -1 && atomSource === 'explicit' && cat === 'preferencias' && key !== 'regra_comportamento') {
+      const topicTokens = (s: string) =>
+        new Set(
+          (s || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .match(/[a-z0-9]+/g)
+            ?.filter(w => w.length >= 2 && !STOP_WORDS.has(w))
+            .map(stemPtToken) || []
+        );
+      const newTokens = topicTokens(cleanVal);
+      if (newTokens.has('prefer')) {
+        const subjectTokens = [...newTokens].filter(t => t !== 'prefer');
+        if (subjectTokens.length > 0) {
+          const subjectSet = new Set(subjectTokens);
+          existingIdx = this.store.atoms.findIndex(a => {
+            if (a.c !== 'preferencias' || a.source !== 'explicit' || a.k === 'regra_comportamento' || a.k === 'tom_de_voz' || a.k === 'interface_estilo') return false;
+            const oldTokens = topicTokens(a.v);
+            if (!oldTokens.has('prefer')) return false;
+            const overlap = [...oldTokens].filter(t => t !== 'prefer' && subjectSet.has(t)).length;
+            return overlap >= 1 && (a.k === key || (a.k.startsWith('pref_') && key.startsWith('pref_')));
+          });
+        }
+      }
+    } else if (existingIdx === -1 && atomSource === 'heuristic' && !isPinned) {
       existingIdx = this.store.atoms.findIndex((a) => {
         if (a.c !== cat) return false;
         if (a.source !== 'heuristic' || a.pinned) return false;
@@ -718,9 +1178,7 @@ export class MemoryCompressorService {
         return simVal >= 0.8 || simAll >= 0.8;
       });
       if (existingIdx > -1) {
-        console.log(
-          `[MemoryCompressor] Deduplicação ativada: fato similar encontrado "${this.store.atoms[existingIdx].k}" para nova chave "${key}" (source: heuristic, similaridade >= 0.8). Atualizando existente.`
-        );
+        console.log('[MemoryCompressor] Deduplicação heurística aplicada (similaridade >= 0.8).');
       }
     }
 
@@ -728,17 +1186,22 @@ export class MemoryCompressorService {
     if (existingIdx > -1) {
       const existing = this.store.atoms[existingIdx];
       if ((existing.pinned || existing.source === 'explicit') && atomSource === 'heuristic') {
-        console.log(`[MemoryCompressor] Tentativa de sobrescrever átomo fixado/explícito ("${existing.k}") por heurístico ignorada.`);
+        console.log('[MemoryCompressor] Sobrescrita de átomo fixado/explícito por heurístico ignorada.');
         return;
       }
     }
 
+    const nowTs = Date.now();
     const newAtom: MemoryAtom = {
+      created_at: this.store.atoms[existingIdx]?.created_at ?? nowTs,
+      type: this.store.atoms[existingIdx]?.type,
+      last_accessed_at: this.store.atoms[existingIdx]?.last_accessed_at,
       k: existingIdx > -1 ? this.store.atoms[existingIdx].k : key,
       title: atomTitle,
       v: cleanVal,
       w: Math.max(1, Math.min(10, weight)),
-      t: Date.now(),
+      t: nowTs,
+      updated_at: nowTs,
       c: cat,
       hierarchyPath: options?.hierarchyPath || (existingIdx > -1 ? this.store.atoms[existingIdx].hierarchyPath : undefined),
       parentKey: options?.parentKey || (existingIdx > -1 ? this.store.atoms[existingIdx].parentKey : undefined),
@@ -792,6 +1255,7 @@ export class MemoryCompressorService {
     // Ordenação final por relevância e recência
     this.store.atoms.sort((a, b) => b.w - a.w || b.t - a.t);
     this.saveLocal();
+    this.emitMutation({ action: 'upsert', key: newAtom.k, value: newAtom.v });
   }
 
   /**
@@ -805,16 +1269,10 @@ export class MemoryCompressorService {
     engine?: string;
   }): void {
     const cleanSpeaker = (!status.speaker || /n[aã]o cadastrado|sil[eê]ncio|desconhecido/i.test(status.speaker)) ? 'Senhor' : status.speaker;
-    const existing = this.store.atoms.find((a) => a.k === 'bio_perfil_vocal_senhor');
-    if (!status.enrolled && existing && /(?:cadastrado|calibrado|ativo|vinculado)/i.test(existing.v) && !/n[aã]o\s+(?:cadastrado|calibrado)/i.test(existing.v)) {
-      // Já está calibrado e ativo, não reverter de volta para pendente
-      return;
-    }
-
     const statusText = status.enrolled
-      ? `Perfil vocal cadastrado (${status.samplesCount || 1} amostra(s), motor ${status.engine || 'ECAPA-TDNN'}). Locutor identificado: ${cleanSpeaker}${status.score !== undefined ? ` (similaridade ${(status.score * 100).toFixed(1)}%)` : ''}. Acesso total concedido.`
-      : `Perfil vocal do ${cleanSpeaker} ainda não calibrado. Sistema operando em modo aberto / calibração automática ativa.`;
-
+      ? 'Perfil vocal cadastrado de '+cleanSpeaker+' ('+(status.samplesCount ?? 'quantidade desconhecida')+' amostras, motor '+(status.engine || 'local')+'). A autorização depende da verificação do turno atual.'
+      : 'Nenhuma voz de proprietário cadastrada. Concluir cadastro em Memória > Perfil.';
+    if (this.store.atoms.some(a=>a.k==='bio_perfil_vocal_senhor' && a.v===statusText)) return;
     this.upsertAtom(
       'bio_perfil_vocal_senhor',
       statusText,
@@ -832,14 +1290,17 @@ export class MemoryCompressorService {
   }
 
   public deleteAtom(key: string) {
+    const existing = this.store.atoms.find((a) => a.k === key);
     this.store.atoms = this.store.atoms.filter((a) => a.k !== key);
     this.saveLocal();
+    this.emitMutation({ action: 'delete', key, value: existing?.v });
   }
 
   public clearAll() {
     this.store.atoms = [];
     this.store.episodicDigest = [];
     this.saveLocal();
+    this.emitMutation({ action: 'clear' });
   }
 
   /**

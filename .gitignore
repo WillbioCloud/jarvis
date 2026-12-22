@@ -1,7 +1,13 @@
 node_modules/
 dist/
 dist-electron/
+resources/
+docs/sdd/logs/
+*.onnx
+*.gguf
+temp_openrouter_test.mp3
 .env
-.env.local
+.env.*
 apps.json
 jarvis_*.json
+native/window-guide/target/

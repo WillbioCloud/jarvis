@@ -437,17 +437,42 @@ export class SystemOneEngine {
   }
 
   /**
-   * Roteador Dinâmico de Modelos de IA via Sistema 1 (Etapa 5.6 - Pilar 1)
-   * Analisa a intenção e perfil da tarefa em < 5ms na CPU e determina o modelo primário e fallbacks.
+   * Seleciona o modelo multimodal de Visão NVIDIA NIM (Etapa 12)
+   * Primário: nvidia/nemotron-3.5-super-vl-120b-a12b | Secundário: mistralai/mistral-large-4
+   */
+  public selectVisionModel(): {
+    primaryModel: string;
+    fallbackModels: string[];
+    recommendedMaxTokens: number;
+    recommendedTemperature: number;
+  } {
+    const primary = process.env.NVIDIA_DEFAULT_MODEL?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    const secondary = process.env.NVIDIA_STRUCTURED_MODEL?.trim() || 'mistralai/mistral-large-4';
+    return {
+      primaryModel: primary,
+      fallbackModels: [secondary],
+      recommendedMaxTokens: 2560,
+      recommendedTemperature: 0.4,
+    };
+  }
+
+  /**
+   * Roteador Dinâmico MoE de Modelos de IA via Sistema 1 (Etapa 12 — NVIDIA NIM Free Endpoints)
+   * Analisa a intenção e perfil da tarefa em < 5ms na CPU e seleciona dinamicamente entre os 4 modelos NVIDIA NIM.
    */
   public async selectOptimalModel(query: string, contextHint?: string): Promise<ModelSelectionDecision> {
     const t0 = Date.now();
     const clean = (query || '').toLowerCase().trim();
     const hint = (contextHint || '').toLowerCase().trim();
 
-    // 1. Código, SQL, Bug, Arquitetura, Refatoração, Análise Técnica de Projeto
+    const defaultModel = process.env.NVIDIA_DEFAULT_MODEL?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    const fastModel = process.env.NVIDIA_FAST_MODEL?.trim() || 'nvidia/nemotron-3.5-lightning-30b-a3b';
+    const heavyModel = process.env.NVIDIA_HEAVY_MODEL?.trim() || 'moonshotai/kimi-k3.1-pro';
+    const structuredModel = process.env.NVIDIA_STRUCTURED_MODEL?.trim() || 'mistralai/mistral-large-4';
+
+    // 1. Programação pesada, auditoria de projetos, SQL, modelagem 3D, finanças e análises profundas
     const isCode =
-      /(?:c[oó]digo|program|script|sql|query|banco\s+de\s+dados|bug|erro\s+no|stack|debug|refator|typescript|javascript|python|rust|c#|java|html|css|tailwind|react|api|endpoint|git|fun[cç][aã]o|classe|m[eé]todo|vari[aá]vel|array|objeto|algoritmo|compil|teste\s+unit[aá]rio)/i.test(clean) ||
+      /(?:c[oó]digo|program|script|sql|query|banco\s+de\s+dados|bug|erro\s+no|stack|debug|refator|typescript|javascript|python|rust|c#|java|html|css|tailwind|react|api|endpoint|git|fun[cç][aã]o|classe|m[eé]todo|vari[aá]vel|array|objeto|algoritmo|compil|teste\s+unit[aá]rio|modelagem\s+3d|godot|shader|finan[cç]as|fluxo\s+de\s+caixa|auditoria\s+t[eé]cnica)/i.test(clean) ||
       hint === 'code_architecture' ||
       hint === 'programming';
 
@@ -456,16 +481,16 @@ export class SystemOneEngine {
       this.recordLatency(lat);
       return {
         taskProfile: 'code_architecture',
-        primaryModel: 'free/qwen-3.8-max',
-        fallbackModels: ['free/deepseek-v4-pro-0813', 'free/deepseek-v4.1-flash', 'free/glm-5.3'],
+        primaryModel: heavyModel,
+        fallbackModels: [structuredModel, defaultModel, fastModel],
         recommendedMaxTokens: 4096,
         recommendedTemperature: 0.3,
-        reason: 'Tarefa de código, SQL, arquitetura de software ou análise técnica. Modelo Qwen-3.8-Max com maior capacidade de raciocínio lógico.',
+        reason: 'Programação pesada, auditoria técnica, SQL ou modelagem complexa. Kimi K3.1 Pro selecionado para máximo raciocínio estrutural.',
         latencyMs: lat,
       };
     }
 
-    // 2. Reflexão Cognitiva, Planejamento de Projetos, Prazos, Estratégia Comercial, Clientes, Precificação, Análise de Hábitos/Defeitos, Extração de Memória
+    // 2. Reflexão Cognitiva, Planejamento de Projetos, Prazos, Estratégia Comercial, Clientes, Precificação, Memória
     const isCognitive =
       /(?:reflit|reflex|dilema|filos[oó]f|planej|prazo|entrega|projeto|cliente|proposta|pre[cç]o|cobrar|venda|comercial|neg[oó]cio|estrat[eé]gia|meta|h[aá]bito|defeito|gargalo|bloqueio|esquec|procrastin|mem[oó]ria|sinapse|grafo|perfil|comportamento)/i.test(clean) ||
       hint === 'cognitive_reflection' ||
@@ -476,16 +501,16 @@ export class SystemOneEngine {
       this.recordLatency(lat);
       return {
         taskProfile: 'cognitive_reflection',
-        primaryModel: 'free/deepseek-v4.1-flash',
-        fallbackModels: ['free/mimo-v2.6-pro', 'free/deepseek-v4-pro-0813', 'free/glm-5.3'],
-        recommendedMaxTokens: 2048,
+        primaryModel: defaultModel,
+        fallbackModels: [structuredModel, fastModel, heavyModel],
+        recommendedMaxTokens: 2560,
         recommendedTemperature: 0.5,
-        reason: 'Planejamento de projetos, estratégia comercial, análise psicológica de hábitos ou reflexão cognitiva. DeepSeek-v4.1-Flash selecionado para alta inferência estruturada.',
+        reason: 'Raciocínio cognitivo, planejamento e análise estruturada. Nemotron 3.5 Super VL 120B selecionado.',
         latencyMs: lat,
       };
     }
 
-    // 3. Criatividade, Artes, Pintura, Iluminação, Design, Histórias, Redação Longa, Receitas Detalhadas
+    // 3. Criatividade, Artes, Pintura, Iluminação, Design, Histórias, Redação, Notas/Receitas Estruturadas
     const isCreative =
       /(?:arte|pintura|desenh|ilumina[cç][aã]o|cor|cores|paleta|design|ilustra[cç][aã]o|hist[oó]ria|redig|redija|escreva|cr[oô]nic|poema|po[eé]t|conto|narrativ|ensaio|receita|culin[aá]ria|literatura|fic[cç][aã]o|criativ)/i.test(clean) ||
       hint === 'creative_writing';
@@ -495,11 +520,11 @@ export class SystemOneEngine {
       this.recordLatency(lat);
       return {
         taskProfile: 'creative_writing',
-        primaryModel: 'free/glm-5.3',
-        fallbackModels: ['free/muse-spark-1.3', 'free/gpt-6-luna', 'free/gemini-3.8-flash'],
-        recommendedMaxTokens: 3072,
-        recommendedTemperature: 0.65,
-        reason: 'Artes, técnicas de pintura, iluminação, redação ou literatura. GLM-5.3 selecionado para vocabulário rico e nuances expressivas.',
+        primaryModel: defaultModel,
+        fallbackModels: [structuredModel, fastModel, heavyModel],
+        recommendedMaxTokens: 2560,
+        recommendedTemperature: 0.5,
+        reason: 'Criação de notas/receitas e escrita detalhada. Nemotron 3.5 Super VL 120B selecionado com fallback para Mistral Large 4.',
         latencyMs: lat,
       };
     }
@@ -515,25 +540,25 @@ export class SystemOneEngine {
       this.recordLatency(lat);
       return {
         taskProfile: 'quick_classification',
-        primaryModel: 'free/jev-1.13',
-        fallbackModels: ['free/minimax-m3.1-flash', 'free/glm-5.3-flashx'],
-        recommendedMaxTokens: 512,
-        recommendedTemperature: 0.2,
-        reason: 'Comando curto, triagem rápida ou classificação binária. Jev-1.13 selecionado para decisão de latência mínima.',
+        primaryModel: fastModel,
+        fallbackModels: [defaultModel, structuredModel],
+        recommendedMaxTokens: 1024,
+        recommendedTemperature: 0.5,
+        reason: 'Comando curto ou classificação rápida no Orbe. Nemotron 3.5 Lightning 30B selecionado para latência mínima.',
         latencyMs: lat,
       };
     }
 
-    // 5. Conversa Geral de Voz no Orbe, Perguntas Diretas, Saudações (Default)
+    // 5. Conversa Geral de Voz no Orbe, Perguntas Diretas, Saudações (Default — Etapa 12)
     const lat = Date.now() - t0;
     this.recordLatency(lat);
     return {
       taskProfile: 'fast_voice_chat',
-      primaryModel: 'free/gemini-3.8-flash',
-      fallbackModels: ['free/glm-5.3-flashx', 'free/glm-5.3-flash', 'free/minimax-m3.1-flash'],
+      primaryModel: fastModel,
+      fallbackModels: [defaultModel, structuredModel],
       recommendedMaxTokens: 1024,
       recommendedTemperature: 0.5,
-      reason: 'Diálogo fluido de voz e respostas diretas. Gemini-3.8-Flash selecionado para menor TTFT (< 400ms) com ElevenLabs.',
+      reason: 'Diálogo fluido de voz e respostas diretas no Orbe. Nemotron 3.5 Lightning 30B selecionado com fallback para Super VL 120B.',
       latencyMs: lat,
     };
   }

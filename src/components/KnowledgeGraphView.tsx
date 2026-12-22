@@ -24,123 +24,17 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { memoryCompressor, MemoryAtom, MemoryCategory } from '../services/memoryCompressor';
-
-interface GraphNode {
-  id: string;
-  label: string;
-  sublabel?: string;
-  type: 'root' | 'category' | 'branch' | 'atom';
-  category: MemoryCategory | 'all';
-  weight: number;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  color: string;
-  glowColor: string;
-  originalAtom?: MemoryAtom;
-}
-
-interface GraphLink {
-  sourceId: string;
-  targetId: string;
-  type: 'tree' | 'cross';
-  length: number;
-  strength: number;
-  color: string;
-  curvature: number;
-  commonTags?: string[];
-}
+import { useHudWindow } from './hudWindow';
+import {
+  GraphNode,
+  GraphLink,
+  CATEGORY_CONFIG,
+  hexToRgba,
+  computeStaticNeuralLayout,
+} from './neuralGraphLayout';
 
 interface KnowledgeGraphViewProps {
   onClose: () => void;
-}
-
-const CATEGORY_CONFIG: Record<
-  MemoryCategory,
-  { label: string; color: string; glow: string; border: string; bg: string; description: string }
-> = {
-  preferencias: {
-    label: 'Preferências',
-    color: '#10b981', // emerald
-    glow: 'rgba(16, 185, 129, 0.5)',
-    border: 'border-emerald-500/40',
-    bg: 'bg-emerald-500/10 text-emerald-400',
-    description: 'Tom de voz, estilo de resposta e regras de conduta do usuário',
-  },
-  projetos: {
-    label: 'Projetos',
-    color: '#38bdf8', // sky
-    glow: 'rgba(56, 189, 248, 0.5)',
-    border: 'border-sky-500/40',
-    bg: 'bg-sky-500/10 text-sky-400',
-    description: 'Aplicações ativas, arquitetura de sistemas e repositórios',
-  },
-  decisoes: {
-    label: 'Decisões',
-    color: '#f59e0b', // amber
-    glow: 'rgba(245, 158, 11, 0.5)',
-    border: 'border-amber-500/40',
-    bg: 'bg-amber-500/10 text-amber-400',
-    description: 'Escolhas arquiteturais, padrões técnicos e notas estratégicas',
-  },
-  ferramentas: {
-    label: 'Ferramentas',
-    color: '#a855f7', // violet
-    glow: 'rgba(168, 85, 247, 0.5)',
-    border: 'border-violet-500/40',
-    bg: 'bg-violet-500/10 text-violet-400',
-    description: 'APIs, integrações de SO, automações e utilitários',
-  },
-  sistema: {
-    label: 'Sistema',
-    color: '#06b6d4', // cyan
-    glow: 'rgba(6, 182, 212, 0.5)',
-    border: 'border-cyan-500/40',
-    bg: 'bg-cyan-500/10 text-cyan-400',
-    description: 'Atalhos globais, janelas e configurações do assistente',
-  },
-  conhecimentos: {
-    label: 'Conhecimentos',
-    color: '#ec4899', // neon pink
-    glow: 'rgba(236, 72, 153, 0.5)',
-    border: 'border-pink-500/40',
-    bg: 'bg-pink-500/10 text-pink-400',
-    description: 'Noções técnicas, fundamentos de artes, regras de design e frameworks',
-  },
-  comportamento: {
-    label: 'Comportamento',
-    color: '#f43f5e', // coral / rose
-    glow: 'rgba(244, 63, 94, 0.5)',
-    border: 'border-rose-500/40',
-    bg: 'bg-rose-500/10 text-rose-400',
-    description: 'Hábitos do usuário, pontos de atenção, prazos e rotinas de produtividade',
-  },
-  biometria: {
-    label: 'Biometria',
-    color: '#14b8a6', // teal energético
-    glow: 'rgba(20, 184, 166, 0.5)',
-    border: 'border-teal-500/40',
-    bg: 'bg-teal-500/10 text-teal-400',
-    description: 'Perfis vocais, similaridade biométrica ECAPA-TDNN e controle de acesso',
-  },
-  comercial: {
-    label: 'Comercial',
-    color: '#eab308', // dourado solar
-    glow: 'rgba(234, 179, 8, 0.5)',
-    border: 'border-yellow-500/40',
-    bg: 'bg-yellow-500/10 text-yellow-400',
-    description: 'Clientes, propostas, preços, negociações e receios de fechamento',
-  },
-};
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  const r = parseInt(clean.substring(0, 2), 16) || 0;
-  const g = parseInt(clean.substring(2, 4), 16) || 0;
-  const b = parseInt(clean.substring(4, 6), 16) || 0;
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function drawRoundRect(
@@ -169,7 +63,9 @@ function drawRoundRect(
 }
 
 export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose }) => {
+  const { visible } = useHudWindow();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const redrawStatic = useRef<(() => void) | null>(null);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [activeCategory, setActiveCategory] = useState<MemoryCategory | 'all'>('all');
   const [showLabels, setShowLabels] = useState(true);
@@ -193,8 +89,9 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
   const [transform, setTransform] = useState({ scale: 1, x: 0, y: 0 });
   const transformRef = useRef({ scale: 1, x: 0, y: 0 });
   transformRef.current = transform;
+  useEffect(() => { redrawStatic.current?.(); }, [transform]);
 
-  // Estado mutável de nós e arestas para física de alta performance
+  // Estado estático de nós e arestas + rastreamento de crescimento de novos neurônios
   const graphRef = useRef<{
     nodes: GraphNode[];
     links: GraphLink[];
@@ -202,6 +99,9 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     hoveredNode: GraphNode | null;
     isPanning: boolean;
     panStart: { x: number; y: number };
+    knownNodeIds: Set<string>;
+    nodeGrowthStart: Map<string, number>;
+    initialized: boolean;
   }>({
     nodes: [],
     links: [],
@@ -209,6 +109,9 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     hoveredNode: null,
     isPanning: false,
     panStart: { x: 0, y: 0 },
+    knownNodeIds: new Set<string>(),
+    nodeGrowthStart: new Map<string, number>(),
+    initialized: false,
   });
 
   // Reage a alterações externas do repositório de memória
@@ -218,219 +121,28 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     });
   }, []);
 
-  // Constrói topologia neural estilizada (Constelação Tesus com conexões cruzadas)
+  // Constrói layout neural estático, orgânico e sem vibração contínua
   const buildGraphData = useCallback((width: number, height: number) => {
     const rawAtoms = memoryCompressor.store?.atoms || [];
-    const centerX = width / 2;
-    const centerY = height / 2;
+    const { nodes, links } = computeStaticNeuralLayout(rawAtoms, width, height);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    const nodes: GraphNode[] = [];
-    const links: GraphLink[] = [];
-
-    // 1. Nó Raiz Central: NÚCLEO JARVIS (Ponto energético minimalista)
-    const rootNode: GraphNode = {
-      id: 'root',
-      label: 'NÚCLEO JARVIS',
-      sublabel: `${rawAtoms.length} Fatos Sinápticos`,
-      type: 'root',
-      category: 'all',
-      weight: 10,
-      x: centerX,
-      y: centerY,
-      vx: 0,
-      vy: 0,
-      radius: 11,
-      color: '#00f0ff',
-      glowColor: 'rgba(0, 240, 255, 0.65)',
-    };
-    nodes.push(rootNode);
-
-    // 2. Cria Nós de Categoria (Hubs)
-    const categories: MemoryCategory[] = [
-      'preferencias',
-      'projetos',
-      'decisoes',
-      'ferramentas',
-      'sistema',
-      'conhecimentos',
-      'comportamento',
-      'biometria',
-      'comercial',
-    ];
-    const activeCats = categories.filter((cat) => rawAtoms.some((a) => (a.c || 'sistema') === cat));
-
-    const catAngleStep = (Math.PI * 2) / (activeCats.length || 1);
-    const branchMap = new Map<string, GraphNode>();
-
-    activeCats.forEach((cat, cIdx) => {
-      const config = CATEGORY_CONFIG[cat];
-      const angle = catAngleStep * cIdx - Math.PI / 2;
-      const catDist = 135;
-      const catX = centerX + Math.cos(angle) * catDist;
-      const catY = centerY + Math.sin(angle) * catDist;
-      const catId = `cat_${cat}`;
-
-      const catAtoms = rawAtoms.filter((a) => (a.c || 'sistema') === cat);
-
-      const catNode: GraphNode = {
-        id: catId,
-        label: config.label.toUpperCase(),
-        sublabel: `${catAtoms.length} fatos`,
-        type: 'category',
-        category: cat,
-        weight: 8,
-        x: catX,
-        y: catY,
-        vx: 0,
-        vy: 0,
-        radius: 9,
-        color: config.color,
-        glowColor: config.glow,
-      };
-      nodes.push(catNode);
-
-      // Conexão Curva Raiz -> Hub de Categoria
-      links.push({
-        sourceId: 'root',
-        targetId: catId,
-        type: 'tree',
-        length: 125,
-        strength: 0.05,
-        color: hexToRgba(config.color, 0.28),
-        curvature: (cIdx % 2 === 0 ? 1 : -1) * 8,
-      });
-
-      // 3. Nós Atômicos (Memórias) e Sub-ramos Hierárquicos
-      catAtoms.forEach((atom, aIdx) => {
-        const spreadAngle = 0.52;
-        const atomAngle = angle + (aIdx - (catAtoms.length - 1) / 2) * spreadAngle;
-        let parentNodeId = catId;
-        let currentDist = catDist;
-
-        // Sub-ramos intermediários para hierarquia multi-nível (ex: ['Senhor', 'Conhecimentos', 'Noções', 'Artes'])
-        if (atom.hierarchyPath && atom.hierarchyPath.length > 2) {
-          const branchSegments = atom.hierarchyPath.slice(2, atom.hierarchyPath.length - 1);
-          branchSegments.forEach((segment, sIdx) => {
-            const branchKey = `branch_${cat}_${branchSegments.slice(0, sIdx + 1).join('_')}`;
-            currentDist += 40;
-            let branchNode = branchMap.get(branchKey);
-            if (!branchNode) {
-              const bAngle = angle + (aIdx - (catAtoms.length - 1) / 2) * (spreadAngle * 0.7);
-              const bX = centerX + Math.cos(bAngle) * currentDist;
-              const bY = centerY + Math.sin(bAngle) * currentDist;
-              branchNode = {
-                id: branchKey,
-                label: segment.toUpperCase(),
-                sublabel: `Ramo: ${segment}`,
-                type: 'branch',
-                category: cat,
-                weight: 6,
-                x: bX,
-                y: bY,
-                vx: 0,
-                vy: 0,
-                radius: 6.5,
-                color: config.color,
-                glowColor: config.glow,
-              };
-              nodes.push(branchNode);
-              branchMap.set(branchKey, branchNode);
-
-              links.push({
-                sourceId: parentNodeId,
-                targetId: branchKey,
-                type: 'tree',
-                length: 45,
-                strength: 0.08,
-                color: hexToRgba(config.color, 0.25),
-                curvature: (sIdx % 2 === 0 ? 1 : -1) * 6,
-              });
-            }
-            parentNodeId = branchKey;
-          });
-        }
-
-        const atomDist = currentDist + 80 + (aIdx % 2) * 24;
-        const atomX = centerX + Math.cos(atomAngle) * atomDist;
-        const atomY = centerY + Math.sin(atomAngle) * atomDist;
-        const atomId = `atom_${atom.k}`;
-
-        // Raio minimalista de alta precisão (4.5px a 7.0px) baseado no peso
-        const nodeRadius = 4.5 + (Math.max(1, Math.min(10, atom.w)) / 10) * 2.5;
-
-        const atomNode: GraphNode = {
-          id: atomId,
-          label: atom.title || atom.k.replace(/_/g, ' '),
-          sublabel: atom.v,
-          type: 'atom',
-          category: cat,
-          weight: atom.w,
-          x: atomX + (Math.random() - 0.5) * 12,
-          y: atomY + (Math.random() - 0.5) * 12,
-          vx: 0,
-          vy: 0,
-          radius: nodeRadius,
-          color: config.color,
-          glowColor: config.glow,
-          originalAtom: atom,
-        };
-        nodes.push(atomNode);
-
-        // Conexão Categoria/Ramo -> Átomo
-        links.push({
-          sourceId: parentNodeId,
-          targetId: atomId,
-          type: 'tree',
-          length: parentNodeId === catId ? 90 : 50,
-          strength: 0.065,
-          color: hexToRgba(config.color, 0.18),
-          curvature: ((aIdx % 3) - 1) * 12,
-        });
-      });
-    });
-
-    // 4. Conexões Sinápticas Cruzadas (Cross-links por tags/contexto)
-    const atomNodes = nodes.filter((n) => n.type === 'atom' && n.originalAtom);
-    const crossMap = new Map<string, number>();
-
-    for (let i = 0; i < atomNodes.length; i++) {
-      const a1 = atomNodes[i];
-      const atom1 = a1.originalAtom!;
-      const tags1 = atom1.tags || [];
-
-      for (let j = i + 1; j < atomNodes.length; j++) {
-        const a2 = atomNodes[j];
-        const count1 = crossMap.get(a1.id) || 0;
-        const count2 = crossMap.get(a2.id) || 0;
-        if (count1 >= 2 || count2 >= 2) continue; // Mantém constelação limpa e legível
-
-        const atom2 = a2.originalAtom!;
-        const tags2 = atom2.tags || [];
-
-        const common = tags1.filter((t) => tags2.includes(t));
-        if (common.length > 0) {
-          links.push({
-            sourceId: a1.id,
-            targetId: a2.id,
-            type: 'cross',
-            length: 160,
-            strength: 0.015,
-            color: 'rgba(56, 189, 248, 0.16)',
-            curvature: (Math.sin(i * 1.5 + j) > 0 ? 1 : -1) * 22,
-            commonTags: common,
-          });
-          crossMap.set(a1.id, count1 + 1);
-          crossMap.set(a2.id, count2 + 1);
+    if (graphRef.current.initialized) {
+      for (const n of nodes) {
+        if (!graphRef.current.knownNodeIds.has(n.id)) {
+          graphRef.current.nodeGrowthStart.set(n.id, now);
         }
       }
     }
-
+    graphRef.current.knownNodeIds = new Set(nodes.map((n) => n.id));
+    graphRef.current.initialized = true;
     graphRef.current.nodes = nodes;
     graphRef.current.links = links;
   }, []);
 
-  // Montagem do Canvas e Loop de Animação com Física e Renderização Tesus
+  // Montagem do Canvas e Loop de Renderização Estática (apenas pulsos sinápticos e crescimento de novos neurônios)
   useEffect(() => {
+    if (!visible) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -438,20 +150,19 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     if (!ctx) return;
 
     let animId: number;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
     const handleResize = () => {
       const rect = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       canvas.width = rect.width * dpr;
       canvas.height = rect.height * dpr;
-      ctx.scale(dpr, dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       buildGraphData(rect.width, rect.height);
     };
 
-    handleResize();
-    window.addEventListener('resize', handleResize);
-
     let pulseTime = 0;
+    const GROWTH_DURATION_MS = 650;
 
     const render = () => {
       const rect = canvas.getBoundingClientRect();
@@ -459,87 +170,35 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       const height = rect.height;
       const centerX = width / 2;
       const centerY = height / 2;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-      pulseTime += 0.022;
+      if (!reduced.matches) pulseTime += 0.022;
 
-      const { nodes, links, draggedNode, hoveredNode } = graphRef.current;
+      const { nodes, links, hoveredNode, nodeGrowthStart } = graphRef.current;
       const { scale, x: panX, y: panY } = transformRef.current;
-
-      // --- SIMULAÇÃO DE FÍSICA ELÁSTICA ---
-      for (let i = 0; i < nodes.length; i++) {
-        for (let j = i + 1; j < nodes.length; j++) {
-          const n1 = nodes[i];
-          const n2 = nodes[j];
-          const dx = n2.x - n1.x;
-          const dy = n2.y - n1.y;
-          const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-          const minDist = n1.radius + n2.radius + 40;
-
-          if (dist < 280) {
-            const force = ((minDist * minDist) / (dist * dist)) * 0.32;
-            const fx = (dx / dist) * force;
-            const fy = (dy / dist) * force;
-
-            if (n1 !== draggedNode) {
-              n1.vx -= fx;
-              n1.vy -= fy;
-            }
-            if (n2 !== draggedNode) {
-              n2.vx += fx;
-              n2.vy += fy;
-            }
-          }
-        }
-      }
 
       const nodeMap = new Map<string, GraphNode>();
       nodes.forEach((n) => nodeMap.set(n.id, n));
 
-      for (const link of links) {
-        const source = nodeMap.get(link.sourceId);
-        const target = nodeMap.get(link.targetId);
-        if (!source || !target) continue;
-
-        const dx = target.x - source.x;
-        const dy = target.y - source.y;
-        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const delta = dist - link.length;
-        const force = delta * link.strength;
-
-        const fx = (dx / dist) * force;
-        const fy = (dy / dist) * force;
-
-        if (source !== draggedNode) {
-          source.vx += fx;
-          source.vy += fy;
-        }
-        if (target !== draggedNode) {
-          target.vx -= fx;
-          target.vy -= fy;
-        }
-      }
-
-      // Gravidade suave ao centro e amortecimento de velocidade
+      // Calcula posição atual (congelada em n.x/n.y, exceto animação única de crescimento de neurônios recém-criados)
+      const renderPos = new Map<string, { x: number; y: number; growth: number }>();
       for (const node of nodes) {
-        if (node === draggedNode) continue;
-
-        const cdx = centerX - node.x;
-        const cdy = centerY - node.y;
-        node.vx += cdx * 0.0009;
-        node.vy += cdy * 0.0009;
-
-        node.vx *= 0.86;
-        node.vy *= 0.86;
-
-        node.x += node.vx;
-        node.y += node.vy;
-
-        const pad = node.radius + 15;
-        node.x = Math.max(pad, Math.min(width - pad, node.x));
-        node.y = Math.max(pad, Math.min(height - pad, node.y));
+        const startTs = nodeGrowthStart.get(node.id);
+        let growth = 1;
+        if (!reduced.matches && startTs !== undefined) {
+          const rawT = Math.min(1, Math.max(0, (now - startTs) / GROWTH_DURATION_MS));
+          growth = 1 - Math.pow(1 - rawT, 3); // easeOutCubic
+          if (rawT >= 1) {
+            nodeGrowthStart.delete(node.id);
+          }
+        }
+        const parent = node.parentId ? nodeMap.get(node.parentId) : undefined;
+        const rx = parent && growth < 1 ? parent.x + (node.x - parent.x) * growth : node.x;
+        const ry = parent && growth < 1 ? parent.y + (node.y - parent.y) * growth : node.y;
+        renderPos.set(node.id, { x: rx, y: ry, growth });
       }
 
-      // --- RENDERIZAÇÃO ESTILO TESUS ---
+      // --- RENDERIZAÇÃO NEURAL ESTÁTICA ORGÂNICA ---
       ctx.clearRect(0, 0, width, height);
 
       // Fundo Espacial Profundo com Vinheta Radial (#0a1020 -> #05070d)
@@ -579,11 +238,14 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       // Identifica nó ativo no momento (hovered ou selected)
       const activeNode = hoveredNode || selectedNode;
 
-      // Desenha Conexões Sinápticas com Curvas Suaves (ctx.quadraticCurveTo)
+      // Desenha Axônios e Dendritos Orgânicos (Curvas Bézier Cúbicas Suaves)
       for (const link of links) {
         const source = nodeMap.get(link.sourceId);
         const target = nodeMap.get(link.targetId);
         if (!source || !target) continue;
+
+        const sp = renderPos.get(source.id) || { x: source.x, y: source.y, growth: 1 };
+        const tp = renderPos.get(target.id) || { x: target.x, y: target.y, growth: 1 };
 
         const isConnectedToActive =
           activeNode && (activeNode.id === source.id || activeNode.id === target.id);
@@ -594,38 +256,44 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           source.category !== activeCategory &&
           target.category !== activeCategory;
 
-        // Ponto de controle para a curva suave
-        const mx = (source.x + target.x) / 2;
-        const my = (source.y + target.y) / 2;
-        const dx = target.x - source.x;
-        const dy = target.y - source.y;
+        const dx = tp.x - sp.x;
+        const dy = tp.y - sp.y;
         const dist = Math.hypot(dx, dy) || 1;
         const nx = -dy / dist;
         const ny = dx / dist;
 
-        const cx = mx + nx * link.curvature;
-        const cy = my + ny * link.curvature;
+        const curveSign = link.curvature >= 0 ? 1 : -1;
+        const curveMag = Math.abs(link.curvature) * 1.15;
+        const c1x = sp.x + dx * 0.32 + nx * curveMag * curveSign;
+        const c1y = sp.y + dy * 0.32 + ny * curveMag * curveSign;
+        const c2x = sp.x + dx * 0.68 - nx * curveMag * 0.45 * curveSign;
+        const c2y = sp.y + dy * 0.68 - ny * curveMag * 0.45 * curveSign;
+
+        const evalCubic = (t: number) => {
+          const mt = 1 - t;
+          return {
+            x: mt * mt * mt * sp.x + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * tp.x,
+            y: mt * mt * mt * sp.y + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * tp.y,
+          };
+        };
 
         ctx.save();
         ctx.beginPath();
-        ctx.moveTo(source.x, source.y);
-        ctx.quadraticCurveTo(cx, cy, target.x, target.y);
+        ctx.moveTo(sp.x, sp.y);
+        ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tp.x, tp.y);
 
         if (isConnectedToActive) {
-          // Aresta ativada por hover ou seleção: brilho neon vibrante
           ctx.strokeStyle = activeNode.color || '#00f0ff';
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = source.type === 'root' ? 2.2 : 1.6;
           ctx.shadowColor = activeNode.color || '#00f0ff';
           ctx.shadowBlur = 12;
           ctx.stroke();
 
-          // Pulso de energia acelerado na conexão ativa
-          const pulsePos = (pulseTime * 0.75 + (source.x * 0.02 + target.y * 0.02)) % 1;
-          const px = (1 - pulsePos) * (1 - pulsePos) * source.x + 2 * (1 - pulsePos) * pulsePos * cx + pulsePos * pulsePos * target.x;
-          const py = (1 - pulsePos) * (1 - pulsePos) * source.y + 2 * (1 - pulsePos) * pulsePos * cy + pulsePos * pulsePos * target.y;
+          const pulsePos = (pulseTime * 0.72 + (source.x * 0.02 + target.y * 0.02)) % 1;
+          const pt = evalCubic(pulsePos);
 
           ctx.beginPath();
-          ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 2.3, 0, Math.PI * 2);
           ctx.fillStyle = '#ffffff';
           ctx.shadowColor = '#00f0ff';
           ctx.shadowBlur = 8;
@@ -635,29 +303,30 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           ctx.lineWidth = 0.7;
           ctx.stroke();
         } else {
-          // Aresta padrão: curva fina e translúcida
           ctx.strokeStyle = link.color;
-          ctx.lineWidth = link.type === 'cross' ? 0.9 : 1.1;
+          ctx.lineWidth = link.type === 'cross' ? 0.85 : source.type === 'root' ? 1.8 : 1.2;
           if (link.type === 'cross') {
             ctx.setLineDash([3, 4]);
           }
           ctx.stroke();
 
-          // Pulso de fóton suave viajando pela conexão
-          const pulsePos = (pulseTime * 0.3 + (source.x * 0.01 + target.y * 0.01)) % 1;
-          const px = (1 - pulsePos) * (1 - pulsePos) * source.x + 2 * (1 - pulsePos) * pulsePos * cx + pulsePos * pulsePos * target.x;
-          const py = (1 - pulsePos) * (1 - pulsePos) * source.y + 2 * (1 - pulsePos) * pulsePos * cy + pulsePos * pulsePos * target.y;
+          // Pulso sináptico viajando suavemente ao longo do dendrito estático
+          const pulsePos = (pulseTime * 0.28 + (source.x * 0.01 + target.y * 0.01)) % 1;
+          const pt = evalCubic(pulsePos);
 
           ctx.beginPath();
-          ctx.arc(px, py, 1.2, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+          ctx.arc(pt.x, pt.y, 1.3, 0, Math.PI * 2);
+          ctx.fillStyle = tp.growth < 1 ? '#00f0ff' : 'rgba(255, 255, 255, 0.65)';
           ctx.fill();
         }
         ctx.restore();
       }
 
-      // Desenha Nós estilo Tesus (Pontos Luminosos Minimalistas)
+      // Desenha Neurônios (Soma, Hubs e Dendritos Terminais em Coordenadas Estáticas)
       for (const node of nodes) {
+        const pos = renderPos.get(node.id) || { x: node.x, y: node.y, growth: 1 };
+        const nxPos = pos.x;
+        const nyPos = pos.y;
         const isHovered = hoveredNode === node;
         const isSelected = selectedNode?.id === node.id;
         const isRoot = node.type === 'root';
@@ -673,28 +342,24 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           (node.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
             (node.sublabel && node.sublabel.toLowerCase().includes(searchQuery.toLowerCase())));
 
-        const opacity = isDimmed && !isMatchSearch ? 0.22 : 1;
+        const opacity = (isDimmed && !isMatchSearch ? 0.22 : 1) * Math.min(1, 0.25 + pos.growth * 0.75);
 
         ctx.save();
         ctx.globalAlpha = opacity;
 
         if (isRoot) {
-          // --- 1. NÓ CENTRAL (NÚCLEO JARVIS) ---
-          // Aura externa suave
           ctx.beginPath();
-          ctx.arc(node.x, node.y, 24, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, 24, 0, Math.PI * 2);
           ctx.fillStyle = 'rgba(0, 240, 255, 0.12)';
           ctx.shadowColor = '#00f0ff';
           ctx.shadowBlur = 20;
           ctx.fill();
           ctx.shadowBlur = 0;
 
-          // 2 Anéis Orbitais em rotação oposta suave
           ctx.save();
-          ctx.translate(node.x, node.y);
+          ctx.translate(nxPos, nyPos);
 
-          // Anel 1
-          ctx.rotate(pulseTime * 0.6);
+          ctx.rotate(pulseTime * 0.45);
           ctx.strokeStyle = 'rgba(0, 240, 255, 0.7)';
           ctx.lineWidth = 1;
           ctx.setLineDash([5, 4]);
@@ -702,8 +367,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           ctx.arc(0, 0, 18, 0, Math.PI * 2);
           ctx.stroke();
 
-          // Anel 2
-          ctx.rotate(-pulseTime * 1.0);
+          ctx.rotate(-pulseTime * 0.8);
           ctx.strokeStyle = 'rgba(0, 240, 255, 0.4)';
           ctx.lineWidth = 0.8;
           ctx.setLineDash([3, 5]);
@@ -712,54 +376,47 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           ctx.stroke();
           ctx.restore();
 
-          // Ponto Energético Central Sólido Ciano de 11px com Núcleo Branco
           ctx.beginPath();
-          ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, node.radius, 0, Math.PI * 2);
           ctx.fillStyle = '#00f0ff';
           ctx.shadowColor = '#00f0ff';
           ctx.shadowBlur = isHovered || isSelected ? 22 : 14;
           ctx.fill();
 
           ctx.beginPath();
-          ctx.arc(node.x, node.y, 3.5, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, 3.5, 0, Math.PI * 2);
           ctx.fillStyle = '#ffffff';
           ctx.fill();
           ctx.shadowBlur = 0;
         } else if (isCategory) {
-          // --- 2. NÓ DE CATEGORIA (HUB) ---
-          // Duplo anel fino concêntrico
           ctx.beginPath();
-          ctx.arc(node.x, node.y, node.radius + 3, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, node.radius + 3, 0, Math.PI * 2);
           ctx.strokeStyle = hexToRgba(node.color, 0.5);
           ctx.lineWidth = 1;
           ctx.stroke();
 
           ctx.beginPath();
-          ctx.arc(node.x, node.y, node.radius + 6.5, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, node.radius + 6.5, 0, Math.PI * 2);
           ctx.strokeStyle = hexToRgba(node.color, 0.25);
           ctx.lineWidth = 0.8;
           ctx.stroke();
 
-          // Ponto Central Sólido de 9px
           ctx.beginPath();
-          ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, node.radius, 0, Math.PI * 2);
           ctx.fillStyle = node.color;
           ctx.shadowColor = node.color;
           ctx.shadowBlur = isHovered || isSelected ? 16 : 8;
           ctx.fill();
           ctx.shadowBlur = 0;
         } else {
-          // --- 3. NÓ DE ÁTOMO (MEMÓRIA) ---
-          // Anel de Aura Translúcido (radius * 2.4, rgba(..., 0.14))
           ctx.beginPath();
-          ctx.arc(node.x, node.y, node.radius * 2.4, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, node.radius * 2.4, 0, Math.PI * 2);
           ctx.fillStyle = hexToRgba(node.color, 0.14);
           ctx.fill();
 
-          // Em hover ou selected: Anel Orbital Fino (radius + 5px, strokeWidth: 1px) com shadowBlur: 16
-          if (isHovered || isSelected || isMatchSearch) {
+          if (isHovered || isSelected || isMatchSearch || pos.growth < 1) {
             ctx.beginPath();
-            ctx.arc(node.x, node.y, node.radius + 5, 0, Math.PI * 2);
+            ctx.arc(nxPos, nyPos, node.radius + 5, 0, Math.PI * 2);
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 1;
             ctx.shadowColor = node.color;
@@ -768,25 +425,23 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
             ctx.shadowBlur = 0;
           }
 
-          // Círculo central sólido pequeno (4.5px a 7.0px)
           ctx.beginPath();
-          ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
+          ctx.arc(nxPos, nyPos, node.radius, 0, Math.PI * 2);
           ctx.fillStyle = node.color;
           ctx.shadowColor = node.color;
           ctx.shadowBlur = isHovered || isSelected ? 12 : 5;
           ctx.fill();
 
           if (isHovered || isSelected) {
-            // Especular central brilhante
             ctx.beginPath();
-            ctx.arc(node.x, node.y, node.radius * 0.45, 0, Math.PI * 2);
+            ctx.arc(nxPos, nyPos, node.radius * 0.45, 0, Math.PI * 2);
             ctx.fillStyle = '#ffffff';
             ctx.fill();
           }
           ctx.shadowBlur = 0;
         }
 
-        // --- 4. TIPOGRAFIA FUTURISTA EM PÍLULA FLUTUANTE TRANSLÚCIDA ---
+        // --- TIPOGRAFIA EM PÍLULA ESTÁTICA ---
         if (showLabels || isHovered || isSelected || isRoot || isCategory || isMatchSearch) {
           const fontName = "'Plus Jakarta Sans', Inter, -apple-system, sans-serif";
           ctx.font = isRoot
@@ -801,25 +456,23 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           const tw = textMetrics.width;
           const th = 14;
 
-          const pillX = node.x - tw / 2 - 6;
-          const pillY = node.y + node.radius + 7;
+          const pillX = nxPos - tw / 2 - 6;
+          const pillY = nyPos + node.radius + 7;
           const pillW = tw + 12;
           const pillH = th;
 
-          // Pílula escura translúcida (rgba(9, 13, 22, 0.72))
           ctx.beginPath();
           drawRoundRect(ctx, pillX, pillY, pillW, pillH, 4);
-          ctx.fillStyle = isHovered || isSelected ? 'rgba(15, 23, 42, 0.92)' : 'rgba(9, 13, 22, 0.76)';
+          ctx.fillStyle = isHovered || isSelected ? 'rgba(15, 23, 42, 0.92)' : 'rgba(9, 13, 22, 0.78)';
           ctx.fill();
           ctx.strokeStyle = isHovered || isSelected ? hexToRgba(node.color, 0.6) : 'rgba(255, 255, 255, 0.08)';
           ctx.lineWidth = 0.8;
           ctx.stroke();
 
-          // Texto do nó
           ctx.fillStyle = isHovered || isSelected ? '#ffffff' : isRoot ? '#00f0ff' : '#cbd5e1';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(displayText, node.x, pillY + pillH / 2);
+          ctx.fillText(displayText, nxPos, pillY + pillH / 2);
         }
 
         ctx.restore();
@@ -827,16 +480,25 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
       ctx.restore();
 
-      animId = requestAnimationFrame(render);
+      if (!reduced.matches) animId = requestAnimationFrame(render);
     };
 
-    animId = requestAnimationFrame(render);
+    const refresh = () => {
+      cancelAnimationFrame(animId);
+      animId = requestAnimationFrame(render);
+    };
+    redrawStatic.current = () => { if (reduced.matches) refresh(); };
+    const observer = new ResizeObserver(() => { handleResize(); refresh(); });
+    observer.observe(canvas);
+    reduced.addEventListener('change', refresh);
 
     return () => {
       cancelAnimationFrame(animId);
-      window.removeEventListener('resize', handleResize);
+      observer.disconnect();
+      reduced.removeEventListener('change', refresh);
+      redrawStatic.current = null;
     };
-  }, [buildGraphData, activeCategory, showLabels, searchQuery, selectedNode, atomsVersion]);
+  }, [visible, buildGraphData, activeCategory, showLabels, searchQuery, selectedNode, atomsVersion]);
 
   // Conversão de coordenadas da tela para as coordenadas virtuais do Canvas
   const screenToWorld = (screenX: number, screenY: number) => {
@@ -906,8 +568,10 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       graphRef.current.draggedNode.y = world.y;
       graphRef.current.draggedNode.vx = 0;
       graphRef.current.draggedNode.vy = 0;
+      redrawStatic.current?.();
     } else {
       const hovered = getNodeAt(world.x, world.y);
+      if (hovered !== graphRef.current.hoveredNode) redrawStatic.current?.();
       graphRef.current.hoveredNode = hovered;
       if (canvasRef.current) {
         canvasRef.current.style.cursor = hovered ? 'pointer' : 'default';
@@ -1035,7 +699,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
               </span>
             </div>
             <p className="text-[10px] text-slate-400 font-mono">
-              {totalAtoms} Átomos Sinápticos • Injeção &lt; 75 tokens
+              {totalAtoms} Átomos Sinápticos
             </p>
           </div>
         </div>
@@ -1175,7 +839,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           <div className="p-2.5 rounded-lg bg-[#0e1424]/90 border border-amber-500/20">
             <div className="flex items-center gap-1.5 text-amber-400 text-[11px] font-mono font-bold mb-1">
               <span className="w-2 h-2 rounded-full bg-amber-400" />
-              3. Injeção Estruturada (&lt; 75 tokens)
+              3. Injeção Estruturada
             </div>
             <p className="text-[10px] text-slate-300 font-sans leading-relaxed">
               Agrupa os átomos mais relevantes por categoria no prompt do Gemini, permitindo contextualização imediata sem ruído.

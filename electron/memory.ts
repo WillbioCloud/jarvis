@@ -31,6 +31,40 @@ export interface MemorySaveResult {
   error?: string;
 }
 
+export const HARD_MAX_TOTAL_ATOMS = 150;
+
+/**
+ * Impõe o teto rígido absoluto de 150 átomos em jarvis_memory.json no SSD (Etapa 14 — Parte E),
+ * evictando primeiro átomos expirados e não-fixados mais fracos/antigos.
+ */
+export function enforceHardSsdAtomLimit(atoms: any[], maxTotal = HARD_MAX_TOTAL_ATOMS): any[] {
+  if (!Array.isArray(atoms)) return [];
+  const now = Date.now();
+  let filtered = atoms.filter((a) => a && (!a.expiresAt || a.expiresAt > now));
+  if (filtered.length <= maxTotal) return filtered;
+
+  const nonPinned = filtered.filter((a) => !a.pinned && a.source !== 'explicit');
+  const pinned = filtered.filter((a) => a.pinned || a.source === 'explicit');
+
+  nonPinned.sort((a, b) => (a.w || 5) - (b.w || 5) || (a.t || 0) - (b.t || 0));
+
+  const excess = filtered.length - maxTotal;
+  if (nonPinned.length >= excess) {
+    const keepNonPinned = nonPinned.slice(excess);
+    return [...pinned, ...keepNonPinned].sort((a, b) => (b.w || 5) - (a.w || 5) || (b.t || 0) - (a.t || 0));
+  }
+
+  // Se até os fixados excederem o teto absoluto de 150, preserva os mais fortes/recentes e sementes críticas
+  pinned.sort((a, b) => {
+    const aCrit = a.k === 'regra_comportamento' || a.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
+    const bCrit = b.k === 'regra_comportamento' || b.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
+    return (aCrit + (a.w || 5)) - (bCrit + (b.w || 5)) || (a.t || 0) - (b.t || 0);
+  });
+  return pinned
+    .slice(pinned.length - maxTotal)
+    .sort((a, b) => (b.w || 5) - (a.w || 5) || (b.t || 0) - (a.t || 0));
+}
+
 /**
  * Carrega a memória do disco (userData/jarvis_memory.json).
  * Se o arquivo estiver corrompido (JSON inválido ou estrutura sem atoms):
@@ -85,7 +119,11 @@ export function saveMemoryToDisk(data: any, userDataDir?: string, injectSaveFail
   const tempFilePath = path.join(dir, `jarvis_memory.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
 
   try {
-    const content = JSON.stringify(data, null, 2);
+    const sanitizedData =
+      data && Array.isArray(data.atoms)
+        ? { ...data, atoms: enforceHardSsdAtomLimit(data.atoms, HARD_MAX_TOTAL_ATOMS) }
+        : data;
+    const content = JSON.stringify(sanitizedData, null, 2);
     // Simulação de interrupção abrupta no meio da escrita temporária para testes de resiliência
     if (injectSaveFailure) {
       fs.writeFileSync(tempFilePath, content.slice(0, 15), 'utf-8');

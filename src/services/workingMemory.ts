@@ -26,10 +26,20 @@ export interface PendingOffer {
   timestamp: number;
 }
 
+export interface BackgroundTaskMemorySummary {
+  id: string;
+  goal: string;
+  status: 'running' | 'paused' | 'completed' | 'failed';
+  completedStepsCount: number;
+  summary: string;
+  timestamp: number;
+}
+
 export class WorkingMemoryService {
   private lastContent: WorkingMemoryItem | null = null;
   private searchScratchpad: Array<{ query: string; snippet: string; timestamp: number }> = [];
   private pendingOffer: PendingOffer | null = null;
+  private backgroundTaskSummary: BackgroundTaskMemorySummary | null = null;
 
   private readonly ttlMs: number = 30 * 60 * 1000; // 30 minutos
   private readonly maxContentChars: number = 8000;
@@ -120,9 +130,7 @@ export class WorkingMemoryService {
     };
 
     this.lastContent = item;
-    console.log(
-      `[WorkingMemory] Conteúdo recente armazenado: "${item.title || item.query || 'Sem título'}" (${truncated.length} chars, kind=${item.kind})`
-    );
+    console.log(`[WorkingMemory] Conteúdo recente armazenado (${truncated.length} chars, kind=${item.kind}, type=${item.type})`);
 
     if (meta?.query) {
       this.appendSearch(meta.query, truncated.slice(0, 500));
@@ -262,6 +270,22 @@ export class WorkingMemoryService {
 
   public clearPendingOffer() {
     this.pendingOffer = null;
+  }
+
+  /**
+   * Sincroniza resumo de tarefa em segundo plano (Etapa 11 — Background Task Runner)
+   */
+  public syncBackgroundTaskSummary(summary: BackgroundTaskMemorySummary | null): void {
+    this.backgroundTaskSummary = summary;
+  }
+
+  public getBackgroundTaskSummary(): BackgroundTaskMemorySummary | null {
+    if (!this.backgroundTaskSummary) return null;
+    if (Date.now() - this.backgroundTaskSummary.timestamp > this.ttlMs) {
+      this.backgroundTaskSummary = null;
+      return null;
+    }
+    return this.backgroundTaskSummary;
   }
 
   /**

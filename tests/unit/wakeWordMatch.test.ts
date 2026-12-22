@@ -63,3 +63,9 @@ assert(evaluateWakeWordMatch(longText).match === false, 'Discurso longo de 18 pa
 console.log('\n============================================================');
 console.log('🎉 TODOS OS TESTES DE FILTRO DE WAKE WORD (A2) PASSARAM!');
 console.log('============================================================');
+
+const finalVariant = evaluateWakeWordMatch('Qual é a capital do Brasil, Djarvis?');
+assert(finalVariant.match && finalVariant.remainder === 'Qual é a capital do Brasil', 'Preserva pergunta com variante final do Small');
+for (const negative of ['Djarvis', 'Djarvis abriu o programa', 'fale sobre o Djarvis', 'projeto chamado Djarvis', 'o Djarvis', 'um programa de TV com o Djarvis']) {
+  assert(!evaluateWakeWordMatch(negative).match, 'Sem ativação por citação ou variante isolada');
+}

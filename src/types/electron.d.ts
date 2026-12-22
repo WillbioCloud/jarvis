@@ -1,3 +1,11 @@
+import type {
+  SaveTtsProfilePayload,
+  SaveTtsRoutingPayload,
+  TestTtsProfilePayload,
+  TtsPublicState,
+  TtsSpeakResponse,
+} from '../../electron/jarvisTts';
+
 export interface ElectronAPIConfig {
   geminiApiKey: string;
   elevenLabsApiKey: string;
@@ -17,6 +25,16 @@ export interface ElectronAPIConfig {
   apinexCodeModel?: string;
   apinexClaimUrl?: string;
   hasApinex?: boolean;
+  hasNvidia?: boolean;
+  nvidiaDefaultModel?: string;
+  nvidiaFastModel?: string;
+  nvidiaHeavyModel?: string;
+  nvidiaStructuredModel?: string;
+  localLlmEnabled?: boolean;
+  hasOpenRouterChat?: boolean;
+  hasOpenRouterTts?: boolean;
+  preferLocalPocketTts?: boolean;
+  forceLocalTts?: boolean;
   deepinfraApiKey?: string;
   tavilyApiKey?: string;
   serperApiKey?: string;
@@ -35,43 +53,97 @@ export interface ElectronAPI {
   fetchUrl?: (url: string) => Promise<ToolResult<{ url: string; length: number; text: string }>>;
   readFile: (filePath: string) => Promise<ToolResult<string>>;
   writeFile: (filePath: string, content: string) => Promise<ToolResult>;
+  createFolder?: (folderPath: string) => Promise<ToolResult<{ path: string }>>;
+  moveOrRenameItem?: (sourcePath: string, destinationPath: string) => Promise<ToolResult<{ source: string; destination: string }>>;
+  copyItem?: (sourcePath: string, destinationPath: string) => Promise<ToolResult<{ source: string; destination: string }>>;
+  editFile?: (filePath: string, options: { mode: 'replace' | 'append' | 'prepend'; search?: string; content: string }) => Promise<ToolResult<{ filePath: string; mode: string }>>;
+  deleteFileOrFolder?: (targetPath: string) => Promise<ToolResult<{ path: string; trashed: boolean }>>;
   launchApp: (appName: string, origin?: 'model' | 'user') => Promise<ToolResult>;
   findAppByAlias?: (alias: string) => Promise<{ found: boolean; appName?: string; displayName?: string; target?: string } | null>;
   openFolder: (folderPath: string) => Promise<ToolResult>;
   listDirectory: (dirPath: string) => Promise<ToolResult>;
+  searchFiles?: (rootPath: string, pattern: string, maxResults?: number) => Promise<ToolResult>;
+  runShellCommand?: (options: {
+    command: string;
+    cwd?: string;
+    shell?: 'powershell' | 'cmd' | 'bash';
+    timeoutMs?: number;
+    role?: 'owner' | 'family' | 'guest' | 'unknown';
+    confirmed?: boolean;
+  }) => Promise<ToolResult>;
   searchWeb: (query: string) => Promise<ToolResult>;
   searchImages: (query: string, num?: number) => Promise<ToolResult<{ images: string[]; query: string }>>;
-  webSearchSearxng?: (query: string, numResults?: number, includeImages?: boolean) => Promise<ToolResult<{ results: string; images?: string[] }>>;
+  webSearchSearxng?: (
+    query: string,
+    numResults?: number,
+    includeImages?: boolean
+  ) => Promise<ToolResult<{ status?: 'results' | 'empty' | 'error'; count?: number; results: string; images?: string[] }>>;
   webSearchTavily?: (query: string) => Promise<ToolResult>;
   webSearchSerper?: (query: string) => Promise<ToolResult>;
   getSystemTime: () => Promise<ToolResult>;
   captureScreen: () => Promise<ToolResult<{ base64Image: string; width: number; height: number }>>;
   getActiveWindow?: () => Promise<ToolResult<{ title: string }>>;
+  readSelectedText?: () => Promise<ToolResult<{ text: string; windowTitle: string; processName?: string; charCount: number; note?: string }>>;
+  onSelectionCaptured?: (
+    callback: (data: { text: string; windowTitle: string; processName?: string; charCount: number; note?: string }) => void
+  ) => () => void;
   executeTool: (toolName: string, args: Record<string, unknown>) => Promise<ToolResult>;
   hideWindow: () => Promise<void>;
+  beginUiTask?: (query:string) => Promise<string|null>;
+  executeUiTask?: (id:string,plan:unknown) => Promise<string>;
+  stopUiTask?: () => void;
+  openWindowGuide?: () => void;
+  getWindowGuideModel?: () => Promise<{ provider: string; model: string } | null>;
+  onWindowGuideModelChange?: (callback: (info: { provider: string; model: string }) => void) => () => void;
+  hudWindow: (action: 'status' | 'minimize' | 'toggle-maximize') => Promise<void>;
+  onHudWindowChange: (callback: (state: { visible: boolean; maximized: boolean }) => void) => () => void;
   showWindow: () => Promise<void>;
-  setWindowMode: (mode: 'hud' | 'orb') => Promise<void>;
+  setWindowMode: (mode: 'hud' | 'orb' | 'stage') => Promise<void>;
   setIgnoreMouseEvents: (ignore: boolean, forward?: boolean) => Promise<void>;
   getConfig: () => Promise<ElectronAPIConfig>;
   onWindowStateChange: (callback: (visible: boolean) => void) => () => void;
   onStartListening: (callback: () => void) => () => void;
-  onSetMode: (callback: (mode: 'hud' | 'orb') => void) => () => void;
+  onSetMode: (callback: (mode: 'hud' | 'orb' | 'stage') => void) => () => void;
   streamCloudflare: (
     payload: { messages: any[]; model?: string; maxTokens?: number },
     onChunk: (chunk: { text?: string; done?: boolean; error?: string }) => void
   ) => () => void;
   streamApinex: (
     payload: { messages: any[]; model?: string; maxTokens?: number },
-    onChunk: (chunk: { text?: string; done?: boolean; error?: string }) => void
+    onChunk: (chunk: { text?: string; reasoning?: string; done?: boolean; error?: string }) => void
   ) => () => void;
+  streamNvidia?: (
+    payload: { messages: any[]; model?: string; maxTokens?: number; temperature?: number },
+    onChunk: (chunk: { text?: string; reasoning?: string; done?: boolean; error?: string }) => void
+  ) => () => void;
+  previewOrbSpeech?: (buffer: ArrayBuffer) => Promise<string>;
+  cancelOrbStt?: () => void;
   transcribeAudio: (
     buffer: ArrayBuffer,
-    mode?: 'active' | 'ambient'
+    mode?: 'active' | 'ambient',
+    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }
   ) => Promise<{
     success: boolean;
     text?: string;
+    provider?: string;
+    latencyMs?: number;
+    pausedByRam?: boolean;
+    skippedCloudByPolicy?: boolean;
+    localWhisperUnavailable?: boolean;
     error?: string;
-    speakerVerification?: { verified: boolean; speaker: string; score: number; ownerEnrolled: boolean };
+    speakerVerification?: {
+      vault_id?: string;
+      verified: boolean;
+      speaker: string;
+      role?: 'owner' | 'family' | 'guest' | 'unknown';
+      relation?: string;
+      voiceHint?: string;
+      score: number;
+      threshold?: number;
+      ownerEnrolled: boolean;
+      isRecurringHouseholdVoice?: boolean;
+      householdVoiceSummary?: string | null;
+    };
   }>;
   moveWindowBy: (dx: number, dy: number) => void;
   setDragging?: (dragging: boolean) => void;
@@ -115,16 +187,46 @@ export interface ElectronAPI {
   getRuntimeStatus?: () => Promise<any>;
   memoryLoad?: () => Promise<{ success: boolean; data?: any; needMigration?: boolean; corrupted?: boolean; error?: string }>;
   memorySave?: (data: any) => Promise<{ success: boolean; error?: string }>;
-  voiceEnroll?: (wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'guest') => Promise<{ success: boolean; profile?: any; error?: string }>;
+  voiceEnroll?: (
+    wavBuffer: ArrayBuffer,
+    profileName?: string,
+    role?: 'owner' | 'family' | 'guest',
+    relation?: string
+  ) => Promise<{ success: boolean; profile?: any; error?: string }>;
+  voiceEnrollMultiple?: (
+    wavBuffers: ArrayBuffer[],
+    profileName: string,
+    role?: 'owner' | 'family' | 'guest',
+    relation?: string
+  ) => Promise<{ success: boolean; profile?: any; error?: string }>;
+  getHouseholdVoiceSummary?: () => Promise<{
+    recurringCount: number;
+    byHint: Record<string, number>;
+    summaryText: string | null;
+    clusters: any[];
+  }>;
   voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
+  localAction?: (action: import('../../electron/localTypes').LocalAction | {kind:'review'|'cancel'|'send'}) =>
+    Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'> | null>;
+  dismissLocal?: () => void;
+  invokeButton?: (label:string,title:string) => Promise<string>;
+  checkWhisper?: () => Promise<string>;
+  enrollVault?: (id: string, name: string, buffers: ArrayBuffer[]) => Promise<{success:boolean;error?:string;samplesCount?:number;engine?:string}>;
   voiceStatus?: () => Promise<{ engine: string; modelLoaded: boolean; ownerEnrolled: boolean; profilesCount: number; profiles: any[]; lastSpeaker?: string; lastScore?: number; verifyThreshold: number }>;
   voiceReset?: (profileId?: string) => Promise<{ success: boolean; deletedCount: number }>;
+  voiceRemoveProfile?: (nameOrId: string) => Promise<{ success: boolean; removed: string[] }>;
   systemOneDecide?: (query: string, context?: any) => Promise<{ route: string; needsWebSearch: boolean; confidence: number; suggestedTool?: string; reason: string; latencyMs: number }>;
   systemOneNoul?: (state: string, question: string, threshold?: number) => Promise<{ yes: number; no: number; verdict: boolean; latencyMs: number }>;
   systemOneChoice?: (state: string, choices: string[]) => Promise<{ topChoice: string; confidence: number; probabilities: Record<string, number>; latencyMs: number }>;
   systemOneScore?: (state: string, rubric: string) => Promise<{ score: number; latencyMs: number }>;
   systemOneStatus?: () => Promise<{ engine: string; modelLoaded: boolean; avgLatencyMs: number; totalCalls: number }>;
   selectOptimalModel?: (query: string, contextHint?: string) => Promise<any>;
+  selectVisionModel?: () => Promise<{
+    primaryModel: string;
+    fallbackModels: string[];
+    recommendedMaxTokens: number;
+    recommendedTemperature: number;
+  }>;
   evaluateAmbientIntervention?: (transcript: string) => Promise<{
     shouldIntervene: boolean;
     shouldMemorizeSilently: boolean;
@@ -143,6 +245,124 @@ export interface ElectronAPI {
   listProjects?: () => Promise<any[]>;
   updateProjectStatus?: (idOrName: string, status: string, details?: any) => Promise<any>;
   getNextProjectIntervention?: () => Promise<{ project: any; message: string } | null>;
+
+  // Monitor de Hardware & Sobrevivência Offline (Etapa 10)
+  getHardwareStatus?: () => Promise<{
+    totalRamGb: number;
+    usedRamGb: number;
+    freeRamGb: number;
+    ramUsagePercent: number;
+    cpuModel: string;
+    cpuCores: number;
+    cpuLoadPercent: number;
+    diskTotalGb: number;
+    diskFreeGb: number;
+    diskUsagePercent: number;
+    topHeavyProcesses: Array<{ name: string; workingSetMb: number; formatted: string }>;
+    offlineSurvivalImpact: {
+      isConstrained: boolean;
+      reason: string;
+      recommendation: string;
+    };
+    timestamp: number;
+  }>;
+  shouldPausePassiveListening?: () => Promise<{
+    paused: boolean;
+    ramUsagePercent: number;
+    pauseThreshold: number;
+    resumeThreshold: number;
+  }>;
+  notifyOfflineMode?: () => Promise<{ notified: boolean; hardwareStatus: any }>;
+  reportTurnTelemetry?: (telemetry: any) => Promise<{ success: boolean; line: string }>;
+  onTurnTelemetry?: (callback: (telemetry: any) => void) => () => void;
+  speakPocketTts?: (text: string, options?: any) => Promise<{
+    success: boolean;
+    provider: 'pocket-tts' | 'pocket_tts';
+    voiceModelUsed?: string;
+    audioBase64?: string;
+    mimeType: string;
+    latencyMs?: number;
+    durationMs?: number;
+    error?: string;
+  }>;
+  speakLocalTts?: (text: string, options?: any) => Promise<{
+    success: boolean;
+    provider: 'pocket-tts' | 'pocket_tts' | 'mock';
+    voiceModelUsed?: string;
+    audioBase64?: string;
+    mimeType: string;
+    latencyMs?: number;
+    durationMs?: number;
+    error?: string;
+  }>;
+  cancelVoiceModel?: (id: string) => void;
+  completeModel?: (request: {
+    voiceId?: string;
+    route: 'vision' | 'chat' | 'vision-fallback';
+    model?: string; role?: 'router' | 'fast' | 'heavy' | 'consolidator';
+    messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string | Array<
+      { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+    > }>;
+    maxTokens: number;
+  }, onToken?: (token: string) => void) => Promise<{ text?: string; model?: string; provider?: string; fallback?: boolean; error?: string; interrupted?: boolean }>;
+  cancelLocalTts?: () => void;
+  speakOpenRouterTts?: (text: string, options?: any) => Promise<{
+    presetAvailable?: boolean;
+    success: boolean;
+    provider: 'openrouter_s2_pro' | 'cheaper_s3_pro';
+    model?: string;
+    status: number;
+    audioBase64?: string;
+    mimeType: string;
+    generationId?: string;
+    voiceCloneUsed?: boolean;
+    voiceMode?: 'cloned' | 'preset';
+    voiceId?: string;
+    refTextUsed?: boolean;
+    fallbackFrom?: {
+      provider: 'openrouter_s2_pro';
+      status: number;
+      reason: string;
+    };
+    cached?: boolean;
+    durationMs?: number;
+    error?: string;
+  }>;
+  ttsGetState?: () => Promise<TtsPublicState>;
+  ttsSaveProfile?: (payload: SaveTtsProfilePayload) => Promise<{
+    success: boolean;
+    state: TtsPublicState;
+    savedProfileId?: string;
+    error?: string;
+  }>;
+  ttsDeleteProfile?: (profileId: string) => Promise<{
+    success: boolean;
+    state: TtsPublicState;
+    error?: string;
+  }>;
+  ttsClearProfileKey?: (profileId: string) => Promise<{
+    success: boolean;
+    state: TtsPublicState;
+  }>;
+  ttsSaveRouting?: (payload: SaveTtsRoutingPayload) => Promise<{
+    success: boolean;
+    state: TtsPublicState;
+    error?: string;
+  }>;
+  ttsSpeak?: (text: string, options?: { personaStyle?: string }) => Promise<TtsSpeakResponse>;
+  ttsTestProfile?: (payload: TestTtsProfilePayload) => Promise<TtsSpeakResponse>;
+  generateOllama?: (prompt: string, options?: any) => Promise<{
+    success: boolean;
+    text?: string;
+    model?: string;
+    error?: string;
+  }>;
+  streamOllama?: (prompt: string, options?: any, onChunk?: (chunk: string) => void) => Promise<{
+    success: boolean;
+    text?: string;
+    error?: string;
+  }>;
+  onOfflineSurvivalMode?: (callback: (data: any) => void) => () => void;
 }
 
 declare global {

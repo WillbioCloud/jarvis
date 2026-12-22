@@ -159,6 +159,19 @@ async function runTests() {
   assert.strictEqual(service.getSourceNode(), null, 'sourceNode final null');
   assert.strictEqual(service.getAnalyserNode(), null, 'analyserNode final null');
 
+  service.resume();
+  await new Promise(r=>setTimeout(r,50));
+  service.beginEnrollment();
+  service.healthCheck();
+  service.resume();
+  service.startListening();
+  await new Promise(r=>setTimeout(r,50));
+  assert.strictEqual(service.getSourceNode(), null, 'Cadastro mantém o microfone exclusivo mesmo após watchdog e resume');
+  service.endEnrollment();
+  await new Promise(r=>setTimeout(r,50));
+  assert(service.getSourceNode() !== null, 'Escuta retorna após cadastro');
+  service.stop();
+
   console.log('\nTODOS OS TESTES DE PREVENÇÃO DE LEAK WEB AUDIO (D8) PASSARAM COM SUCESSO!');
 }
 

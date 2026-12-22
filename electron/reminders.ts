@@ -14,9 +14,28 @@ export interface Reminder {
 }
 
 let customRemindersPath: string | null = null;
+let saveFailureOverride: string | null = null;
 
 export function setRemindersPathForTesting(p: string | null) {
   customRemindersPath = p;
+}
+
+export function setSaveFailureForTesting(message: string | null) {
+  saveFailureOverride = message;
+}
+
+export function validateReminderDueAt(
+  dueAt: unknown,
+  now = Date.now()
+): { ok: true; dueAt: number } | { ok: false; error: string } {
+  if (typeof dueAt !== 'number' || !Number.isFinite(dueAt)) {
+    return { ok: false, error: 'dueAt deve ser numérico.' };
+  }
+  const rounded = Math.round(dueAt);
+  if (rounded <= now - 2000) {
+    return { ok: false, error: 'O horário do lembrete deve estar no futuro.' };
+  }
+  return { ok: true, dueAt: rounded };
 }
 
 export function getFilePath(): string {
@@ -58,7 +77,10 @@ export function loadReminders(): Reminder[] {
   return [];
 }
 
-export function saveReminders(reminders: Reminder[]) {
+export function saveReminders(reminders: Reminder[]): { success: boolean; error?: string } {
+  if (saveFailureOverride) {
+    return { success: false, error: saveFailureOverride };
+  }
   try {
     const p = getFilePath();
     const dir = path.dirname(p);
@@ -68,8 +90,10 @@ export function saveReminders(reminders: Reminder[]) {
     const tmpPath = `${p}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(reminders, null, 2), 'utf-8');
     fs.renameSync(tmpPath, p);
-  } catch (e) {
-    console.warn('[Reminders] Erro ao salvar:', e);
+    return { success: true };
+  } catch (e: any) {
+    console.warn('[Reminders] Erro ao salvar em disco.');
+    return { success: false, error: e?.message || 'Falha ao gravar arquivo de lembretes.' };
   }
 }
 
@@ -79,25 +103,34 @@ export function scheduleReminder(
   delayMs: number,
   mainWindowGetter: () => BrowserWindow | null,
   explicitType?: 'reminder' | 'appointment',
-  explicitDueAt?: number
-) {
-  const numDelay = typeof delayMs === 'number' ? delayMs : Number(delayMs);
-  const safeDelay = !isNaN(numDelay) && numDelay > 0 ? numDelay : 60 * 60 * 1000;
+  explicitDueAt?: unknown
+): { success: boolean; data?: Reminder; error?: string } {
+  let finalDueAt: number;
+  if (explicitDueAt !== undefined && explicitDueAt !== null) {
+    const checked = validateReminderDueAt(explicitDueAt);
+    if (!checked.ok) {
+      return { success: false, error: checked.error };
+    }
+    finalDueAt = checked.dueAt;
+  } else {
+    const numDelay = typeof delayMs === 'number' ? delayMs : Number(delayMs);
+    if (!Number.isFinite(numDelay) || numDelay <= 0) {
+      return { success: false, error: 'dueAt deve ser numérico.' };
+    }
+    finalDueAt = Date.now() + Math.round(numDelay);
+  }
 
+  const effectiveDelay = Math.max(0, finalDueAt - Date.now());
   let finalType: 'reminder' | 'appointment';
   if (explicitType) {
     finalType = explicitType;
   } else if (/(?:compromisso|reuni[aã]o|consulta|encontro|evento|m[eé]dico|dentista|aula|prova|viagem)/i.test(`${title} ${content}`)) {
     finalType = 'appointment';
-  } else if (safeDelay > 4 * 60 * 60 * 1000) {
+  } else if (effectiveDelay > 4 * 60 * 60 * 1000) {
     finalType = 'appointment';
   } else {
     finalType = 'reminder';
   }
-
-  const finalDueAt = explicitDueAt && explicitDueAt > Date.now()
-    ? explicitDueAt
-    : Date.now() + safeDelay;
 
   const reminders = loadReminders();
   const newReminder: Reminder = {
@@ -110,13 +143,25 @@ export function scheduleReminder(
     type: finalType,
   };
   reminders.push(newReminder);
-  saveReminders(reminders);
-  console.log(`[Reminders] ✅ Agendado: "${newReminder.title}" | conteúdo: "${content}" | dueAt: ${new Date(newReminder.dueAt).toLocaleString('pt-BR')} | delay: ${Math.round(safeDelay / 1000)}s | tipo: ${finalType}`);
+  const saveRes = saveReminders(reminders);
+  if (!saveRes.success) {
+    return { success: false, error: saveRes.error || 'Falha ao salvar lembrete em disco.' };
+  }
+
+  // Confirma persistência real relendo o arquivo antes de confirmar ao usuário
+  const reloaded = loadReminders();
+  const confirmed = reloaded.find((r) => r.id === newReminder.id);
+  if (!confirmed) {
+    return { success: false, error: 'Não foi possível confirmar a gravação do lembrete em disco.' };
+  }
+
+  console.log(`[Reminders] Agendado id=${newReminder.id} tipo=${finalType} dueAt=${new Date(newReminder.dueAt).toLocaleString('pt-BR')}`);
   // Notifica a UI para atualizar a lista imediatamente
   const win = mainWindowGetter();
   if (win && !win.isDestroyed()) {
-    win.webContents.send('reminders:updated', loadReminders());
+    win.webContents.send('reminders:updated', reloaded);
   }
+  return { success: true, data: confirmed };
 }
 
 export function startReminderLoop(mainWindowGetter: () => BrowserWindow | null, onTriggerMode?: () => void) {
@@ -166,10 +211,9 @@ export function registerRemindersIPC(
 ) {
   ipc.handle('reminders:set', (_event, { title, message, delayMs, type, dueAt }: {
     title?: string; message: string; delayMs: number;
-    type?: 'reminder' | 'appointment'; dueAt?: number;
+    type?: 'reminder' | 'appointment'; dueAt?: unknown;
   }) => {
-    scheduleReminder(title || '', message, delayMs, mainWindow, type, dueAt);
-    return { success: true };
+    return scheduleReminder(title || '', message, delayMs, mainWindow, type, dueAt);
   });
 
   ipc.handle('reminders:list', () => loadReminders());

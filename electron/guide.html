@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'"
+    />
+    <title>JARVIS · Guia visual</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        background: #041326;
+        color: #eaf6ff;
+        font:
+          14px/1.42 'Segoe UI',
+          sans-serif;
+        margin: 17px;
+        color-scheme: dark;
+      }
+      header,
+      section,
+      footer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header {
+        justify-content: space-between;
+        margin-bottom: 9px;
+      }
+      strong {
+        font-size: 17px;
+        font-weight: 600;
+      }
+      small {
+        color: #84ebff;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+      }
+      select,
+      input,
+      button {
+        font: inherit;
+        color: inherit;
+        border: 1px solid #295177;
+        border-radius: 7px;
+        padding: 8px;
+        background: #0a223b;
+      }
+      select {
+        flex: 1;
+        min-width: 0;
+      }
+      #question {
+        width: 100%;
+        margin: 10px 0;
+      }
+      p {
+        margin: 0;
+        color: #b9cfe7;
+        font-size: 13px;
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 11px 0;
+      }
+      input[type='checkbox'] {
+        margin: 0;
+        width: 17px;
+        height: 17px;
+        accent-color: #00f5ff;
+      }
+      button {
+        cursor: pointer;
+        font-weight: 600;
+        padding: 8px 13px;
+      }
+      button:hover {
+        border-color: #00f5ff;
+      }
+      #ask {
+        flex: 1;
+        background: #69e7ff;
+        color: #041326;
+      }
+      :disabled {
+        cursor: default;
+        opacity: 0.65;
+      }
+      select:disabled {
+        opacity: 1;
+      }
+      output {
+        display: block;
+        margin-top: 10px;
+        font-size: 13px;
+        color: #94e8ff;
+      }
+    </style>
+  </head>
+  <body>
+    <header><strong>Guia visual</strong><small id="provider"></small></header>
+    <section>
+      <select id="target" aria-label="Janela selecionada"></select>
+      <button id="refresh">Atualizar</button>
+    </section>
+    <label
+      >Modelo
+      <select id="model" aria-label="Modelo de visão"></select>
+    </label>
+    <input
+      id="question"
+      aria-label="Pergunta"
+      maxlength="300"
+      placeholder="Onde fica o botão Salvar?"
+      autocomplete="off"
+      spellcheck="false"
+    />
+    <p>
+      Ao localizar, sua pergunta e uma imagem da janela escolhida sairão deste PC pela API de <span id="destination"></span>. Parar
+      cancela a espera, mas não desfaz um envio já feito.
+    </p>
+    <label><input type="checkbox" id="consent" />Habilitar visão remota só para este pedido</label>
+    <footer><button id="ask" disabled>Localizar</button><button id="stop">Parar</button></footer>
+    <output aria-live="polite">Buscando janelas disponíveis…</output>
+  </body>
+</html>

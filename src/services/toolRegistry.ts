@@ -9,6 +9,16 @@
 import { workingMemory } from './workingMemory';
 import { memoryCompressor } from './memoryCompressor';
 import { chatHistoryService } from './chatHistoryService';
+import { parseFlexibleDueAt } from './reminderParser';
+import {
+  SpeakerRole,
+  evaluateSpeakerToolPermission,
+  evaluateShellCommandPolicy,
+  resolveSpeakerRole,
+} from '../../electron/speakerPermissions';
+
+export type { SpeakerRole };
+export { evaluateSpeakerToolPermission, evaluateShellCommandPolicy, resolveSpeakerRole };
 
 export type ToolRisk =
   | 'read'
@@ -133,8 +143,23 @@ export interface ToolExecutionContext {
   generateNonStreaming?: (prompt: string, maxTokens?: number) => Promise<string>;
   window?: any;
   dispatchCustomEvent?: (name: string, detail?: any) => void;
-  speakerVerification?: { verified: boolean; speaker?: string; score?: number; ownerEnrolled?: boolean };
+  speakerVerification?: {
+    verified: boolean;
+    speaker?: string;
+    role?: SpeakerRole;
+    relation?: string;
+    score?: number;
+    ownerEnrolled?: boolean;
+  };
   lastAudioBuffer?: ArrayBuffer | null;
+  backgroundTaskId?: string;
+}
+
+export interface ToolExecutionHookPayload {
+  toolName: string;
+  args: Record<string, any>;
+  outcome: ToolOutcome;
+  context: ToolExecutionContext;
 }
 
 export interface ToolDef<TArgs = any, TData = any> {
@@ -157,14 +182,101 @@ export interface PendingConfirmation {
   risk: ToolRisk;
 }
 
+/**
+ * Otimiza e limpa queries de pesquisa web removendo muletas conversacionais (Etapa 9 - SDD T9).
+ */
+export function optimizeSearchQuery(query: string): string {
+  if (!query) return '';
+  let cleaned = query
+    .split(/\n\[/)[0]
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Remove pontuação de início e fim e aspas
+  cleaned = cleaned.replace(/^["'“”«»]+|["'“”«»]+$/g, '').trim();
+
+  // Remove saudações e prefixos com "jarvis"
+  cleaned = cleaned.replace(/^(?:(?:ei|ol[aá]|fala|oi|ok|por\s+favor|por\s+gentileza)\s*,?\s*)*(?:jarvis)\s*,?\s*/i, '');
+  cleaned = cleaned.replace(/,\s*jarvis\b/gi, '');
+
+  // Remove comandos conversacionais de busca repetidos ou compostos
+  let prev = '';
+  while (prev !== cleaned) {
+    prev = cleaned;
+    cleaned = cleaned.replace(
+      /^(?:por\s+favor\s+|por\s+gentileza\s+)?(?:pesquise|pesquisa|pesquisar|busque|buscar|procure|procurar|consulte|consultar|verifique|verificar)(?:\s+(?:pra|para)\s+mim)?(?:\s+(?:na\s+internet|na\s+web|no\s+google|sobre|por))?\s*/i,
+      ''
+    );
+    cleaned = cleaned.replace(
+      /^(?:me\s+diga|diga-me|diga|descubra|veja|verifique)\s+(?:qual\s+[eé]|quais\s+s[aã]o|o\s+que\s+[eé]|como\s+est[aá]|sobre)\s+/i,
+      ''
+    );
+    cleaned = cleaned.replace(
+      /^(?:me\s+fale\s+sobre|fale\s+sobre)\s+/i,
+      ''
+    );
+    cleaned = cleaned.replace(
+      /^(?:qual\s+[eé]|quais\s+s[aã]o|o\s+que\s+[eé])\s+(?:a|o|as|os)?\s*/i,
+      ''
+    );
+    cleaned = cleaned.replace(/^(?:sobre|a\s+respeito\s+de)\s+/i, '');
+    cleaned = cleaned.replace(/\s+(?:por\s+favor|por\s+gentileza|senhor|para\s+mim|pra\s+mim)\s*$/i, '');
+    cleaned = cleaned.replace(/^[\s,;:.?!-]+|[\s,;:.?!-]+$/g, '').trim();
+  }
+
+  return (cleaned || query.split(/\n\[/)[0].trim()).slice(0, 120).trim();
+}
+
+/**
+ * Detecta se uma consulta trata de tema volátil ou de tempo real (Etapa 9 - SDD T9).
+ * Consultas voláteis fazem bypass obrigatório do cache de busca para garantir dados frescos.
+ */
+export function isVolatileQuery(query: string): boolean {
+  if (!query) return false;
+  const q = query.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /\b(?:cotacao|dolar|euro|bitcoin|btc|crypto|cripto|ibovespa|selic|bolsa|clima|tempo|temperatura|previsao\s+do\s+tempo|chuva|placar|resultado\s+do\s+jogo|jogo|campeonato|brasileirao|libertadores|noticias?\s+de\s+hoje|noticias?\s+agora|ultimas\s+noticias?|transito|hoje|agora)\b/i.test(q);
+}
+
+/**
+ * Deduplica fontes por URL normalizada preservando títulos reais (Etapa 9 - SDD T9).
+ */
+export function deduplicateSources(sources: Array<{ title: string; url: string }>): Array<{ title: string; url: string }> {
+  const seen = new Set<string>();
+  const unique: Array<{ title: string; url: string }> = [];
+  for (const s of sources) {
+    if (!s || !s.url) continue;
+    const norm = s.url.toLowerCase().trim().replace(/\/+$/, '');
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      unique.push({
+        title: (s.title || norm).trim(),
+        url: s.url.trim(),
+      });
+    }
+  }
+  return unique;
+}
+
 export class ToolRegistryService {
   private tools: Map<string, ToolDef> = new Map();
   private pendingConfirmation: PendingConfirmation | null = null;
   private searchCache: Map<string, { result: string; timestamp: number }> = new Map();
+  private executionListeners: Array<(payload: ToolExecutionHookPayload) => void> = [];
   private static readonly SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 
   constructor() {
     this.registerBuiltInTools();
+  }
+
+  /**
+   * Assina execuções de ferramentas para checkpoint automático do BackgroundTaskRunner (Etapa 11)
+   */
+  public onToolExecuted(listener: (payload: ToolExecutionHookPayload) => void): () => void {
+    this.executionListeners.push(listener);
+    return () => {
+      this.executionListeners = this.executionListeners.filter((l) => l !== listener);
+    };
   }
 
   /**
@@ -287,6 +399,24 @@ export class ToolRegistryService {
       }
     }
 
+    // Normalização flexível de dueAt/delayMs para set_reminder e update_reminder antes de validateArgs
+    if (normName === 'set_reminder' || normName === 'update_reminder') {
+      if (rawArgs.dueAt !== undefined && rawArgs.dueAt !== null) {
+        const parsedDue = parseFlexibleDueAt(rawArgs.dueAt);
+        if (parsedDue === null) {
+          return ToolOutcome.failure("O parâmetro 'dueAt' deve ser numérico e futuro.", 'INVALID_PARAM');
+        }
+        rawArgs.dueAt = parsedDue;
+      }
+      if (rawArgs.delayMs !== undefined && rawArgs.delayMs !== null) {
+        const parsedDelay = Number(rawArgs.delayMs);
+        if (!Number.isFinite(parsedDelay)) {
+          return ToolOutcome.failure("O parâmetro 'delayMs' deve ser numérico.", 'INVALID_PARAM');
+        }
+        rawArgs.delayMs = Math.round(parsedDelay);
+      }
+    }
+
     // Monta contexto completo com fallbacks seguros
     const context: ToolExecutionContext = {
       origin: customContext.origin || 'model',
@@ -309,6 +439,7 @@ export class ToolRegistryService {
       }),
       speakerVerification: customContext.speakerVerification,
       lastAudioBuffer: customContext.lastAudioBuffer,
+      backgroundTaskId: customContext.backgroundTaskId,
     };
 
     // 0. Blindagem Biométrica Vocal (Etapa 5.5 - Sub-tarefa 5.5.3)
@@ -323,7 +454,40 @@ export class ToolRegistryService {
       }
     }
 
+    // 0.1 Hierarquia de Permissões por Locutor (Etapa 14 — Parte D.2: owner vs family vs guest)
+    const speakerRole = resolveSpeakerRole(context.speakerVerification);
+    if (context.speakerVerification) {
+      if (speakerRole !== 'owner') {
+        const perm = evaluateSpeakerToolPermission(speakerRole, normName);
+        if (!perm.allowed) {
+          return ToolOutcome.failure(
+            perm.reason || 'Acesso negado para o perfil vocal atual.',
+            perm.errorCode || 'SPEAKER_PERMISSION_DENIED',
+            {
+              speaker: context.speakerVerification.speaker,
+              role: speakerRole,
+              toolName: normName,
+            }
+          );
+        }
+      }
+    }
+
     // 1. Verificação de risco e confirmação por voz/nativa (precede validação para barrar ações sensíveis antes de qualquer execução)
+    if (normName === 'run_shell_command' && context.electronAPI?.localAction) {
+      return ToolOutcome.failure('Comandos livres estão desativados, senhor.', 'BLOCKED');
+    }
+    // Never return paths to toolContext, speech or history through a model follow-up.
+    if (context.electronAPI?.localAction && ['search_files','launch_app','open_folder','create_folder'].includes(normName)) {
+      if (context.origin !== 'user') return ToolOutcome.failure('Preciso de um pedido direto, senhor.', 'BLOCKED');
+      const action = normName === 'search_files' ? {kind:normName,query:rawArgs.pattern,root:rawArgs.rootPath,foldersOnly:rawArgs.foldersOnly} :
+        normName === 'launch_app' ? {kind:normName,appName:rawArgs.appName} :
+        normName === 'open_folder' ? {kind:normName,folder:rawArgs.folderPath} : null;
+      if (!action) return ToolOutcome.failure('Informe o nome e o destino, senhor.', 'MISSING_PARAM');
+      const result = await context.electronAPI.localAction(action);
+      return result?.ok ? ToolOutcome.success(result.message) : ToolOutcome.failure(result?.message || 'Ação interrompida.', 'LOCAL_ERROR');
+    }
+
     if (tool.requiresConfirmation !== false && !context.confirmed) {
       // Regra especial para extend_memory: gerencia sua própria política de origin (user vs model)
       if (normName === 'extend_memory') {
@@ -346,6 +510,9 @@ export class ToolRegistryService {
           confirmationMsg = `Gravação direta de arquivos via tags bloqueada por segurança, senhor. Esta ação de escrita em disco exige confirmação explícita do senhor. O senhor autoriza a gravação do arquivo em "${filePath}"?`;
         } else if (normName === 'reset_voiceprint') {
           confirmationMsg = 'A exclusão do perfil biométrico vocal exige confirmação explícita do senhor. O senhor confirma que deseja apagar o perfil de voz cadastrado no Jarvis?';
+        } else if (normName === 'delete_file_or_folder') {
+          const target = rawArgs.targetPath || rawArgs.path || rawArgs.filePath || rawArgs.folderPath || 'item';
+          confirmationMsg = `A exclusão de arquivos ou pastas exige confirmação vocal explícita do senhor. O senhor confirma o envio de "${target}" para a Lixeira?`;
         }
 
         return ToolOutcome.failure(confirmationMsg, 'CONFIRMATION_REQUIRED', {
@@ -353,6 +520,36 @@ export class ToolRegistryService {
           requiresConfirmation: tool.requiresConfirmation,
           risk: tool.risk,
         });
+      }
+    }
+
+    // 1.7 Política dinâmica de comandos Shell (catastróficos bloqueados, escrita/exclusão exige confirmação, leitura/dev imediata)
+    if (normName === 'run_shell_command') {
+      const cmdStr = String(rawArgs.command || rawArgs.cmd || '');
+      const shellPolicy = evaluateShellCommandPolicy(cmdStr, speakerRole);
+      if (!shellPolicy.allowed) {
+        return ToolOutcome.failure(
+          shellPolicy.reason || 'Comando bloqueado por política de segurança.',
+          shellPolicy.errorCode || 'SHELL_BLOCKED'
+        );
+      }
+      if (shellPolicy.requiresConfirmation && !context.confirmed && !rawArgs.confirmed) {
+        this.pendingConfirmation = {
+          toolName: normName,
+          args: { ...rawArgs, confirmed: true },
+          expiresAt: Date.now() + 45000,
+          promptDescription: `executar comando destrutivo "${cmdStr}"`,
+          risk: 'system',
+        };
+        return ToolOutcome.failure(
+          `Este comando envolve escrita ou exclusão no terminal ("${cmdStr}"). O senhor confirma a execução?`,
+          'CONFIRMATION_REQUIRED',
+          {
+            toolName: normName,
+            requiresConfirmation: 'voice',
+            risk: 'system',
+          }
+        );
       }
     }
 
@@ -367,9 +564,20 @@ export class ToolRegistryService {
     // Execução da ferramenta
     try {
       const outcome = await tool.execute(rawArgs, context);
+      for (const listener of this.executionListeners) {
+        try {
+          listener({ toolName: normName, args: { ...rawArgs }, outcome, context });
+        } catch {}
+      }
       return outcome;
     } catch (err: any) {
-      return ToolOutcome.failure(`Exceção ao executar ferramenta '${name}': ${err?.message || err}`, 'EXCEPTION');
+      const failOutcome = ToolOutcome.failure(`Exceção ao executar ferramenta '${name}': ${err?.message || err}`, 'EXCEPTION');
+      for (const listener of this.executionListeners) {
+        try {
+          listener({ toolName: normName, args: { ...rawArgs }, outcome: failOutcome, context });
+        } catch {}
+      }
+      return failOutcome;
     }
   }
 
@@ -388,8 +596,12 @@ export class ToolRegistryService {
         return `cancelar o lembrete "${args.title || args.id || 'selecionado'}" da agenda`;
       case 'reset_voiceprint':
         return 'remover os perfis de biometria vocal do sistema';
+      case 'delete_file_or_folder':
+        return `mover para a lixeira o item "${args.targetPath || args.path || args.filePath || args.folderPath || 'selecionado'}"`;
       case 'extend_memory':
         return 'estender o histórico de memória por mais 30 dias';
+      case 'run_shell_command':
+        return `executar comando no terminal "${args.command || args.cmd || ''}"`;
       default:
         return `executar ${tool.name}`;
     }
@@ -481,6 +693,7 @@ export class ToolRegistryService {
 
       lines.push(`**${catLabel}:**`);
       for (const t of catTools) {
+        if (t.name === 'run_shell_command') continue;
         const schemaProps = t.argsSchema?.properties
           ? Object.entries(t.argsSchema.properties).map(([k, p]) => {
               if (p.enum && p.enum.length > 0) {
@@ -524,6 +737,50 @@ export class ToolRegistryService {
           errorCode: res.success ? undefined : 'TIME_ERROR',
           data: res.data,
         });
+      },
+    });
+
+    this.register({
+      name: 'get_hardware_status',
+      description: 'Retorna o uso atual de memória RAM, CPU, disco e os processos mais pesados em execução na máquina do Senhor, avaliando a capacidade para motores locais de IA.',
+      category: 'leitura',
+      risk: 'read',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          detailed: { type: 'boolean', description: 'Se verdadeiro, retorna lista detalhada dos processos pesados' },
+        },
+      },
+      execute: async (_args, ctx) => {
+        if (!ctx.electronAPI?.getHardwareStatus) {
+          return ToolOutcome.success('Status de hardware simulado: 7.42 GB RAM (72% em uso), CPU AMD Ryzen 5 5600GT (15% em uso), Disco 59 GB livres.', {
+            totalRamGb: 7.42,
+            usedRamGb: 5.34,
+            freeRamGb: 2.08,
+            ramUsagePercent: 72,
+            cpuModel: 'AMD Ryzen 5 5600GT with Radeon Graphics',
+            topHeavyProcesses: [{ name: 'chrome', workingSetMb: 1400, formatted: 'chrome (1400 MB)' }],
+            offlineSurvivalImpact: {
+              isConstrained: true,
+              recommendation: 'Sugiro fechar janelas pesadas para liberar RAM para motores locais.',
+            },
+          });
+        }
+        try {
+          const status = await ctx.electronAPI.getHardwareStatus();
+          const topList = status.topHeavyProcesses.map((p: any) => `  • ${p.formatted}`).join('\n');
+          const msg =
+            `📊 Status de Hardware da sua máquina, Senhor:\n` +
+            `• Memória RAM: ${status.usedRamGb} GB usados de ${status.totalRamGb} GB (${status.ramUsagePercent}%), restando ${status.freeRamGb} GB livres.\n` +
+            `• Processador: ${status.cpuModel} (${status.cpuCores} núcleos, ${status.cpuLoadPercent}% de carga).\n` +
+            `• Disco C: ${status.diskFreeGb} GB livres de ${status.diskTotalGb} GB (${status.diskUsagePercent}% usado).\n` +
+            `• Processos com maior consumo de RAM:\n${topList || '  (Nenhum processo pesado identificado)'}\n\n` +
+            `💡 Análise para IA Local: ${status.offlineSurvivalImpact.isConstrained ? 'Atenção aos recursos' : 'Adequada'}. ${status.offlineSurvivalImpact.recommendation}`;
+          return ToolOutcome.success(msg, status);
+        } catch (err: any) {
+          return ToolOutcome.failure(`Erro ao ler status de hardware: ${err?.message || err}`, 'HARDWARE_STATUS_ERROR');
+        }
       },
     });
 
@@ -829,22 +1086,37 @@ export class ToolRegistryService {
         required: ['query'],
       },
       execute: async (args, ctx) => {
-        const query = (args.query || args.q || '').trim();
-        if (!query) return ToolOutcome.failure('Termo de pesquisa não especificado.', 'MISSING_PARAM');
+        const rawQuery = (args.query || args.q || '').trim();
+        if (!rawQuery) return ToolOutcome.failure('Termo de pesquisa não especificado.', 'MISSING_PARAM');
 
-        const recordSearchResult = (resText: string) => {
-          if (resText && resText.length > 30) {
-            ctx.appendToScratchpad?.(`[Busca "${query}"]: ${resText.slice(0, 800)}`);
-            ctx.workingMemory?.appendSearch?.(query, resText);
-            const isRecipe = /receita|ingrediente|preparo|modo de fazer/i.test(query + ' ' + resText);
-            const sources = ctx.workingMemory?.extractSourcesFromText?.(resText) || [];
-            ctx.workingMemory?.setLastContent?.(resText, {
-              query,
-              type: 'search_result',
-              title: `Pesquisa: ${query}`,
-              kind: isRecipe ? 'recipe' : 'reference',
-              sources,
-            });
+        const query = optimizeSearchQuery(rawQuery);
+        const isVolatile = isVolatileQuery(rawQuery) || isVolatileQuery(query);
+
+        const recordSearchResult = async (resText: string) => {
+          if (resText && resText.trim().length > 0) {
+            // Neutraliza injeções de prompt e tags executáveis em resultados da web
+            const sanitized = resText
+              .replace(/<tool\b[\s\S]*?<\/tool>/gi, '')
+              .replace(/<tool\b[\s\S]*$/gi, '')
+              .replace(/\[\[ACTION:[\s\S]*?\]\]/gi, '')
+              .trim();
+
+            const extractedSources = ctx.workingMemory?.extractSourcesFromText?.(sanitized) || [];
+            const sources = deduplicateSources(extractedSources);
+
+            if (sanitized.length > 30) {
+              ctx.appendToScratchpad?.(`[Busca "${query}"]: ${sanitized.slice(0, 800)}`);
+              ctx.workingMemory?.appendSearch?.(query, sanitized);
+              const isRecipe = /receita|ingrediente|preparo|modo de fazer/i.test(query + ' ' + sanitized);
+              ctx.workingMemory?.setLastContent?.(sanitized, {
+                query,
+                type: 'search_result',
+                title: `Pesquisa: ${query}`,
+                kind: isRecipe ? 'recipe' : 'reference',
+                sources,
+              });
+            }
+            return sanitized;
           }
           return resText;
         };
@@ -852,52 +1124,50 @@ export class ToolRegistryService {
         const cacheKey = query.toLowerCase().replace(/\s+/g, ' ');
         const cache = ctx.searchCache || this.searchCache;
         const cached = cache.get(cacheKey);
-        if (cached && Date.now() - cached.timestamp < ToolRegistryService.SEARCH_CACHE_TTL_MS) {
-          return ToolOutcome.success(recordSearchResult(cached.result));
+
+        if (!isVolatile && cached && Date.now() - cached.timestamp < ToolRegistryService.SEARCH_CACHE_TTL_MS) {
+          const processed = await recordSearchResult(cached.result);
+          return ToolOutcome.success(processed, { searchStatus: 'results', query });
         }
 
         const api = ctx.electronAPI;
 
-        // 1º SearXNG local
-        try {
-          const searx = await api?.webSearchSearxng?.(query);
-          if (searx?.success && searx.message && searx.message.length > 30) {
-            if (cache.size > 50) {
-              const oldestKey = cache.keys().next().value;
-              if (oldestKey) cache.delete(oldestKey);
+        // SearXNG local é a fonte primária e determinística quando disponível:
+        // não cai para DuckDuckGo/Wikipedia em vazio ou erro/timeout.
+        if (typeof api?.webSearchSearxng === 'function') {
+          try {
+            const searx = await api.webSearchSearxng(query);
+            const explicitStatus = searx?.data?.status;
+            const trimmedMsg = (searx?.message || '').trim();
+            if (explicitStatus === 'empty' || (searx?.success && !trimmedMsg)) {
+              return ToolOutcome.success('', { searchStatus: 'empty', query });
             }
-            cache.set(cacheKey, { result: searx.message, timestamp: Date.now() });
-            return ToolOutcome.success(recordSearchResult(searx.message));
-          }
-        } catch {}
-
-        // 2º Tavily
-        try {
-          const tavily = await api?.webSearchTavily?.(query);
-          if (tavily?.success && tavily.message && tavily.message.length > 30) {
-            if (cache.size > 50) {
-              const oldestKey = cache.keys().next().value;
-              if (oldestKey) cache.delete(oldestKey);
+            if (searx?.success && trimmedMsg) {
+              if (cache.size > 50) {
+                const oldestKey = cache.keys().next().value;
+                if (oldestKey) cache.delete(oldestKey);
+              }
+              if (!isVolatile) {
+                cache.set(cacheKey, { result: trimmedMsg, timestamp: Date.now() });
+              }
+              const processed = await recordSearchResult(trimmedMsg);
+              return ToolOutcome.success(processed, { searchStatus: 'results', query });
             }
-            cache.set(cacheKey, { result: tavily.message, timestamp: Date.now() });
-            return ToolOutcome.success(recordSearchResult(tavily.message));
+            return ToolOutcome.failure(
+              'Não consegui verificar essa informação agora, senhor.',
+              'SEARCH_ERROR',
+              { searchStatus: 'error', query }
+            );
+          } catch {
+            return ToolOutcome.failure(
+              'Não consegui verificar essa informação agora, senhor.',
+              'SEARCH_ERROR',
+              { searchStatus: 'error', query }
+            );
           }
-        } catch {}
+        }
 
-        // 3º Serper
-        try {
-          const serper = await api?.webSearchSerper?.(query);
-          if (serper?.success && serper.message && serper.message.length > 30) {
-            if (cache.size > 50) {
-              const oldestKey = cache.keys().next().value;
-              if (oldestKey) cache.delete(oldestKey);
-            }
-            cache.set(cacheKey, { result: serper.message, timestamp: Date.now() });
-            return ToolOutcome.success(recordSearchResult(serper.message));
-          }
-        } catch {}
-
-        // 4º DuckDuckGo
+        // Compatibilidade legada quando não há webSearchSearxng no mock
         try {
           const ddg = await api?.searchWeb?.(query);
           if (ddg?.success && ddg.message) {
@@ -905,12 +1175,19 @@ export class ToolRegistryService {
               const oldestKey = cache.keys().next().value;
               if (oldestKey) cache.delete(oldestKey);
             }
-            cache.set(cacheKey, { result: ddg.message, timestamp: Date.now() });
-            return ToolOutcome.success(recordSearchResult(ddg.message));
+            if (!isVolatile) {
+              cache.set(cacheKey, { result: ddg.message, timestamp: Date.now() });
+            }
+            const processed = await recordSearchResult(ddg.message);
+            return ToolOutcome.success(processed, { searchStatus: 'results', query });
           }
         } catch {}
 
-        return ToolOutcome.failure('Senhor, não consegui obter resultados em nenhum provedor de busca agora.', 'SEARCH_FAILED');
+        return ToolOutcome.failure(
+          'Não consegui verificar essa informação agora, senhor.',
+          'SEARCH_FAILED',
+          { searchStatus: 'error', query }
+        );
       },
     });
 
@@ -1181,6 +1458,10 @@ export class ToolRegistryService {
         if (!rawPath || /^(p|path|pasta|diret[oó]rio)$/i.test(rawPath)) {
           rawPath = 'desktop';
         }
+        if (ctx.electronAPI?.localAction) {
+          const r = await ctx.electronAPI.localAction({kind:'search_files',query:'*',root:rawPath,shallow:true});
+          return r?.ok ? ToolOutcome.success(r.message) : ToolOutcome.failure(r?.message || 'Listagem indisponível.', 'LIST_ERROR');
+        }
         if (!ctx.electronAPI?.listDirectory) {
           return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
         }
@@ -1202,6 +1483,80 @@ export class ToolRegistryService {
       requiresConfirmation: false,
       execute: async (args, ctx) => {
         return this.execute('list_directory', args, ctx);
+      },
+    });
+
+    this.register({
+      name: 'search_files',
+      description: 'Busca recursivamente arquivos ou pastas no sistema por padrão glob (*.ts) ou substring dentro dos diretórios do usuário.',
+      category: 'leitura',
+      risk: 'read',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          rootPath: { type: 'string', description: 'Pasta raiz da busca (ex: "~", "desktop", "documents", "projeto" ou caminho absoluto)' },
+          pattern: { type: 'string', description: 'Padrão glob ou trecho do nome (ex: "*.pdf", "relatorio")' },
+          maxResults: { type: 'number', description: 'Limite máximo de resultados (padrão: 50)' },
+        },
+        required: ['pattern'],
+      },
+      execute: async (args, ctx) => {
+        const rootPath = (args.rootPath || args.dirPath || args.path || '~').toString().trim();
+        const pattern = (args.pattern || args.query || args.q || '*').toString().trim();
+        const maxResults = args.maxResults ? Number(args.maxResults) : 50;
+        const res = ctx.electronAPI?.searchFiles
+          ? await ctx.electronAPI.searchFiles(rootPath, pattern, maxResults)
+          : await ctx.electronAPI?.executeTool?.('search_files', { rootPath, pattern, maxResults });
+        if (!res) {
+          return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
+        }
+        return new ToolOutcome({
+          ok: !!res.success,
+          message: res.success ? (res.message || 'Busca concluída.') : `Erro: ${res.error}`,
+          errorCode: res.success ? undefined : 'SEARCH_FILES_ERROR',
+          data: res.data,
+        });
+      },
+    });
+
+    this.register({
+      name: 'run_shell_command',
+      description: 'Executa um comando real no terminal do Windows (PowerShell, cmd ou bash) no diretório especificado (exclusivo do Senhor).',
+      category: 'sistema',
+      risk: 'system',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'Comando exato a ser executado no terminal' },
+          cwd: { type: 'string', description: 'Diretório de trabalho opcional (padrão: raiz do projeto)' },
+          shell: { type: 'string', enum: ['powershell', 'cmd', 'bash'], description: 'Interpretador desejado (padrão: powershell)' },
+          timeoutMs: { type: 'number', description: 'Timeout em ms (padrão: 15000)' },
+        },
+        required: ['command'],
+      },
+      execute: async (args, ctx) => {
+        const options = {
+          command: String(args.command || args.cmd || ''),
+          cwd: args.cwd ? String(args.cwd) : undefined,
+          shell: args.shell as 'powershell' | 'cmd' | 'bash' | undefined,
+          timeoutMs: args.timeoutMs ? Number(args.timeoutMs) : undefined,
+          role: resolveSpeakerRole(ctx.speakerVerification),
+          confirmed: Boolean(ctx.confirmed || args.confirmed),
+        };
+        const res = ctx.electronAPI?.runShellCommand
+          ? await ctx.electronAPI.runShellCommand(options)
+          : await ctx.electronAPI?.executeTool?.('run_shell_command', options);
+        if (!res) {
+          return ToolOutcome.failure('Ambiente não suporta execução de comandos Shell.', 'NO_ELECTRON');
+        }
+        return new ToolOutcome({
+          ok: !!res.success,
+          message: res.success ? (res.message || 'Comando executado.') : `Erro: ${res.error}`,
+          errorCode: res.success ? undefined : 'SHELL_EXEC_ERROR',
+          data: res.data,
+        });
       },
     });
 
@@ -1601,12 +1956,27 @@ export class ToolRegistryService {
         const msg = (args.message || args.content || args.title || '').trim();
         const title = (args.title || args.message || 'Lembrete').trim();
         const explicitType = (args.type === 'appointment' || args.type === 'reminder') ? args.type : undefined;
-        const dueAtArg = Number(args.dueAt);
-        const delayMs = Number(args.delayMs) || (dueAtArg && dueAtArg > Date.now() ? dueAtArg - Date.now() : 60 * 60 * 1000);
 
         if (!msg) return ToolOutcome.failure('Mensagem do lembrete não especificada.', 'MISSING_PARAM');
 
-        const dueAt = dueAtArg && dueAtArg > Date.now() ? dueAtArg : (Date.now() + delayMs);
+        let dueAt: number;
+        if (args.dueAt !== undefined && args.dueAt !== null) {
+          const parsedDue = parseFlexibleDueAt(args.dueAt);
+          if (parsedDue === null) {
+            return ToolOutcome.failure("O parâmetro 'dueAt' deve ser numérico e futuro.", 'INVALID_PARAM');
+          }
+          if (parsedDue <= Date.now() - 2000) {
+            return ToolOutcome.failure('O horário do lembrete deve estar no futuro.', 'INVALID_PARAM');
+          }
+          dueAt = parsedDue;
+        } else {
+          const delayMs = args.delayMs !== undefined ? Number(args.delayMs) : 60 * 60 * 1000;
+          if (!Number.isFinite(delayMs) || delayMs <= 0) {
+            return ToolOutcome.failure("O parâmetro 'dueAt' deve ser numérico e futuro.", 'INVALID_PARAM');
+          }
+          dueAt = Date.now() + Math.round(delayMs);
+        }
+
         let finalType: 'reminder' | 'appointment' | undefined = explicitType;
         if (!finalType) {
           if (/(?:compromisso|reuni[aã]o|consulta|encontro|evento|m[eé]dico|dentista|aula|prova|viagem)/i.test(msg)) {
@@ -1614,15 +1984,31 @@ export class ToolRegistryService {
           }
         }
 
-        await ctx.electronAPI?.setReminder?.(title, msg, Math.max(1000, dueAt - Date.now()), finalType, dueAt);
+        if (typeof ctx.electronAPI?.setReminder !== 'function') {
+          return ToolOutcome.failure('Serviço de lembretes indisponível neste ambiente.', 'REMINDER_API_UNAVAILABLE');
+        }
+
+        const saveRes = await ctx.electronAPI.setReminder(
+          title,
+          msg,
+          Math.max(1000, dueAt - Date.now()),
+          finalType,
+          dueAt
+        );
+        if (saveRes && saveRes.success === false) {
+          return ToolOutcome.failure(saveRes.error || 'Não consegui salvar o lembrete.', 'REMINDER_SAVE_FAILED');
+        }
         ctx.dispatchCustomEvent?.('jarvis:reminders-updated');
 
-        const fmt = new Date(dueAt).toLocaleString('pt-BR');
-        const isAppt = finalType === 'appointment';
+        const savedDueAt = typeof saveRes?.data?.dueAt === 'number' ? saveRes.data.dueAt : dueAt;
+        const savedType = saveRes?.data?.type || finalType;
+        const fmt = new Date(savedDueAt).toLocaleString('pt-BR');
+        const isAppt = savedType === 'appointment';
         return ToolOutcome.success(`${isAppt ? 'Compromisso' : 'Lembrete'} agendado para ${fmt}: "${title}".`, {
+          id: saveRes?.data?.id,
           title,
-          dueAt,
-          type: finalType,
+          dueAt: savedDueAt,
+          type: savedType,
         });
       },
     });
@@ -1723,6 +2109,169 @@ export class ToolRegistryService {
           return ToolOutcome.success(res.message || `Arquivo gravado com sucesso em ${rawPath}.`, res.data);
         }
         return ToolOutcome.failure(`Erro ao gravar arquivo: ${res.error}`, 'WRITE_ERROR');
+      },
+    });
+
+    // ----------------------------------------------------
+    // 4.1 MEMBRO "TATO" COMPLETO: PASTAS E ARQUIVOS (Etapa 9 - SDD Tato)
+    // ----------------------------------------------------
+    this.register({
+      name: 'create_folder',
+      description: 'Cria uma pasta ou estrutura de diretórios em pastas autorizadas (Desktop, Documentos, Downloads).',
+      category: 'escrita',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          folderPath: { type: 'string', description: 'Caminho ou nome da pasta a ser criada' },
+        },
+        required: ['folderPath'],
+      },
+      execute: async (args, ctx) => {
+        const rawPath = (args.folderPath || args.path || args.name || '').trim();
+        if (!rawPath) return ToolOutcome.failure('Caminho da pasta não informado.', 'MISSING_PARAM');
+        if (!ctx.electronAPI?.createFolder && !ctx.electronAPI?.executeTool) {
+          return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
+        }
+        const res = ctx.electronAPI?.createFolder
+          ? await ctx.electronAPI.createFolder(rawPath)
+          : await ctx.electronAPI.executeTool('create_folder', { folderPath: rawPath });
+        if (res.success) {
+          return ToolOutcome.success(res.message || `Pasta criada com sucesso em: ${rawPath}.`, res.data);
+        }
+        return ToolOutcome.failure(`Erro ao criar pasta: ${res.error}`, 'CREATE_FOLDER_ERROR');
+      },
+    });
+
+    this.register({
+      name: 'move_or_rename_item',
+      description: 'Move, renomeia ou reorganiza um arquivo ou pasta dentro de pastas autorizadas.',
+      category: 'escrita',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          sourcePath: { type: 'string', description: 'Caminho do item de origem' },
+          destinationPath: { type: 'string', description: 'Caminho de destino ou novo nome' },
+        },
+        required: ['sourcePath', 'destinationPath'],
+      },
+      execute: async (args, ctx) => {
+        const src = (args.sourcePath || args.source || args.src || '').trim();
+        const dest = (args.destinationPath || args.destination || args.dest || '').trim();
+        if (!src || !dest) {
+          return ToolOutcome.failure('Origem e destino são obrigatórios para mover/renomear.', 'MISSING_PARAM');
+        }
+        if (!ctx.electronAPI?.moveOrRenameItem && !ctx.electronAPI?.executeTool) {
+          return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
+        }
+        const res = ctx.electronAPI?.moveOrRenameItem
+          ? await ctx.electronAPI.moveOrRenameItem(src, dest)
+          : await ctx.electronAPI.executeTool('move_or_rename_item', { sourcePath: src, destinationPath: dest });
+        if (res.success) {
+          return ToolOutcome.success(res.message || `Item movido/renomeado com sucesso.`, res.data);
+        }
+        return ToolOutcome.failure(`Erro ao mover/renomear item: ${res.error}`, 'MOVE_RENAME_ERROR');
+      },
+    });
+
+    this.register({
+      name: 'copy_item',
+      description: 'Copia um arquivo ou pasta para outro local dentro de pastas autorizadas.',
+      category: 'escrita',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          sourcePath: { type: 'string', description: 'Caminho do item de origem a ser copiado' },
+          destinationPath: { type: 'string', description: 'Caminho de destino da cópia' },
+        },
+        required: ['sourcePath', 'destinationPath'],
+      },
+      execute: async (args, ctx) => {
+        const src = (args.sourcePath || args.source || args.src || '').trim();
+        const dest = (args.destinationPath || args.destination || args.dest || '').trim();
+        if (!src || !dest) {
+          return ToolOutcome.failure('Origem e destino são obrigatórios para cópia.', 'MISSING_PARAM');
+        }
+        if (!ctx.electronAPI?.copyItem && !ctx.electronAPI?.executeTool) {
+          return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
+        }
+        const res = ctx.electronAPI?.copyItem
+          ? await ctx.electronAPI.copyItem(src, dest)
+          : await ctx.electronAPI.executeTool('copy_item', { sourcePath: src, destinationPath: dest });
+        if (res.success) {
+          return ToolOutcome.success(res.message || `Item copiado com sucesso.`, res.data);
+        }
+        return ToolOutcome.failure(`Erro ao copiar item: ${res.error}`, 'COPY_ERROR');
+      },
+    });
+
+    this.register({
+      name: 'edit_file',
+      description: 'Edita um arquivo de texto existente via substituição precisa (replace) ou adição (append/prepend).',
+      category: 'escrita',
+      risk: 'write_reversible',
+      requiresConfirmation: false,
+      argsSchema: {
+        type: 'object',
+        properties: {
+          filePath: { type: 'string', description: 'Caminho do arquivo a ser editado' },
+          mode: { type: 'string', enum: ['replace', 'append', 'prepend'], description: 'Modo de edição' },
+          search: { type: 'string', description: 'Trecho a ser localizado e substituído (se mode=replace)' },
+          content: { type: 'string', description: 'Conteúdo a ser adicionado ou substituto' },
+        },
+        required: ['filePath', 'content'],
+      },
+      execute: async (args, ctx) => {
+        const rawPath = (args.filePath || args.path || '').trim();
+        const content = args.content !== undefined ? String(args.content) : (args.text !== undefined ? String(args.text) : '');
+        const mode = args.mode || 'append';
+        const search = args.search;
+
+        if (!rawPath) return ToolOutcome.failure('Caminho do arquivo não especificado.', 'MISSING_PARAM');
+        if (!ctx.electronAPI?.editFile && !ctx.electronAPI?.executeTool) {
+          return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
+        }
+        const res = ctx.electronAPI?.editFile
+          ? await ctx.electronAPI.editFile(rawPath, { mode, search, content })
+          : await ctx.electronAPI.executeTool('edit_file', { filePath: rawPath, mode, search, content });
+        if (res.success) {
+          return ToolOutcome.success(res.message || `Arquivo editado com sucesso.`, res.data);
+        }
+        return ToolOutcome.failure(`Erro ao editar arquivo: ${res.error}`, 'EDIT_ERROR');
+      },
+    });
+
+    this.register({
+      name: 'delete_file_or_folder',
+      description: 'Move com segurança um arquivo ou pasta para a Lixeira do Windows (exige confirmação vocal por segurança).',
+      category: 'escrita',
+      risk: 'write_destructive',
+      requiresConfirmation: 'voice',
+      argsSchema: {
+        type: 'object',
+        properties: {
+          targetPath: { type: 'string', description: 'Caminho do arquivo ou pasta a ser excluído para a Lixeira' },
+        },
+        required: ['targetPath'],
+      },
+      execute: async (args, ctx) => {
+        const rawPath = (args.targetPath || args.path || args.filePath || args.folderPath || '').trim();
+        if (!rawPath) return ToolOutcome.failure('Caminho do item não especificado.', 'MISSING_PARAM');
+        if (!ctx.electronAPI?.deleteFileOrFolder && !ctx.electronAPI?.executeTool) {
+          return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
+        }
+        const res = ctx.electronAPI?.deleteFileOrFolder
+          ? await ctx.electronAPI.deleteFileOrFolder(rawPath)
+          : await ctx.electronAPI.executeTool('delete_file_or_folder', { targetPath: rawPath });
+        if (res.success) {
+          return ToolOutcome.success(res.message || `Item movido para a Lixeira com sucesso.`, res.data);
+        }
+        return ToolOutcome.failure(`Erro ao excluir item: ${res.error}`, 'DELETE_ERROR');
       },
     });
 
@@ -1828,7 +2377,7 @@ export class ToolRegistryService {
 
     this.register({
       name: 'launch_app',
-      description: 'Inicia um aplicativo registrado no catálogo seguro apps.json.',
+      description: 'Inicia um aplicativo instalado pelo catálogo seguro do Windows, mediante pedido direto.',
       category: 'sistema',
       risk: 'system',
       requiresConfirmation: false,
@@ -2006,6 +2555,27 @@ export class ToolRegistryService {
     });
 
     this.register({
+      name: 'read_selected_text',
+      description: 'Lê o texto atualmente selecionado/marcado com o mouse na janela ativa do Windows (restaurando o clipboard original).',
+      category: 'leitura',
+      risk: 'read',
+      requiresConfirmation: false,
+      execute: async (_args, ctx) => {
+        const res = await ctx.electronAPI?.readSelectedText?.();
+        if (res?.success && res.data?.text) {
+          return ToolOutcome.success(
+            `[TEXTO MARCADO PELO USUÁRIO (Janela: ${res.data.windowTitle})]: """${res.data.text}"""`,
+            res.data
+          );
+        }
+        return ToolOutcome.success(
+          res?.data?.note || 'Nenhum texto selecionado no momento.',
+          res?.data || { text: '', windowTitle: '', charCount: 0 }
+        );
+      },
+    });
+
+    this.register({
       name: 'get_active_window',
       description: 'Identifica o título do aplicativo ou janela atualmente em foco.',
       category: 'privacidade',
@@ -2049,7 +2619,7 @@ export class ToolRegistryService {
               enrolled: true,
               speaker: profileName,
               samplesCount: res.profile?.samplesCount,
-              engine: 'ECAPA-TDNN',
+              engine: res.profile?.engine || 'local',
             });
             return ToolOutcome.success(
               `Perfil biométrico vocal de "${profileName}" cadastrado com sucesso, senhor. Amostras fundidas: ${res.profile?.samplesCount || 1}.`,
@@ -2058,25 +2628,7 @@ export class ToolRegistryService {
           }
         }
 
-        // Se não havia amostra suficiente ou o registro falhou por falta de áudio, ativa auto-calibração no grafo
-        ctx.memoryCompressor?.upsertAtom?.(
-          'bio_perfil_vocal_senhor',
-          'Auto-Calibração Ativa (Aguardando amostra de microfone). A assinatura acústica do Senhor será consolidada automaticamente na próxima fala.',
-          10,
-          'biometria',
-          'Biometria Vocal: Senhor',
-          ['biometria', 'voz', 'seguranca', 'locutor', 'ecapa-tdnn'],
-          {
-            pinned: true,
-            source: 'biometric',
-            hierarchyPath: ['Senhor', 'Biometria', 'Voz Autorizada'],
-            parentKey: 'cat_biometria',
-          }
-        );
-        return ToolOutcome.success(
-          'Auto-calibração vocal engajada com sucesso, senhor. Sua assinatura acústica será consolidada automaticamente na sua próxima fala.',
-          { pendingSample: true, profileName, role }
-        );
+        return ToolOutcome.failure('Voz não cadastrada. Grave três amostras em Memória > Perfil.', 'VOICE_NOT_SAVED');
       },
     });
 
@@ -2091,7 +2643,8 @@ export class ToolRegistryService {
         if (res) {
           ctx.memoryCompressor?.syncBiometricProfileAtom?.({
             enrolled: !!res.ownerEnrolled,
-            speaker: res.lastSpeaker || 'Senhor',
+            speaker: res.profiles.find((p:any)=>p.id==='owner')?.name,
+            samplesCount: res.profiles.find((p:any)=>p.id==='owner')?.samplesCount,
             score: res.lastScore,
             engine: res.engine,
           });

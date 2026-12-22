@@ -1,5 +1,5 @@
 /**
- * Gerenciador de Estado e Contador de Falhas Consecutivas do STT em Segundo Plano (Ambient)
+ * Gerenciador de Estado e Roteamento do STT (Whisper.cpp Local Primário + Groq Whisper Fallback)
  */
 
 export type SttReason = 'sem_chave' | 'cooldown' | 'http_429' | 'http_xxx' | 'rede' | 'vazio';
@@ -14,7 +14,7 @@ export interface SttResult {
 export interface AmbientSttState {
   timestamp: string;
   ok: boolean;
-  provider: 'cloudflare' | 'groq' | 'none';
+  provider: 'openrouter-stt' | 'cloudflare' | 'groq' | 'whisper-local' | 'none';
   consecutiveFailures: number;
   reason?: string;
 }
@@ -31,7 +31,7 @@ export function createInitialAmbientSttState(): AmbientSttState {
 export function updateAmbientSttStatus(
   currentState: AmbientSttState,
   sttRes: { ok: boolean; reason?: string },
-  provider: 'cloudflare' | 'groq' | 'none' = 'none'
+  provider: 'openrouter-stt' | 'cloudflare' | 'groq' | 'whisper-local' | 'none' = 'none'
 ): AmbientSttState {
   if (sttRes.ok) {
     return {
@@ -52,9 +52,7 @@ export function updateAmbientSttStatus(
 }
 
 /**
- * Despacho inteligente para STT em modo ambient (sentinela / 2º plano).
- * Se o Cloudflare responder com sucesso mas texto vazio, NÃO encerra como silêncio definitivo:
- * tenta o Groq como segunda chance antes de concluir silêncio.
+ * Despacho de compatibilidade para testes unitários (Cloudflare -> Groq).
  */
 export async function dispatchAmbientStt(
   arrayBuffer: ArrayBuffer,
@@ -81,8 +79,6 @@ export async function dispatchAmbientStt(
 
   console.warn(`[STT Ambient] Provedor Groq falhou (${groqRes.reason}).`);
   if (cfRes.ok) {
-    // Se a Cloudflare respondeu com sucesso (silêncio) e o Groq falhou,
-    // o resultado legítimo é o silêncio da Cloudflare (ok: true), nunca o erro do Groq.
     return {
       sttRes: {
         ...cfRes,
@@ -94,4 +90,115 @@ export async function dispatchAmbientStt(
 
   const finalRes = groqRes.reason !== 'sem_chave' ? groqRes : cfRes;
   return { sttRes: finalRes, respondingProvider: 'none' };
+}
+
+export interface SmartSttRoutingOptions {
+  preferCloud?: boolean;
+  mode: 'active' | 'ambient';
+  whisperLocalReady?: boolean;
+  allowCloudSttFallback?: boolean;
+  hasGroqKey?: boolean;
+  allowAmbientCloudFallback?: boolean;
+  passivePausedByRam?: boolean;
+  localOnly?: boolean;
+  tryWhisperLocal: (
+    ab: ArrayBuffer
+  ) => Promise<{ success: boolean; text?: string; durationMs?: number; reason?: string; error?: string }>;
+  tryGroq: (ab: ArrayBuffer) => Promise<SttResult>;
+  tryCloudflare?: (ab: ArrayBuffer) => Promise<SttResult>;
+}
+
+export interface SmartSttRoutingOutcome {
+  sttRes: SttResult;
+  respondingProvider: 'cloudflare' | 'groq' | 'whisper-local' | 'none';
+  pausedByRam?: boolean;
+  skippedCloudByPolicy?: boolean;
+  localFailureDetail?: string;
+}
+
+/**
+ * Roteamento STT Oficial (Etapa 14.7):
+ * - 1º Primário (active e ambient): Whisper.cpp Local (whisper-server.exe + large-v3-turbo-q5_0, language=pt)
+ * - 2º Fallback automático: Groq Whisper API (whisper-large-v3-turbo) sempre que Whisper Local falhar/indisponível/timeout
+ */
+export async function executeModeAwareStt(
+  arrayBuffer: ArrayBuffer,
+  opts: SmartSttRoutingOptions
+): Promise<SmartSttRoutingOutcome> {
+  if (opts.mode === 'ambient' && opts.passivePausedByRam) {
+    return {
+      sttRes: { ok: true, text: '', reason: 'vazio' },
+      respondingProvider: 'none',
+      pausedByRam: true,
+    };
+  }
+
+  const strictLocalSession = opts.localOnly === true;
+  const cloudAllowed = !strictLocalSession &&
+    opts.allowCloudSttFallback !== false &&
+    (opts.mode !== 'ambient' || opts.allowAmbientCloudFallback !== false);
+  if (opts.preferCloud && cloudAllowed) {
+    let failure: SttResult | undefined;
+    if (opts.hasGroqKey) {
+      const result = await opts.tryGroq(arrayBuffer);
+      if (result.ok) return { sttRes: result, respondingProvider: 'groq' };
+      failure = result;
+    }
+    if (opts.tryCloudflare) {
+      const result = await opts.tryCloudflare(arrayBuffer);
+      if (result.ok) return { sttRes: result, respondingProvider: 'cloudflare' };
+      failure = result;
+    }
+    if (opts.whisperLocalReady !== false) {
+      const result = await opts.tryWhisperLocal(arrayBuffer);
+      if (result.success) return { sttRes: {ok:true,text:result.text || '',reason:'vazio'}, respondingProvider:'whisper-local' };
+    }
+    return {sttRes:failure ?? {ok:false,text:'',reason:'sem_chave'}, respondingProvider:'none'};
+  }
+
+  let localFailureDetail = 'não configurado ou arquivos ausentes';
+
+  // 1º Primário: Whisper.cpp Local
+  if (opts.whisperLocalReady !== false) {
+    const localRes = await opts.tryWhisperLocal(arrayBuffer);
+    if (localRes.success) {
+      return {
+        sttRes: { ok: true, text: localRes.text || '', reason: 'vazio' },
+        respondingProvider: 'whisper-local',
+      };
+    }
+    localFailureDetail = localRes.error || localRes.reason || 'falha desconhecida';
+  }
+
+  // Política opcional para testes/offline estrito ou sessão manual local-only
+  if (strictLocalSession || opts.allowCloudSttFallback === false || (opts.mode === 'ambient' && opts.allowAmbientCloudFallback === false)) {
+    return {
+      sttRes: { ok: false, text: '', reason: 'sem_chave' },
+      respondingProvider: 'none',
+      skippedCloudByPolicy: true,
+      localFailureDetail,
+    };
+  }
+
+  // 2º Fallback Automático: Groq Whisper API
+  console.warn(`[STT] Whisper Local indisponível (${localFailureDetail}), acionando fallback Groq Whisper...`);
+  if (opts.hasGroqKey !== false) {
+    const groqRes = await opts.tryGroq(arrayBuffer);
+    if (groqRes.ok) {
+      return { sttRes: groqRes, respondingProvider: 'groq' };
+    }
+    if (!opts.tryCloudflare) {
+      return { sttRes: groqRes, respondingProvider: 'none' };
+    }
+  }
+
+  if (opts.tryCloudflare) {
+    const cfRes = await opts.tryCloudflare(arrayBuffer);
+    if (cfRes.ok) {
+      return { sttRes: cfRes, respondingProvider: 'cloudflare' };
+    }
+    return { sttRes: cfRes, respondingProvider: 'none' };
+  }
+
+  return { sttRes: { ok: false, text: '', reason: 'sem_chave' }, respondingProvider: 'none' };
 }

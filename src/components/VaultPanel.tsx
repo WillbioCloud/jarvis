@@ -1,0 +1,951 @@
+import { assistantPersona, vocabulary } from '../services/assistantPersona';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { memoryCompressor as memory, type MemoryAtom } from '../services/memoryCompressor';
+import { vaults, type Kind, type Vault } from '../services/vaults';
+import { models, routes, decision } from '../services/memoryFirst';
+import { jarvisStreamService } from '../services/geminiStream';
+import { VoiceRecorder } from '../services/voiceRecorder';
+import { wakeWordService } from '../services/wakeWordService';
+import { chatHistoryService } from '../services/chatHistoryService';
+import { KnowledgeGraphView } from './KnowledgeGraphView';
+import { JarvisVoiceSettings } from './JarvisVoiceSettings';
+
+const btnBase =
+  'inline-flex items-center justify-center rounded-lg border px-2.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default max-w-full';
+const btn = `${btnBase} border-cyan-500/35 bg-[#062242]/70 text-cyan-100 hover:bg-cyan-900/60 hover:border-cyan-300/70`;
+const btnPrimary = `${btnBase} border-cyan-400/80 bg-[#0058b8]/85 text-white hover:bg-[#006de0]`;
+const btnDanger = `${btnBase} border-rose-500/45 bg-rose-950/50 text-rose-100 hover:bg-rose-900/70 hover:border-rose-400`;
+const btnTab = (active: boolean) =>
+  `${btnBase} ${
+    active
+      ? 'border-cyan-300/80 bg-cyan-500/20 text-white shadow-[0_0_12px_rgba(0,202,255,0.2)]'
+      : 'border-cyan-500/20 bg-transparent text-slate-300 hover:bg-cyan-950/60 hover:text-cyan-100'
+  }`;
+const field =
+  'bg-[#021226] border border-cyan-500/30 rounded-lg px-3 py-2 text-[13px] text-[#eef6ff] placeholder:text-slate-400 focus:outline-none focus:border-cyan-300 min-w-0 max-w-full';
+const card =
+  'rounded-xl border border-cyan-500/25 bg-[#04172e]/85 p-3.5 min-w-0 max-w-full';
+
+const roles = { router: 'Decisão', fast: 'Rápido', heavy: 'Pesado', consolidator: 'Consolidador' };
+const kindLabel: Record<Kind, string> = { factual: 'Fato', behavioral: 'Preferência' };
+const sourceLabel: Record<string, string> = {
+  explicit: 'Manual / explícita',
+  heuristic: 'Observação automática',
+  agent: 'Extraída em conversa',
+  biometric: 'Biometria vocal',
+  project_auditor: 'Auditoria de projetos',
+};
+const stageLabel: Record<string, string> = {
+  session_context: 'Sessão',
+  recent_decisions: 'Decisões',
+  profile_memory: 'Memória',
+  ask_missing_personal: 'Perguntar ao usuário',
+  model_knowledge: 'Modelo',
+  searxng_search: 'SearXNG',
+};
+const fmtDate = (t?: number | null) => (t ? new Date(t).toLocaleString('pt-BR') : '—');
+
+type Tab = 'Memória' | 'Perfil' | 'Voz do Jarvis' | 'Grafo' | 'Avançado' | 'Novo';
+
+function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy: boolean }) {
+  const [saved, setSaved] = useState(0);
+  const samples = useRef<ArrayBuffer[]>([]);
+  const [count, setCount] = useState(0);
+  const [recording, setRecording] = useState(false);
+  const [message, setMessage] = useState('');
+  const [status, setStatus] = useState('');
+  const recorder = useRef(new VoiceRecorder());
+  const alive = useRef(true);
+  const paused = useRef(false);
+  const capturing = useRef(false);
+
+  function discard() {
+    for (const wav of samples.current) new Uint8Array(wav).fill(0);
+    samples.current = [];
+    if (paused.current) wakeWordService.endEnrollment();
+    paused.current = false;
+    if (alive.current) setCount(0);
+  }
+
+  function refresh() {
+    window.electronAPI
+      ?.voiceStatus?.()
+      .then((s) => {
+        const p = s.profiles.find((item) => item.vault_id === v.vault_id);
+        setSaved(p?.samplesCount ?? 0);
+        setStatus(
+          p
+            ? `Assinatura ativa (${p.samplesCount} frases incorporadas)`
+            : 'Nenhuma assinatura de voz salva neste perfil'
+        );
+      })
+      .catch(() => setStatus('Biometria vocal indisponível no momento'));
+  }
+
+  useEffect(() => {
+    alive.current = true;
+    refresh();
+    const r = recorder.current;
+    return () => {
+      alive.current = false;
+      r.cancel();
+      r.lastWavBuffer = null;
+      discard();
+    };
+  }, [v]);
+
+  async function record() {
+    if (capturing.current) return;
+    if (wakeWordService.manualSessionActive) {
+      return setMessage('Encerre a escuta ou o ditado antes de gravar o perfil.');
+    }
+    capturing.current = true;
+    if (!paused.current) wakeWordService.beginEnrollment();
+    paused.current = true;
+    setRecording(true);
+    setMessage('Ouvindo… diga uma frase de 3 a 5 segundos.');
+    const r = recorder.current;
+    let finishing = false;
+
+    async function finish() {
+      if (!capturing.current || finishing) return;
+      finishing = true;
+      try {
+        await r.stop();
+        const wav = r.lastWavBuffer;
+        r.lastWavBuffer = null;
+        if (!alive.current) return;
+        if (!wav || r.speechMs < 1000 || wav.byteLength < 32044 || wav.byteLength > 960044) {
+          if (wav) new Uint8Array(wav).fill(0);
+          setMessage('Frase não aceita. Fale por 3 a 5 segundos e faça uma pausa.');
+          return;
+        }
+        samples.current.push(wav);
+        setCount(samples.current.length);
+        if (samples.current.length < 3) {
+          setMessage('Frase capturada. Grave a próxima quando estiver pronto.');
+          return;
+        }
+        setMessage('Salvando assinatura vocal…');
+        const res = await window.electronAPI?.enrollVault?.(v.vault_id, v.name, samples.current);
+        if (!alive.current) return;
+        if (!res?.success) {
+          return setMessage((res?.error || 'Cadastro indisponível.') + ' Grave três novas frases.');
+        }
+        setSaved(res.samplesCount ?? 3);
+        setMessage('Assinatura vocal salva em disco. Os áudios foram descartados.');
+        if (v.vault_id === 'owner') onSaved?.();
+        if (vaults.active === v && v.vault_id === 'owner') {
+          memory.syncBiometricProfileAtom({
+            enrolled: true,
+            speaker: v.name,
+            samplesCount: res.samplesCount,
+            engine: res.engine,
+          });
+        }
+        refresh();
+      } catch (err) {
+        setMessage('Falha no cadastro: ' + String(err));
+      } finally {
+        if (samples.current.length === 3) discard();
+        capturing.current = false;
+        setRecording(false);
+      }
+    }
+
+    const ok = await r.start({ onSilenceDetected: finish, onNoSpeech: finish }).catch(() => false);
+    if (!alive.current) r.cancel();
+    else if (!ok) {
+      if (!samples.current.length) discard();
+      capturing.current = false;
+      setRecording(false);
+      setMessage('Microfone indisponível.');
+    }
+  }
+
+  return (
+    <section className={`${card} space-y-2.5`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-white">Reconhecimento de voz</h3>
+        <span className="rounded-full border border-cyan-500/30 bg-cyan-950/60 px-2.5 py-0.5 text-xs text-cyan-200">
+          {saved > 0 ? 'Ativo' : `${count}/3 frases`}
+        </span>
+      </div>
+      <p className="text-[13px] leading-relaxed text-slate-300 break-words">{status}</p>
+      {(!saved || paused.current) && (
+        <p aria-live="polite" className="text-xs text-slate-400 break-words">
+          {paused.current ? 'Escuta do Jarvis pausada · ' : ''}
+          {count}/3 frases capturadas neste lote. A terceira conclui o cadastro.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={btnPrimary} disabled={busy || recording} onClick={record}>
+          {recording
+            ? count === 3
+              ? 'Salvando…'
+              : 'Gravando…'
+            : count === 2
+            ? 'Gravar 3ª frase'
+            : count === 1
+            ? 'Gravar 2ª frase'
+            : saved
+            ? 'Atualizar voz'
+            : 'Gravar 1ª frase'}
+        </button>
+        {paused.current && (
+          <button
+            type="button"
+            className={btn}
+            disabled={recording}
+            onClick={() => {
+              discard();
+              setMessage('Cadastro cancelado. Áudios descartados.');
+            }}
+          >
+            Cancelar
+          </button>
+        )}
+      </div>
+      {message && (
+        <p role="status" className="text-[13px] text-cyan-200 break-words">
+          {message}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function VaultPanel({
+  busy,
+  onClose,
+  setup,
+  initialTab,
+  onSaved,
+}: {
+  setup?: boolean;
+  initialTab?: Tab;
+  onSaved?: () => void;
+  busy: boolean;
+  onClose: () => void;
+}) {
+  useSyncExternalStore(vaults.subscribe, () => vaults.revision);
+  const v = vaults.active;
+  const [page, setPage] = useState<Tab>(initialTab || (setup ? 'Perfil' : 'Memória'));
+  useEffect(() => {
+    if (initialTab) setPage(initialTab);
+  }, [initialTab]);
+  const [q, setQuery] = useState('');
+  const [filter, setFilter] = useState<'' | Kind>('');
+  const [creatingMemory, setCreatingMemory] = useState(false);
+  const [newContent, setNewContent] = useState('');
+  const [newKind, setNewKind] = useState<Kind>('factual');
+  const [confirmDeleteVault, setConfirmDeleteVault] = useState(false);
+  const [config, setConfig] = useState({ ...models });
+  const [guideModel, setGuideModel] = useState<{ provider: string; model: string } | null>(null);
+  const [diagnosis, setDiagnosis] = useState('');
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    if (page !== 'Avançado') return;
+    let active = true;
+    const refresh = () => {
+      window.electronAPI
+        ?.getWindowGuideModel?.()
+        .then((info) => {
+          if (active) setGuideModel(info ?? null);
+        })
+        .catch(() => {
+          if (active) setGuideModel(null);
+        });
+    };
+    refresh();
+    const unsubscribe = window.electronAPI?.onWindowGuideModelChange?.((info) => {
+      if (active) setGuideModel(info);
+    });
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      unsubscribe?.();
+      window.removeEventListener('focus', refresh);
+    };
+  }, [page]);
+
+  const atoms = memory.store.atoms;
+  const behavioralCount = atoms.filter((a) => a.type === 'behavioral').length;
+  const factualCount = atoms.length - behavioralCount;
+  const kb = new Blob([JSON.stringify({ v, ...memory.store })]).size / 1024;
+  const auditEntries = jarvisStreamService.getConsultationAuditLog().slice(-5).reverse();
+
+  const normalizedQuery = q.trim().toLowerCase();
+  const filteredAtoms = atoms
+    .filter(
+      (a) =>
+        (!filter || (a.type || 'factual') === filter) &&
+        (!normalizedQuery ||
+          `${a.v} ${a.title || ''} ${a.k} ${(a.tags || []).join(' ')}`
+            .toLowerCase()
+            .includes(normalizedQuery))
+    )
+    .sort((a, b) => (b.updated_at ?? b.t) - (a.updated_at ?? a.t));
+
+  function changeVault(next: Vault) {
+    jarvisStreamService.activateVault(next);
+    setQuery('');
+    setFilter('');
+    setMsg('');
+    setCreatingMemory(false);
+    setConfirmDeleteVault(false);
+    setPage('Memória');
+  }
+
+  async function removeVault() {
+    const result = await window.electronAPI?.voiceReset?.(v.vault_id).catch(() => null);
+    if (!result?.success) {
+      setConfirmDeleteVault(false);
+      return setMsg('Não foi possível remover a assinatura de voz deste perfil.');
+    }
+    changeVault(vaults.items[0]);
+    chatHistoryService.forget(v.vault_id);
+    vaults.remove(v);
+  }
+
+  function handleCreateMemory(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = newContent.trim();
+    if (!clean) return;
+    const prefix = newKind === 'behavioral' ? 'pref' : 'fato';
+    const key = `${memory.generateSemanticKey(prefix, clean)}_${Date.now().toString(36).slice(-4)}`;
+    memory.upsertAtom(
+      key,
+      clean,
+      newKind === 'behavioral' ? 10 : 8,
+      newKind === 'behavioral' ? 'preferencias' : 'conhecimentos',
+      memory.generateTitle(clean),
+      memory.extractTags(clean),
+      { pinned: true, source: 'explicit' }
+    );
+    const created = memory.store.atoms.find((a) => a.k === key);
+    if (created) {
+      created.type = newKind;
+      created.updated_at = Date.now();
+      memory.commit();
+    }
+    setNewContent('');
+    setCreatingMemory(false);
+    setMsg('Memória adicionada.');
+  }
+
+  if (page === 'Grafo') {
+    return <KnowledgeGraphView key={v.vault_id} onClose={() => setPage('Memória')} />;
+  }
+
+  return (
+    <div className="hud-memory no-drag flex flex-col flex-nowrap h-full gap-3 px-3.5 py-3 text-[13px] text-slate-200 bg-transparent overflow-y-auto overflow-x-hidden min-w-0 w-full">
+      {/* Cabeçalho compacto com seletor de perfil e abas legíveis */}
+      <div className="shrink-0 flex flex-col flex-nowrap gap-2 border-b border-cyan-500/20 pb-2.5 min-w-0 w-full">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <select
+            aria-label="Vault ativo"
+            className={`${field} py-1.5 flex-1 min-w-0`}
+            disabled={busy || !memory.isLoaded}
+            value={v.vault_id}
+            onChange={(e) =>
+              changeVault(vaults.items.find((x) => x.vault_id === e.target.value) || vaults.guest)
+            }
+          >
+            {[...vaults.items, vaults.guest].map((x) => (
+              <option key={x.vault_id} value={x.vault_id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          <span className="rounded-full border border-cyan-500/30 bg-cyan-950/60 px-2 py-0.5 text-[11px] font-medium text-cyan-200">
+            {vaults.source}
+          </span>
+          <button
+            type="button"
+            className={btn}
+            disabled={busy}
+            onClick={() => {
+              setPage('Novo');
+              setMsg('');
+              setConfirmDeleteVault(false);
+            }}
+          >
+            + Perfil
+          </button>
+          <button
+            type="button"
+            className={`${btn} px-2.5`}
+            aria-label="Fechar configurações"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+
+        <nav aria-label="Seções de configurações" className="flex flex-wrap gap-1.5 min-w-0">
+          {(['Memória', 'Perfil', 'Voz do Jarvis', 'Grafo', 'Avançado'] as Tab[]).map((t) => (
+            <button
+              key={t}
+              type="button"
+              className={btnTab(page === t)}
+              onClick={() => {
+                setPage(t);
+                setMsg('');
+                setConfirmDeleteVault(false);
+              }}
+            >
+              {t}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {v === vaults.guest && (
+        <div className="rounded-xl border border-amber-400/35 bg-amber-950/35 px-3 py-2 text-[13px] text-amber-100 break-words">
+          Modo visitante temporário: conversas e memórias não são gravadas em disco.
+        </div>
+      )}
+
+      {(msg || vaults.error) && (
+        <p
+          role="status"
+          className="rounded-lg border border-amber-400/35 bg-amber-950/30 px-3 py-2 text-[13px] text-amber-100 break-words"
+        >
+          {vaults.error || msg}
+        </p>
+      )}
+
+      {/* Aba Memória: leitura prioritária, busca clara, filtros e cards */}
+      {page === 'Memória' && (
+        <div className="shrink-0 flex flex-col flex-nowrap gap-3 min-w-0 w-full">
+          <div className={`${card} flex flex-wrap items-center justify-between gap-2`}>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white break-words">
+                {atoms.length === 1 ? '1 memória salva' : `${atoms.length} memórias salvas`}
+              </p>
+              <p className="text-xs text-slate-300 mt-0.5 break-words">
+                {factualCount} {factualCount === 1 ? 'fato' : 'fatos'} · {behavioralCount}{' '}
+                {behavioralCount === 1 ? 'preferência' : 'preferências'}
+              </p>
+            </div>
+            <button
+              type="button"
+              className={btnPrimary}
+              disabled={busy || !memory.isLoaded}
+              onClick={() => {
+                setCreatingMemory((prev) => !prev);
+                setMsg('');
+              }}
+            >
+              {creatingMemory ? 'Fechar' : '+ Nova memória'}
+            </button>
+          </div>
+
+          {creatingMemory && (
+            <form onSubmit={handleCreateMemory} className={`${card} space-y-2.5`}>
+              <label className="block text-xs font-medium text-cyan-200">
+                O que o Jarvis deve lembrar?
+              </label>
+              <textarea
+                className={`${field} w-full leading-relaxed`}
+                rows={3}
+                maxLength={400}
+                placeholder="Ex.: Prefiro chá de hortelã sem açúcar."
+                value={newContent}
+                onChange={(e) => setNewContent(e.target.value)}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Tipo da memória"
+                  className={field}
+                  value={newKind}
+                  onChange={(e) => setNewKind(e.target.value as Kind)}
+                >
+                  <option value="factual">Fato</option>
+                  <option value="behavioral">Preferência</option>
+                </select>
+                <div className="flex-1" />
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={() => {
+                    setCreatingMemory(false);
+                    setNewContent('');
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button type="submit" className={btnPrimary} disabled={!newContent.trim()}>
+                  Salvar
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Busca e filtros fáceis de achar */}
+          <div className="flex flex-col flex-nowrap gap-2 min-w-0 w-full">
+            <div className="flex flex-wrap gap-2 items-center min-w-0">
+              <input
+                className={`${field} flex-1 min-w-0`}
+                placeholder="Buscar na memória…"
+                aria-label="Buscar na memória"
+                value={q}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {q && (
+                <button type="button" className={btn} onClick={() => setQuery('')}>
+                  Limpar
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filtrar memórias">
+              {([
+                ['', 'Todas'],
+                ['factual', 'Fatos'],
+                ['behavioral', 'Preferências'],
+              ] as Array<['' | Kind, string]>).map(([val, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={filter === val}
+                  className={btnTab(filter === val)}
+                  onClick={() => setFilter(val)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {!atoms.length && (
+            <div className={`${card} text-center text-slate-300 py-6`}>
+              <p className="text-sm font-medium text-slate-200">Nenhuma memória registrada ainda.</p>
+              <p className="text-xs text-slate-400 mt-1">
+                Use “+ Nova memória” para adicionar fatos ou preferências deste perfil.
+              </p>
+            </div>
+          )}
+
+          {atoms.length > 0 && filteredAtoms.length === 0 && (
+            <div className={`${card} text-slate-300 text-center py-5`}>
+              Nenhum registro corresponde ao filtro atual.
+            </div>
+          )}
+
+          <div className="flex flex-col flex-nowrap gap-2.5 min-w-0 w-full">
+            {filteredAtoms.map((a) => (
+              <MemoryRecordCard key={v.vault_id + a.k + (a.updated_at ?? a.t)} a={a} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Aba Perfil e criação de Novo Perfil */}
+      {(page === 'Novo' || (page === 'Perfil' && v !== vaults.guest)) && (
+        <form
+          key={page + v.vault_id}
+          className={`${card} space-y-3`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            const name = String(f.get('name')).trim();
+            const description = String(f.get('description')).trim();
+            if (!name) return;
+            if (page === 'Novo') {
+              changeVault(vaults.create(name, description));
+              setPage('Perfil');
+            } else {
+              Object.assign(v, {
+                name,
+                description,
+                persona: String(f.get('persona') || '').trim(),
+              });
+              memory.commit();
+              setMsg('Perfil e preferências salvos.');
+            }
+          }}
+        >
+          <h3 className="text-sm font-semibold text-white">
+            {page === 'Novo' ? 'Criar novo perfil' : 'Identidade e estilo'}
+          </h3>
+          {setup && page === 'Perfil' && v.vault_id === 'owner' && (
+            <p className="text-[13px] leading-relaxed text-cyan-100 break-words">
+              Primeiro proprietário · Informe seu nome, estilo desejado e grave três frases logo
+              abaixo. Apenas a assinatura vocal é mantida.
+            </p>
+          )}
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-slate-300">Nome</span>
+            <input
+              className={`${field} w-full`}
+              name="name"
+              placeholder="Nome da pessoa"
+              required
+              maxLength={60}
+              defaultValue={page === 'Perfil' ? v.name : ''}
+            />
+          </label>
+          {page === 'Perfil' && (
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-300">
+                Estilo de resposta / Persona
+              </span>
+              <textarea
+                name="persona"
+                className={`${field} w-full leading-relaxed`}
+                rows={3}
+                maxLength={1500}
+                defaultValue={v.persona || ''}
+                placeholder="Idioma, tom, formalidade e preferências de fala"
+              />
+            </label>
+          )}
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-slate-300">
+              Contexto sobre você (opcional)
+            </span>
+            <textarea
+              name="description"
+              className={`${field} w-full leading-relaxed`}
+              rows={2}
+              placeholder="Informações breves úteis para personalizar as respostas"
+              maxLength={900}
+              defaultValue={page === 'Perfil' ? v.description : ''}
+            />
+          </label>
+          <div className="flex flex-wrap gap-2 items-center">
+            <button
+              type="submit"
+              disabled={busy || !memory.isLoaded}
+              className={btnPrimary}
+            >
+              {page === 'Novo' ? 'Criar perfil' : 'Salvar alterações'}
+            </button>
+            {page === 'Perfil' && v.vault_id !== 'owner' && !confirmDeleteVault && (
+              <button
+                type="button"
+                disabled={busy}
+                className={btnDanger}
+                onClick={() => setConfirmDeleteVault(true)}
+              >
+                Excluir perfil
+              </button>
+            )}
+            {page === 'Perfil' && v.vault_id !== 'owner' && confirmDeleteVault && (
+              <div className="flex flex-wrap gap-2 items-center">
+                <span className="text-xs text-rose-200 break-words">
+                  Excluir {v.name} e suas memórias?
+                </span>
+                <button type="button" className={btnDanger} disabled={busy} onClick={removeVault}>
+                  Confirmar
+                </button>
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={() => setConfirmDeleteVault(false)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            )}
+          </div>
+          {page === 'Perfil' && (
+            <details className="border-t border-cyan-500/20 pt-2 text-xs text-slate-300">
+              <summary className="cursor-pointer font-medium text-cyan-200 hover:text-cyan-100">
+                Ver persona ativa e vocabulário recente
+              </summary>
+              <div className="mt-2 space-y-2 break-words whitespace-pre-wrap">
+                <p>{assistantPersona()}</p>
+                <p className="text-slate-400">
+                  Vocabulário recente: {vocabulary().join(', ') || 'Sem termos recorrentes ainda'}
+                </p>
+                {v.core_profile && <p className="text-slate-400">{v.core_profile}</p>}
+              </div>
+            </details>
+          )}
+        </form>
+      )}
+
+      {page === 'Perfil' && v === vaults.guest && (
+        <div className={`${card} text-slate-300`}>
+          Visitantes não possuem assinatura vocal nem edição de perfil permanente.
+        </div>
+      )}
+
+      {page === 'Perfil' && v !== vaults.guest && (
+        <VoiceCard onSaved={onSaved} key={v.vault_id} v={v} busy={busy} />
+      )}
+
+      {/* Aba Voz do Jarvis: perfis de TTS, Voz principal, Fallback opcional e Testar voz */}
+      {page === 'Voz do Jarvis' && <JarvisVoiceSettings busy={busy} />}
+
+      {/* Aba Avançado: percentuais, consolidação, modelos e diagnóstico técnico */}
+      {page === 'Avançado' && (
+        <div className="shrink-0 flex flex-col flex-nowrap gap-3 min-w-0 w-full">
+          <section className={`${card} space-y-2`}>
+            <h3 className="text-sm font-semibold text-white">Armazenamento e consolidação</h3>
+            <div className="grid grid-cols-1 gap-1.5 text-[13px] text-slate-300">
+              <p className="break-words">
+                Uso estimado: <strong className="text-white">{kb.toFixed(1)} KB</strong> · Perfil{' '}
+                ~{Math.ceil(v.core_profile.length / 4)} tokens
+              </p>
+              <p className="break-words">Última consolidação: {fmtDate(v.consolidated)}</p>
+              {decision.vault === v.vault_id && (
+                <p className="break-words">
+                  Última rota:{' '}
+                  <span className="rounded bg-cyan-950 px-1.5 py-0.5 text-cyan-200 border border-cyan-500/30">
+                    {routes[decision.route]}
+                  </span>{' '}
+                  {decision.status ? `· ${decision.status}` : ''}
+                  {decision.reason ? ` — ${decision.reason}` : ''}
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section className={`${card} space-y-2`}>
+            <h3 className="text-sm font-semibold text-white">Etapas de consulta recentes</h3>
+            {auditEntries.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                Nenhuma consulta registrada nesta sessão ainda.
+              </p>
+            ) : (
+              <ul className="space-y-1.5 text-xs text-slate-300">
+                {auditEntries.map((entry) => (
+                  <li
+                    key={`${entry.turnId}-${entry.timestamp}`}
+                    className="rounded-lg border border-cyan-500/15 bg-[#021226]/70 px-2.5 py-1.5 break-words"
+                  >
+                    <span className="text-cyan-200 font-medium">
+                      #{entry.turnId} {entry.channel.toUpperCase()}
+                    </span>{' '}
+                    · {entry.stages.map((s) => stageLabel[s] || s).join(' → ')} ·{' '}
+                    {entry.counts.memoryHits}/{entry.counts.totalAtoms} registros
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className={`${card} space-y-2.5`}>
+            <h3 className="text-sm font-semibold text-white">Modelos por função</h3>
+            <p className="text-xs text-slate-400 break-words">
+              Use o ID do OpenRouter ou o prefixo <code className="text-cyan-200">nim:</code> para
+              NVIDIA. Em branco, o JARVIS usa o padrão configurado.
+            </p>
+            {guideModel && (
+              <p className="text-xs text-cyan-200 break-words">
+                Visão do Guia Visual · Em uso: {guideModel.provider} / {guideModel.model}
+              </p>
+            )}
+            <div className="space-y-2">
+              {(Object.keys(roles) as Array<keyof typeof roles>).map((k) => (
+                <label key={k} className="flex flex-col gap-1 min-w-0">
+                  <span className="text-xs font-medium text-slate-300">{roles[k]}</span>
+                  <input
+                    className={`${field} w-full`}
+                    placeholder={k === 'heavy' ? 'Modelo principal configurado' : 'Automático · rápido'}
+                    value={config[k]}
+                    onChange={(e) => setConfig({ ...config, [k]: e.target.value })}
+                  />
+                </label>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={btnPrimary}
+              onClick={() => {
+                localStorage.setItem('jarvis.models', JSON.stringify(config));
+                Object.assign(models, config);
+                setMsg('Modelos salvos.');
+              }}
+            >
+              Salvar modelos
+            </button>
+          </section>
+
+          <section className={`${card} space-y-2`}>
+            <h3 className="text-sm font-semibold text-white">Diagnóstico de voz local</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={btn}
+                disabled={diagnosis === 'Verificando…'}
+                onClick={async () => {
+                  setDiagnosis('Verificando…');
+                  try {
+                    setDiagnosis(
+                      (await window.electronAPI?.checkWhisper?.()) ||
+                        'Reinicie o Jarvis para atualizar.'
+                    );
+                  } catch (err) {
+                    setDiagnosis(String(err));
+                  }
+                }}
+              >
+                Verificar e iniciar Whisper
+              </button>
+              {diagnosis && (
+                <span className="text-xs text-cyan-200 break-words">{diagnosis}</span>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MemoryRecordCard({ a }: { a: MemoryAtom }) {
+  const [editing, setEditing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [content, setContent] = useState(a.v);
+  const [type, setType] = useState<Kind>(a.type || 'factual');
+  const displayType: Kind = a.type || 'factual';
+
+  function handleSave() {
+    const clean = content.trim();
+    if (!clean) return;
+    const now = Date.now();
+    Object.assign(a, {
+      v: clean,
+      content: clean,
+      type,
+      source: 'explicit',
+      confidence: 1,
+      t: now,
+      updated_at: now,
+      title: memory.generateTitle(clean),
+      tags: memory.extractTags(clean),
+    });
+    memory.commit();
+    setEditing(false);
+  }
+
+  return (
+    <article className={`${card} space-y-2.5`}>
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        {editing ? (
+          <select
+            aria-label="Tipo do registro"
+            className={`${field} py-1`}
+            value={type}
+            onChange={(e) => setType(e.target.value as Kind)}
+          >
+            <option value="factual">Fato</option>
+            <option value="behavioral">Preferência</option>
+          </select>
+        ) : (
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
+              displayType === 'behavioral'
+                ? 'border-cyan-400/45 bg-cyan-500/15 text-cyan-100'
+                : 'border-slate-500/40 bg-slate-800/70 text-slate-200'
+            }`}
+          >
+            {kindLabel[displayType]}
+          </span>
+        )}
+        {a.pinned && !editing && (
+          <span className="rounded-full border border-emerald-400/35 bg-emerald-950/50 px-2 py-0.5 text-[11px] text-emerald-200">
+            Fixada
+          </span>
+        )}
+        <div className="flex-1 min-w-0" />
+        {!editing && !confirmDelete && (
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              className={btn}
+              onClick={() => {
+                setContent(a.v);
+                setType(a.type || 'factual');
+                setEditing(true);
+              }}
+            >
+              Editar
+            </button>
+            <button
+              type="button"
+              className={btnDanger}
+              onClick={() => setConfirmDelete(true)}
+            >
+              Excluir
+            </button>
+          </div>
+        )}
+        {editing && (
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" className={btnPrimary} onClick={handleSave}>
+              Salvar
+            </button>
+            <button
+              type="button"
+              className={btn}
+              onClick={() => {
+                setContent(a.v);
+                setType(a.type || 'factual');
+                setEditing(false);
+              }}
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+        {confirmDelete && !editing && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-rose-200">Remover?</span>
+            <button
+              type="button"
+              className={btnDanger}
+              onClick={() => memory.deleteAtom(a.k)}
+            >
+              Confirmar
+            </button>
+            <button
+              type="button"
+              className={btn}
+              onClick={() => setConfirmDelete(false)}
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+      </div>
+
+      {editing ? (
+        <textarea
+          aria-label="Texto da memória"
+          className={`${field} w-full leading-relaxed`}
+          rows={3}
+          value={content}
+          maxLength={400}
+          onChange={(e) => setContent(e.target.value)}
+        />
+      ) : (
+        <p className="text-sm leading-relaxed text-[#eef6ff] break-words [overflow-wrap:anywhere]">
+          {a.v}
+        </p>
+      )}
+
+      <details className="border-t border-cyan-500/15 pt-1.5 text-xs text-slate-400">
+        <summary className="cursor-pointer select-none hover:text-cyan-200">
+          Ver detalhes técnicos
+        </summary>
+        <div className="mt-1.5 space-y-1 break-words [overflow-wrap:anywhere]">
+          <p>
+            Origem: {sourceLabel[a.source || ''] || a.source || '—'} · Confiança:{' '}
+            {Math.round((a.confidence ?? 0) * 100)}% · Peso: {a.w ?? '—'}
+          </p>
+          <p>Chave: {a.k}</p>
+          <p>
+            Criado em: {fmtDate(a.created_at)} · Atualizado em: {fmtDate(a.updated_at ?? a.t)}
+          </p>
+          <p>Último acesso: {fmtDate(a.last_accessed_at)}</p>
+        </div>
+      </details>
+    </article>
+  );
+}

@@ -1,7 +1,11 @@
 /**
  * Testes Unitários: Máquina de Estados VAD do Sentinela de Wake Word (Etapa 4.3 - A1)
  */
-import { SentinelVADStateMachine } from '../../src/services/wakeWordService';
+import {
+  AMBIENT_LISTENING_CONFIG,
+  getAmbientTranscriptionWindowMs,
+  SentinelVADStateMachine,
+} from '../../src/services/wakeWordService';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -128,6 +132,55 @@ async function runTests() {
 
   assert(validDuration === null, 'Som muito longo NÃO dispara envio para API');
   assert(discardedReason === 'longo', 'Som longo é descartado localmente com motivo="longo"');
+
+  // TESTE 4: Configuração ambiente aceita fala longa e não corta pausas naturais
+  console.log('\n--- TESTE 4: Escuta ambiente preserva fala longa e pausa natural ---');
+  validDuration = null;
+  discardedReason = null;
+
+  const ambientVad = new SentinelVADStateMachine(
+    {
+      onSpeechValid: (dur) => {
+        validDuration = dur;
+      },
+      onDiscard: (dur, motivo) => {
+        discardedReason = motivo;
+      },
+    },
+    {
+      maxSpeechMs: AMBIENT_LISTENING_CONFIG.maxSpeechMs,
+      hysteresisMs: AMBIENT_LISTENING_CONFIG.hysteresisMs,
+      debounceMs: AMBIENT_LISTENING_CONFIG.debounceMs,
+    }
+  );
+
+  currentTime = 30000;
+  ambientVad.processFrame(40, currentTime); // início da fala
+  currentTime += 1000;
+  ambientVad.processFrame(40, currentTime);
+  currentTime += 500;
+  ambientVad.processFrame(4, currentTime); // pausa de 500ms < histerese de 700ms
+  assert(ambientVad.hasSpokenInSentinel === true, 'Pausa natural de 500ms não encerra o enunciado');
+  assert(validDuration === null, 'Pausa natural ainda não dispara transcrição');
+
+  currentTime += 500;
+  ambientVad.processFrame(40, currentTime); // fala retomada
+  currentTime += 11000;
+  ambientVad.processFrame(40, currentTime); // 13s desde o início, incluindo a pausa
+  currentTime += 700;
+  ambientVad.processFrame(2, currentTime);
+  await new Promise((r) => setTimeout(r, 250));
+
+  assert(validDuration === 13000, 'Enunciado ambiente de 13s é aceito sem descarte por duração');
+  assert(discardedReason === null, 'Fala longa válida não gera descarte');
+  assert(
+    getAmbientTranscriptionWindowMs(13000) === 14600,
+    'Janela de 13s inclui 1600ms de margem para pre-roll e silêncio final'
+  );
+  assert(
+    getAmbientTranscriptionWindowMs(60000) === 20000,
+    'Janela nunca excede os 20s disponíveis no ring buffer'
+  );
 
   console.log('\n============================================================');
   console.log('🎉 TODOS OS TESTES DA MÁQUINA DE ESTADOS VAD (A1) PASSARAM!');

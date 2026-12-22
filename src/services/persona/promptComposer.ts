@@ -8,6 +8,7 @@ import { notesPolicyModule } from './notesPolicy.js';
 import { devModeModule } from './devMode.js';
 import { limitsPolicyModule } from './limitsPolicy.js';
 import { toolRegistry } from '../toolRegistry.js';
+import { backgroundTaskRunner } from '../backgroundTaskRunner.js';
 
 export class PromptComposer {
   private static instance: PromptComposer;
@@ -36,26 +37,11 @@ export class PromptComposer {
     return [...this.staticModules];
   }
 
-  /**
-   * Constrói e formata a regra de saudação temporal e condicional
-   */
-  public buildGreetingRule(isSessionStart: boolean, currentTimeStr: string, periodDescription: string, greeting: string): string {
-    if (isSessionStart) {
-      return (
-        `INÍCIO DE SESSÃO (ABERTURA ÚNICA): Você está iniciando a sessão com o usuário. Inicie sua fala OBRIGATORIAMENTE com "${greeting}, senhor." (horário atual: ${currentTimeStr}, período: ${periodDescription}). ` +
-        `Em seguida, consulte e resuma a situação da sua agenda e compromissos com base nos dados reais em [AGENDA E LEMBRETES PENDENTES] ou nas instruções da mensagem (quantos compromissos tem, lembretes e qual o próximo agendado). ` +
-        `Se não houver compromissos nem lembretes pendentes, informe isso de maneira breve e natural. ` +
-        `Consulte também em [MEM] por foco_atual e tarefa_pendente caso disponíveis. Mantenha a resposta completa, prestativa e elegante em 2 a 3 frases no estilo britânico formal, apresentando a agenda e se colocando à disposição.`
-      );
-    }
-
-    return (
-      `INTERAÇÕES NORMAIS (RESPOSTA DIRETA): Responda DIRETAMENTE ao que o usuário pediu ou perguntou, SEM saudações temporais ("Bom dia", "Boa tarde", "Boa noite"). ` +
-      `NUNCA adicione saudações temporais nem cumprimentos no início de perguntas comuns, cálculos, horas ou comandos (exemplo: ao perguntar as horas, responda diretamente "São X horas e Y minutos, senhor.", NUNCA diga "Boa noite, senhor. São..."). ` +
-      `NÃO repita o resumo da agenda nem compromissos em conversas normais, exceto quando o usuário perguntar explicitamente sobre eles. ` +
-      `Se o usuário fizer um cumprimento casual (ex: 'olá', 'oi'), responda de forma breve e cortês (ex: 'Olá, senhor. Em que posso ajudar?'), sem listar a agenda. ` +
-      `Se o usuário usar explicitamente uma saudação temporal ('bom dia', 'boa tarde', 'boa noite'), retribua educadamente com a saudação correta do horário ("${greeting}, senhor."), sem listar a agenda nem compromissos.`
-    );
+  public buildGreetingRule(isSessionStart: boolean, continuing: boolean) {
+    if (isSessionStart) return 'Abertura do aplicativo. Siga apenas a preferência de início configurada e os dados fornecidos.';
+    return continuing
+      ? 'Conversa em andamento. Continue do ponto atual, responda diretamente e dê prioridade à correção mais recente. Se faltar contexto, peça esclarecimento.'
+      : 'Responda ao pedido atual. Cumprimente naturalmente se o usuário iniciar uma conversa social.';
   }
 
   /**
@@ -83,18 +69,11 @@ export class PromptComposer {
     const currentTimeStr = options.currentTimeStr || now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const currentDateStr = options.currentDateStr || now.toLocaleDateString('pt-BR');
 
-    let greeting = options.greeting || 'Boa noite';
-    let periodDescription = options.periodDescription || 'noite / madrugada (18:00 às 05:59)';
-    if (currentHour >= 6 && currentHour < 12) {
-      greeting = 'Bom dia';
-      periodDescription = 'manhã (06:00 às 11:59)';
-    } else if (currentHour >= 12 && currentHour < 18) {
-      greeting = 'Boa tarde';
-      periodDescription = 'tarde (12:00 às 17:59)';
-    }
+    const periodDescription = options.periodDescription || (currentHour < 6 ? 'madrugada' :
+      currentHour < 12 ? 'manhã' : currentHour < 18 ? 'tarde' : 'noite');
 
     const isSessionStart = options.isSessionStart ?? userText.trim().startsWith('[SISTEMA: INÍCIO DE SESSÃO]');
-    const greetingRule = this.buildGreetingRule(isSessionStart, currentTimeStr, periodDescription, greeting);
+    const greetingRule = this.buildGreetingRule(isSessionStart, Boolean(options.continuing));
 
     // 1. Módulos Estáticos
     const moduleBreakdown: Record<string, { chars: number; budget: number; priority: number }> = {};
@@ -125,12 +104,14 @@ export class PromptComposer {
     // 3. Regras Operacionais e Comportamentais
     const operationalRules = [
       greetingRule,
-      "HORÁRIOS: NUNCA invente horários. Extraia os valores EXATOS do [HORÁRIO LOCAL DO SISTEMA]. NUNCA use formato 'HH:MM'. Escreva como se fala por extenso (ex: 'São 4 horas e 20 minutos, senhor').",
+      'HORÁRIOS: use os valores exatos do horário local do sistema.',
       'DIAGNÓSTICO E LOGS: Quando o Senhor questionar sobre erros, falhas do sistema, status operacional ou logs, acione diagnose_last_failure, runtime_status ou read_logs. Responda em 1 ou 2 frases elegantes com a causa provável e a solução.',
+      'Use list_directory para listagens e search_files para busca por nome apenas no painel local. Não use read_file para abrir um aplicativo ou localizar arquivos. run_shell_command está desativado. Nunca simule um resultado ou envio.',
       'CONSULTAS E PESQUISAS: Quando houver [RESULTADO DA AÇÃO DO SISTEMA], os dados JÁ foram obtidos. Entregue os fatos diretamente na mesma resposta em 1 a 2 frases. NUNCA diga "vou consultar" ou "estou pesquisando".',
-      'IMAGENS: Ao pedir fotos ou imagens de algo visual, use [[ACTION:search_images, query:"termo", count:6]]. O painel abrirá ao lado do Orbe. Na fala diga apenas: "Aqui estão algumas imagens, senhor."',
-      'MEMÓRIA: Use os fatos em [MEM]. Grave novos fatos com save_memory apenas quando o Senhor pedir explicitamente para lembrar/anotar.',
+      'IMAGENS: Ao pedir fotos ou imagens de algo visual, use [[ACTION:search_images, query:"termo", count:6]]. O painel abrirá ao lado do Orbe. Informe o resultado brevemente.',
+      'MEMÓRIA: Use os fatos em [CONTEXTO DA MEMÓRIA]. Grave novos fatos com save_memory apenas quando o Senhor pedir explicitamente para lembrar/anotar.',
       'SPOTIFY: Controle reprodução apenas quando solicitado pelo Senhor.',
+      options.textOnly ? '' : 'Na voz, explique o conceito sem recitar código. Ofereça salvá-lo nas Notas se for extenso.',
       options.rule ? `[REGRA DO USUÁRIO]: ${options.rule}.` : '',
     ].filter(Boolean).join(' ');
 
@@ -163,11 +144,15 @@ export class PromptComposer {
         : `[PESQUISAS DA SESSÃO ATUAL]: ${scratch}`;
     }
 
+    const checkpointBlock = options.checkpointBlock ?? backgroundTaskRunner.buildCheckpointPromptBlock();
+
     const dynParts = [
       timeTag,
       safeReminders,
+      options.knowledgeContext ? `[CONHECIMENTO TÉCNICO VERIFICADO DO SISTEMA]:\n${options.knowledgeContext}` : '',
       options.memoryBlock,
       safeAction,
+      checkpointBlock,
       options.interruptionBlock,
     ].filter(Boolean);
 

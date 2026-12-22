@@ -117,7 +117,16 @@ async function runSpeakerAuthTests() {
     assert(statusBefore.ownerEnrolled === false, 'ownerEnrolled é false antes de cadastrar');
     const verifyBootstrap = await engine.verifySpeaker(wavSenhorA);
     assert(verifyBootstrap.ownerEnrolled === false, 'verifySpeaker reporta ownerEnrolled false em bootstrap');
-    assert(verifyBootstrap.verified === true, 'verifySpeaker opera em modo permissivo se nenhum perfil cadastrado');
+    assert(!verifyBootstrap.verified && !verifyBootstrap.vault_id, 'Sem cadastro a voz permanece visitante');
+
+    const batch = [150,151,152].map(hz=>createSyntheticWav(hz,1800));
+    const saved = await engine.enrollMultipleSamples(batch,'Teste','owner',undefined,'owner');
+    assert(saved.success, saved.error || 'Três amostras aceitas');
+    const restarted = new SpeakerAuthEngine(tmpDir);
+    const status = restarted.getVoiceStatus();
+    assert(status.ownerEnrolled && status.profilesCount===1 && status.profiles[0].samplesCount===3, 'Assinatura com três amostras persiste após reinício');
+    assert((await restarted.verifySpeaker(batch[0])).verified,'Reconhece o proprietário após reinício');
+    engine.resetVoiceprints();
 
     // Cadastro do Senhor
     const enrollRes = await engine.enrollVoiceSample(wavSenhorA, 'Senhor', 'owner');
@@ -131,6 +140,7 @@ async function runSpeakerAuthTests() {
 
     // Verificação de locutor legítimo
     const verifySenhor = await engine.verifySpeaker(wavSenhorB);
+    assert(verifySenhor.vault_id === 'owner', 'Perfil principal vinculado');
     assert(verifySenhor.verified === true, `Locutor legítimo verificado com sucesso (score: ${verifySenhor.score})`);
     assert(verifySenhor.speaker === 'Senhor', 'Nome do locutor identificado é "Senhor"');
     assert(verifySenhor.score >= 0.78, 'Score de similaridade atende ao limiar padrão de 0.78');
@@ -139,6 +149,14 @@ async function runSpeakerAuthTests() {
     const verifyImpostor = await engine.verifySpeaker(wavImpostor);
     assert(verifyImpostor.verified === false, `Impostor bloqueado com sucesso (score: ${verifyImpostor.score})`);
     assert(verifyImpostor.score < 0.78, 'Score do impostor é inferior ao limiar');
+
+    const id = 'f4bd83a0-b773-418c-b175-49a16a74fccc';
+    const second = await engine.enrollMultipleSamples([wavImpostor,wavImpostor,wavImpostor],'Outro','guest',undefined,id);
+    assert(second.success && second.profile?.samplesCount === 3, 'Cadastro de três amostras em Vault próprio');
+    const match = await new SpeakerAuthEngine(tmpDir).verifySpeaker(wavImpostor);
+    assert(match.vault_id === id && !match.verified, 'Vínculo persiste sem conceder privilégios de proprietário');
+    const invalid = await engine.enrollMultipleSamples([wavSenhorA,wavImpostor],'Outro','guest',undefined,id);
+    assert(!invalid.success, 'Amostra incompatível rejeitada');
 
     // 5. Quarentena de Arquivo Corrompido e Escrita Atômica
     console.log('[5] Quarentena e Persistência Atômica');

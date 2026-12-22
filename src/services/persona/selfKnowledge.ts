@@ -48,7 +48,9 @@ export class SelfKnowledgeService {
       ],
       operationalStatus: {
         online: runtimeStatus?.online ?? true,
-        activeProvider: runtimeStatus?.activeProvider ?? 'Google Gemini / ElevenLabs',
+        activeProvider:
+          runtimeStatus?.activeProvider ??
+          'NVIDIA NIM MoE (Nemotron 3.5 Super VL 120B / Lightning 30B / Kimi K3.1 Pro / Mistral Large 4), Ouvido Local Parakeet TDT 0.6B v3 INT8, Voz OpenRouter Fish Audio S2.1 Pro Free + Kyutai Pocket TTS Local (portuguese_24l) & Contingência LLM Ollama (gemma4:e2b)',
         degraded: runtimeStatus?.degraded ?? false,
         audioVerified: runtimeStatus?.audioVerified ?? true,
       },

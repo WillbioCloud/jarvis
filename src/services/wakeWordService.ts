@@ -1,3 +1,4 @@
+import { vaults } from './vaults';
 /**
  * Serviço de detecção de palavra de ativação contínua em segundo plano ('Jarvis')
  * Suporta Web Speech API com fallback resiliente para Sentinela de Áudio Nativo (Web Audio + Whisper)
@@ -6,16 +7,44 @@
 import { downsampleAndEncodeWav } from './voiceRecorder';
 import { memoryCompressor } from './memoryCompressor';
 import { systemOneClient } from './systemOneClient';
+import { isAnyTtsSpeaking, getLastTtsEndedAt } from './ttsSink';
 
 export interface WakeWordCallbacks {
-  onWakeDetected: (commandRemainder?: string) => void;
+  onWakeDetected: (commandRemainder?: string, speakerVerification?: any) => void;
   onError?: (err: any) => void;
+  interruptionTurn?: () => number | undefined;
+  onCorrection?: (text:string,auth:any,turn:number) => void;
   onAmbientDoubtDetected?: (doubtTranscript: string) => void;   // ETAPA 5
+  onAmbientSpeechObserved?: (transcript: string, speakerVerification?: any) => void; // ETAPA 14
 }
 
 export interface VADEventHandlers {
   onSpeechValid: (durationMs: number) => void;
   onDiscard: (durationMs: number, reason: 'curto' | 'longo') => void;
+}
+
+/**
+ * Configuração exclusiva da escuta ambiente. Os padrões da máquina de VAD permanecem
+ * inalterados para não afetar outros fluxos.
+ *
+ * O callback ocorre ~900ms após a última fala (histerese + debounce). A margem de
+ * 1600ms, portanto, preserva aproximadamente 700ms de áudio anterior ao início
+ * detectado, evitando cortar a primeira sílaba.
+ */
+export const AMBIENT_LISTENING_CONFIG = {
+  ringBufferSeconds: 33,
+  maxSpeechMs: 30000,
+  hysteresisMs: 700,
+  debounceMs: 200,
+  transcriptionPaddingMs: 1600,
+} as const;
+
+export function getAmbientTranscriptionWindowMs(speechDurationMs: number): number {
+  const safeDuration = Number.isFinite(speechDurationMs) ? Math.max(0, speechDurationMs) : 0;
+  return Math.min(
+    AMBIENT_LISTENING_CONFIG.ringBufferSeconds * 1000,
+    Math.max(1200, safeDuration + AMBIENT_LISTENING_CONFIG.transcriptionPaddingMs)
+  );
 }
 
 export class SentinelVADStateMachine {
@@ -57,7 +86,7 @@ export class SentinelVADStateMachine {
         this.silenceTimer = null;
       }
     } else if (this.hasSpoken) {
-      // Histerese de queda: só desce após ~300ms continuamente abaixo do limiar
+      // Histerese de queda: só desce após o período configurado abaixo do limiar.
       // NUNCA zera hasSpoken no primeiro tick baixo!
       if (now - this.lastAboveThresholdTime >= hysteresisMs) {
         const speechDuration = Math.max(0, this.lastAboveThresholdTime - this.speechStartTimestamp);
@@ -96,17 +125,20 @@ export class SentinelVADStateMachine {
 }
 
 /**
- * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas válidas.
- * Aceita o nome só no início do enunciado (até 2 palavras antes), remove "jarbas" e "o"/"ou",
- * e exige comando/resto curto (<= 12 palavras, <= 100 caracteres).
+ * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas válidas
+ * em QUALQUER posição da frase (início, meio ou fim), preservando 100% do texto completo
+ * (predicado + sujeito) e rejeitando citações em 3ª pessoa ou "jarbas".
  */
-export function evaluateWakeWordMatch(transcript: string): { match: boolean; remainder: string } {
-  const punctuationStripped = (transcript || '')
+export function evaluateWakeWordMatch(
+  transcript: string
+): { match: boolean; remainder: string; fullTranscript: string } {
+  const rawTrimmed = (transcript || '').trim();
+  const punctuationStripped = rawTrimmed
     .replace(/[.,!?;:¿¡"'`´~^()\[\]{}<>—–\-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!punctuationStripped) return { match: false, remainder: '' };
+  if (!punctuationStripped) return { match: false, remainder: '', fullTranscript: '' };
 
   const normalized = punctuationStripped
     .normalize('NFD')
@@ -114,52 +146,273 @@ export function evaluateWakeWordMatch(transcript: string): { match: boolean; rem
     .toLowerCase();
 
   const words = normalized.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return { match: false, remainder: '' };
+  if (words.length === 0) return { match: false, remainder: '', fullTranscript: '' };
 
-  // Palavras-chave aceitas (sem "jarbas")
-  const wakeNames = new Set(['jarvis', 'jarves', 'jarve', 'jarviz', 'jervis', 'iarvis', 'yarvis']);
-  const wakeIdx = words.findIndex((w) => wakeNames.has(w));
-
-  // 1. O nome deve estar no início (no máximo 2 palavras antes)
-  if (wakeIdx === -1 || wakeIdx > 2) {
-    return { match: false, remainder: '' };
+  // Limite de tamanho para evitar disparos em monólogos longos
+  if ((words.length > 16 || punctuationStripped.length > 140) && words.at(-1) !== 'jarvis') {
+    return { match: false, remainder: '', fullTranscript: '' };
   }
 
-  // 2. Se houver palavras antes do nome, devem ser saudações válidas (sem "o" nem "ou")
+  // Palavras-chave aceitas (Etapa 14.8: variantes fonéticas em qualquer posição, sem "jarbas")
+  const wakeNames = new Set([
+    'jarvis',
+    'javis',
+    'jarves',
+    'garvis',
+    'jarviz',
+    'diarvis',
+    'jarve',
+    'jervis',
+    'iarvis',
+    'yarvis',
+  ]);
+  // Whisper Small emitted "Djarvis" after a complete question. Only accept
+  // this variant as a final vocative, retaining all third-person checks.
+  const wakeIdx = words.findIndex((w, i) => wakeNames.has(w) ||
+    (w === 'djarvis' && i > 0 && i === words.length - 1));
+  if (wakeIdx === -1) {
+    return { match: false, remainder: '', fullTranscript: '' };
+  }
+
+  // Bloqueia referências em 3ª pessoa ("sobre o Jarvis", "assistente Jarvis", "projeto chamado Jarvis")
+  // e falsos disparos isolados com artigo/conjunção ("o jarvis", "ou jarvis")
   if (wakeIdx > 0) {
-    const prefix = words.slice(0, wakeIdx).join(' ');
-    const allowedPrefixes = ['e ai', 'ei', 'ok', 'ola', 'fala', 'opa', 'bom dia', 'boa tarde', 'boa noite'];
-    if (!allowedPrefixes.includes(prefix)) {
-      return { match: false, remainder: '' };
+    const prevWord = words[wakeIdx - 1];
+    const prevTwo = wakeIdx >= 2 ? `${words[wakeIdx - 2]} ${prevWord}` : '';
+    const thirdPersonPrev = new Set([
+      'assistente',
+      'chamado',
+      'projeto',
+      'sistema',
+      'aplicativo',
+      'programa',
+      'robo',
+      'do',
+      'no',
+      'pelo',
+    ]);
+    if (thirdPersonPrev.has(prevWord)) {
+      return { match: false, remainder: '', fullTranscript: '' };
+    }
+    if (
+      prevTwo === 'sobre o' ||
+      prevTwo === 'com o' ||
+      prevTwo === 'para o' ||
+      prevTwo === 'pro' ||
+      prevTwo === 'de o'
+    ) {
+      return { match: false, remainder: '', fullTranscript: '' };
+    }
+    // "o jarvis" ou "ou jarvis" isolados
+    if ((prevWord === 'o' || prevWord === 'ou') && wakeIdx === 1 && words.length === 2) {
+      return { match: false, remainder: '', fullTranscript: '' };
     }
   }
 
-  // 3. Resto da ordem deve ser curto (<= 12 palavras e <= 100 caracteres)
-  const remainderWords = words.slice(wakeIdx + 1);
-  if (remainderWords.length > 12) {
-    return { match: false, remainder: '' };
-  }
-
   const origTokens = punctuationStripped.split(/\s+/).filter(Boolean);
-  const remainder = origTokens.slice(wakeIdx + 1).join(' ').trim();
-  if (remainder.length > 100) {
-    return { match: false, remainder: '' };
+  const beforeNorm = words.slice(0, wakeIdx).join(' ');
+  const beforeOrig = origTokens.slice(0, wakeIdx).join(' ').trim();
+  const afterOrig = origTokens.slice(wakeIdx + 1).join(' ').trim();
+
+  // Prefixos puramente vocativos (não carregam predicado semântico)
+  const pureVocativePrefixes = new Set(['e ai', 'ei', 'ok', 'ola', 'oi', 'fala', 'opa']);
+  let remainder = '';
+  if (wakeIdx === 0 || pureVocativePrefixes.has(beforeNorm)) {
+    remainder = afterOrig;
+  } else {
+    // Preserva o predicado antes e depois do nome (ex.: "Bom dia, Jarvis", "Que horas são agora, Jarvis?")
+    remainder = [beforeOrig, afterOrig].filter(Boolean).join(' ').trim();
   }
 
-  return { match: true, remainder };
+  return { match: true, remainder, fullTranscript: rawTrimmed };
+}
+
+export function isConversationClosingPhrase(transcript: string): boolean {
+  const normalized = (transcript || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!normalized) return false;
+  return /\b(?:encerrar(?:\s+conversa)?|obrigado[\s,]+pode\s+descansar|pode\s+descansar|ate\s+mais|por\s+hoje\s+e\s+so|tchau\s+jarvis)\b/i.test(
+    normalized
+  );
+}
+
+export function isValidFollowUpUtterance(transcript: string): boolean {
+  const clean = (transcript || '')
+    .replace(/[.,!?;:¿¡"'`´~^()\[\]{}<>—–\-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return true;
+  const single = words[0]
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const allowedSingles = new Set([
+    'sim',
+    'nao',
+    'obrigado',
+    'obrigada',
+    'pode',
+    'claro',
+    'ok',
+    'certo',
+    'beleza',
+    'valeu',
+    'abre',
+    'abra',
+    'continua',
+    'continue',
+    'para',
+    'pare',
+    'explica',
+    'explique',
+    'resume',
+    'resuma',
+    'traduz',
+    'traduza',
+  ]);
+  return allowedSingles.has(single);
 }
 
 export class WakeWordService {
-  public isAssistantSpeaking = false;
+  private _isAssistantSpeaking = false;
+  private assistantStoppedSpeakingAt = 0;
+  public readonly postSpeechCooldownMs = 600;
+  public readonly activeConversationWindowMs = 18000;
+  public activeConversationUntil = 0;
+  public continuousAmbientLearning = true;
+  private passivePausedByRam = false;
   private recognition: any = null;
   private isRunning = false;
   private isPaused = false;
+  private captureEpoch = 0;
+  private enrollment = false;
+  private suspendedByOrbMode = false;
+  private suspendedByManualSession = false;
+  public get manualSessionActive() { return this.suspendedByManualSession; }
+  public get enrollingVoice() { return this.enrollment; }
+  public get isCapturingMicrophone(): boolean {
+    if (!this.mediaStream) return false;
+    return this.mediaStream.getTracks().some((t) => t.readyState === 'live');
+  }
+
+  /**
+   * Bloqueia completamente o sentinela e libera as tracks físicas do microfone
+   * quando o modo Orb está desligado ou sob posse do controlador de sessão manual.
+   */
+  public setOrbModeSuspended(suspended: boolean) {
+    if (this.suspendedByOrbMode === suspended) return;
+    this.suspendedByOrbMode = suspended;
+    this.captureEpoch++;
+    if (suspended) {
+      this.stop();
+    } else if (!this.suspendedByManualSession && !this.enrollment) {
+      this.resume();
+    }
+  }
+
+  public setManualSessionActive(active: boolean) {
+    if (this.suspendedByManualSession === active) return;
+    this.suspendedByManualSession = active;
+    this.captureEpoch++;
+    if (active) {
+      this.stop();
+    } else if (!this.suspendedByOrbMode && !this.enrollment) {
+      this.resume();
+    }
+  }
+
+  public isExternallySuspended(): boolean {
+    return this.enrollment || this.suspendedByOrbMode || this.suspendedByManualSession;
+  }
+
+  public beginEnrollment() {
+    if (this.enrollment) return;
+    this.enrollment = true;
+    this.captureEpoch++;
+    this.stop(); // Release the device, including the native microphone tracks.
+  }
+
+  public endEnrollment() {
+    if (!this.enrollment) return;
+    this.enrollment = false;
+    if (!this.isExternallySuspended()) {
+      this.resume();
+    }
+  }
   private restartTimeout: any = null;
   private callbacks: WakeWordCallbacks | null = null;
   private lastProactiveOfferAt = 0;
 
+  public get isAssistantSpeaking(): boolean {
+    return this._isAssistantSpeaking;
+  }
+
+  public set isAssistantSpeaking(speaking: boolean) {
+    const next = Boolean(speaking);
+    if (this._isAssistantSpeaking && !next) {
+      const now = Date.now();
+      this.assistantStoppedSpeakingAt = now;
+      // Etapa 14.8: Abre janela de conversa natural contínua (18s) após o término da fala do Jarvis
+      this.openActiveConversationWindow(this.activeConversationWindowMs, now);
+    }
+    if (this._isAssistantSpeaking !== next) {
+      this._isAssistantSpeaking = next;
+      // Limpa buffers e VAD na transição de fala para impedir que o eco do alto-falante vire comando
+      this.vad?.reset();
+      this.pcmRingBuffers = [];
+    }
+    if (this.vad) {
+      this.vad.isAssistantSpeaking = next;
+    }
+  }
+
+  public openActiveConversationWindow(
+    durationMs: number = this.activeConversationWindowMs,
+    now: number = Date.now()
+  ): void {
+    this.activeConversationUntil = now + Math.max(0, durationMs);
+  }
+
+  public closeActiveConversationWindow(): void {
+    this.activeConversationUntil = 0;
+  }
+
+  public isInActiveConversationWindow(now: number = Date.now()): boolean {
+    return this.activeConversationUntil > now;
+  }
+
+  public isInAntiEchoWindow(now: number = Date.now()): boolean {
+    if (this._isAssistantSpeaking || isAnyTtsSpeaking()) return true;
+    const lastEnded = Math.max(this.assistantStoppedSpeakingAt, getLastTtsEndedAt());
+    if (lastEnded > 0 && now - lastEnded < this.postSpeechCooldownMs) {
+      return true;
+    }
+    return false;
+  }
+
+  public shouldAllowBargeIn(volume: number, transcript?: string, now: number = Date.now()): boolean {
+    if (this.isInAntiEchoWindow(now)) {
+      if (
+        volume >= 80 &&
+        transcript &&
+        /\b(?:pare|parar|para|espera|espere|interrompa|sil[eê]ncio|cala|basta)\b/i.test(transcript)
+      ) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
   // Sentinela de Áudio Nativo para Electron
-  private useNativeSentinel = false;
+  private conversationMuted = false;
+  public greetingProtected = false;
+  private useNativeSentinel = true;
   private mediaStream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -176,6 +429,7 @@ export class WakeWordService {
 
   public init(callbacks: WakeWordCallbacks) {
     this.callbacks = callbacks;
+    if (this.isExternallySuspended()) return;
     this.isPaused = false;
     this.startListening();
   }
@@ -195,7 +449,7 @@ export class WakeWordService {
   }
 
   public startListening() {
-    if (this.isPaused) return;
+    if (this.isPaused || this.isExternallySuspended()) return;
 
     // Se já estiver usando o Sentinela Nativo de áudio (Electron)
     if (this.useNativeSentinel) {
@@ -236,6 +490,10 @@ export class WakeWordService {
         }
         fullTranscript = fullTranscript.trim();
         if (!fullTranscript) return;
+
+        if (this.isInAntiEchoWindow() && !this.shouldAllowBargeIn(this._lastVolume, fullTranscript)) {
+          return;
+        }
 
         this.evaluateWakeWord(fullTranscript);
       };
@@ -279,26 +537,124 @@ export class WakeWordService {
   }
 
   /**
-   * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas
+   * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas.
+   * Etapa 14.8: Preserva 100% da frase completa (predicado + sujeito) ao enviar para o LLM.
    */
-  public evaluateWakeWord(transcript: string): boolean {
-    const { match, remainder } = evaluateWakeWordMatch(transcript);
+  public evaluateWakeWord(transcript: string, speakerVerification?: any): boolean {
+    const { match, remainder, fullTranscript } = evaluateWakeWordMatch(transcript);
     if (match) {
       console.log(`[WakeWord] Palavra-chave detectada (${transcript.length} chars)`);
       this.playWakeChime();
 
       if (this.callbacks?.onWakeDetected) {
-        this.callbacks.onWakeDetected(remainder);
+        // Se há predicado além do vocativo, envia a frase completa (100% preservada); se foi só "Jarvis", envia ''
+        const commandToDispatch = remainder ? fullTranscript : '';
+        this.callbacks.onWakeDetected(commandToDispatch, speakerVerification);
       }
       return true;
     }
     return false;
   }
 
+  public isPassiveListeningPaused(): boolean {
+    return this.passivePausedByRam;
+  }
+
+  /**
+   * Atualiza o estado do Guarda Automático de RAM (Etapa 14.8):
+   * Pausa transcrição passiva de ambiente em >= WAKEWORD_RAM_GUARD_PERCENT (padrão 94%).
+   */
+  public async refreshRamGuardState(): Promise<boolean> {
+    try {
+      const api = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
+      if (typeof api?.shouldPausePassiveListening === 'function') {
+        const res = await api.shouldPausePassiveListening();
+        const nextPaused = typeof res === 'boolean' ? res : Boolean(res?.paused);
+        const pauseTh = res?.pauseThreshold ?? 94;
+        const resumeTh = res?.resumeThreshold ?? Math.max(40, pauseTh - 6);
+        if (nextPaused && !this.passivePausedByRam) {
+          this.passivePausedByRam = true;
+          console.warn(
+            `[WakeWord RAM Guard] RAM >= ${pauseTh}% (${res?.ramUsagePercent ?? `>=${pauseTh}`}%) — transcrição passiva pausada (mantendo apenas VAD leve / wake word).`
+          );
+        } else if (!nextPaused && this.passivePausedByRam) {
+          this.passivePausedByRam = false;
+          console.log(
+            `[WakeWord RAM Guard] RAM < ${resumeTh}% (${res?.ramUsagePercent ?? `<${resumeTh}`}%) — transcrição passiva de ambiente retomada.`
+          );
+        }
+      }
+    } catch {}
+    return this.passivePausedByRam;
+  }
+
+  /**
+   * Processa uma transcrição ambiente:
+   * 1. Verifica wake word "Jarvis" em qualquer posição da frase;
+   * 2. Se dentro da janela de conversa contínua (18s pós-fala), envia follow-ups diretamente sem exigir "Jarvis";
+   * 3. Caso contrário, envia para o funil passivo em RAM (se RAM abaixo do teto).
+   */
+  public async handleAmbientTranscript(
+    transcript: string,
+    speakerVerification?: any,
+    now: number = Date.now()
+  ): Promise<{ isWake: boolean; ingestedPassively: boolean; isFollowUp?: boolean; conversationClosed?: boolean }> {
+    if (speakerVerification?.vault_id === 'owner' && vaults.active.vault_id === 'owner' && speakerVerification?.householdVoiceSummary) {
+      try {
+        memoryCompressor.syncHouseholdVoicesHypothesis(speakerVerification.householdVoiceSummary);
+      } catch {}
+    }
+
+    if (isConversationClosingPhrase(transcript)) {
+      this.conversationMuted = true;
+      this.closeActiveConversationWindow();
+      return {isWake:false, ingestedPassively:false, conversationClosed:true};
+    }
+    const isWake = this.evaluateWakeWord(transcript, speakerVerification);
+    if (isWake) {
+      this.conversationMuted = false;
+      return { isWake: true, ingestedPassively: false, isFollowUp: false };
+    }
+
+    // Etapa 14.8: Janela de conversa natural contínua (18s após término da fala do Jarvis)
+    if (!this.conversationMuted && this.isInActiveConversationWindow(now)) {
+      if (isConversationClosingPhrase(transcript)) {
+        this.closeActiveConversationWindow();
+        console.log('[WakeWord] Janela de conversa contínua encerrada pelo usuário.');
+        return { isWake: false, ingestedPassively: false, isFollowUp: false, conversationClosed: true };
+      }
+
+      if (isValidFollowUpUtterance(transcript)) {
+        const cleanFollowUp = (transcript || '').trim();
+        console.log(`[WakeWord] Follow-up em conversa ativa (${cleanFollowUp.length} chars) — enviando sem exigir "Jarvis".`);
+        this.openActiveConversationWindow(this.activeConversationWindowMs, now);
+        if (this.callbacks?.onWakeDetected) {
+          this.callbacks.onWakeDetected(cleanFollowUp, speakerVerification);
+        }
+        return { isWake: true, ingestedPassively: false, isFollowUp: true };
+      }
+    }
+
+    await this.refreshRamGuardState();
+    if (speakerVerification?.vault_id !== vaults.active.vault_id || this.passivePausedByRam || !this.continuousAmbientLearning) {
+      return { isWake: false, ingestedPassively: false };
+    }
+
+    let ingested = false;
+    try {
+      const obsRes = memoryCompressor.ingestAmbientObservation(transcript, speakerVerification);
+      ingested = obsRes.accepted;
+      this.callbacks?.onAmbientSpeechObserved?.(transcript, speakerVerification);
+    } catch {}
+
+    this.evaluateAmbientDoubt(transcript);
+    return { isWake: false, ingestedPassively: ingested };
+  }
+
   private evaluateAmbientDoubt(transcript: string): boolean {
     const text = (transcript || '').trim();
     if (text.length < 12) return false;
-    if (this.isAssistantSpeaking) return false;
+    if (this.isInAntiEchoWindow()) return false;
     // Cooldown reduzido de 90s para 35s (Etapa 5.6 - Sub-tarefa 5.6.5)
     if (Date.now() - this.lastProactiveOfferAt < 35000) return false;
 
@@ -316,17 +672,19 @@ export class WakeWordService {
    * Funciona 100% offline/local sem dependência dos servidores de reconhecimento do Google.
    */
   private async startNativeSentinel() {
-    if (this.isPaused || this.isRunning) return;
+    if (this.isPaused || this.isRunning || this.isExternallySuspended()) return;
+    const epoch = this.captureEpoch;
 
     try {
       if (!this.mediaStream) {
-        this.mediaStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {echoCancellation:true,noiseSuppression:true,autoGainControl:true},
         });
+        if (this.isPaused || epoch !== this.captureEpoch) {
+          stream.getTracks().forEach(track=>track.stop());
+          return;
+        }
+        this.mediaStream = stream;
       }
 
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -335,6 +693,7 @@ export class WakeWordService {
       }
       if (this.audioContext.state === 'suspended') {
         await this.audioContext.resume();
+        if (this.isPaused || epoch !== this.captureEpoch) return;
       }
 
       // Verifica se o stream do microfone continua vivo após suspensão do sistema
@@ -348,13 +707,14 @@ export class WakeWordService {
       }
 
       if (!this.mediaStream) {
-        this.mediaStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {echoCancellation:true,noiseSuppression:true,autoGainControl:true},
         });
+        if (this.isPaused || epoch !== this.captureEpoch) {
+          stream.getTracks().forEach(track=>track.stop());
+          return;
+        }
+        this.mediaStream = stream;
       }
 
       // Desconecta nós de áudio anteriores para prevenir vazamento de memória Web Audio (D8)
@@ -376,12 +736,20 @@ export class WakeWordService {
       this.vad = new SentinelVADStateMachine({
         onSpeechValid: async (speechDurationMs) => {
           if (this.isRunning && !this.isPaused && !this.isCheckingWakeWord) {
+            if (this.greetingProtected || (this.isInAntiEchoWindow() && this.callbacks?.interruptionTurn?.() === undefined)) {
+              return;
+            }
             await this.verifySentinelWakeWord(speechDurationMs);
           }
         },
         onDiscard: (durMs, motivo) => {
           console.log(`[WakeWord] descartado: dur=${durMs}ms motivo=${motivo}`);
         },
+      }, {
+        threshold: 6,
+        maxSpeechMs: AMBIENT_LISTENING_CONFIG.maxSpeechMs,
+        hysteresisMs: AMBIENT_LISTENING_CONFIG.hysteresisMs,
+        debounceMs: AMBIENT_LISTENING_CONFIG.debounceMs,
       });
 
       this.pcmRingBuffers = [];
@@ -389,13 +757,18 @@ export class WakeWordService {
       this.scriptNode = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
       this.scriptNode.onaudioprocess = (e) => {
         if (this.isPaused) return;
-        const input = e.inputBuffer.getChannelData(0);
-        this.pcmRingBuffers.push(new Float32Array(input));
-        // Mantém os últimos ~4.5 segundos de áudio na memória rotativa (continua gravando durante verificação)
-        const maxBuffers = Math.ceil((4.5 * (this.audioContext?.sampleRate || 44100)) / bufferSize);
-        if (this.pcmRingBuffers.length > maxBuffers) {
-          this.pcmRingBuffers.shift();
+        const now = Date.now();
+
+        // Bloqueio 100% estrito enquanto ttsSink.isSpeaking() for true + 900ms de cooldown pós-ended
+        if (this.greetingProtected || (this.isInAntiEchoWindow(now) && this.callbacks?.interruptionTurn?.() === undefined)) {
+          this._lastVolume = 0;
+          this._silentFrames = 0;
+          this.vad?.reset();
+          this.pcmRingBuffers = [];
+          return;
         }
+
+        const input = e.inputBuffer.getChannelData(0);
 
         // Cálculo de RMS no buffer de 4096 amostras
         let sumSquares = 0;
@@ -406,9 +779,18 @@ export class WakeWordService {
         const volume = Math.min(100, Math.round(rms * 450));
         this._lastVolume = volume;
 
+        this.pcmRingBuffers.push(new Float32Array(input));
+        // Mantém 20s em RAM (~3,8MB a 48kHz Float32), suficiente para fala de 15s + margens.
+        const maxBuffers = Math.ceil(
+          (AMBIENT_LISTENING_CONFIG.ringBufferSeconds * (this.audioContext?.sampleRate || 44100)) / bufferSize
+        );
+        if (this.pcmRingBuffers.length > maxBuffers) {
+          this.pcmRingBuffers.shift();
+        }
+
         if (this.vad) {
-          this.vad.isAssistantSpeaking = this.isAssistantSpeaking;
-          this.vad.processFrame(volume, Date.now());
+          this.vad.isAssistantSpeaking = this._isAssistantSpeaking;
+          this.vad.processFrame(volume, now);
         }
       };
 
@@ -427,11 +809,12 @@ export class WakeWordService {
 
         const volume = this._lastVolume;
 
-        // A cada ~5s, tenta retomar o AudioContext (resistente ao throttling do Chromium)
+        // A cada ~5s, tenta retomar o AudioContext e atualiza guarda de RAM (resistente ao throttling do Chromium)
         if (++this._sentinelTick % 50 === 0) {
           if (this.audioContext?.state === 'suspended') {
             this.audioContext.resume().catch(() => {});
           }
+          this.refreshRamGuardState().catch(() => {});
         }
 
         // Log de vida a cada ~30s (300 ticks × 100ms)
@@ -439,24 +822,30 @@ export class WakeWordService {
           console.log(`[WakeWord Alive] tick=${this._sentinelTick} state=${this.audioContext?.state} vol=${volume} spoken=${this.vad?.hasSpokenInSentinel ?? false} checking=${this.isCheckingWakeWord} buffers=${this.pcmRingBuffers.length}`);
         }
 
-        // Watchdog de silêncio: 25s sem nível > 3 → recriar do zero
-        if (volume > 3) this._silentFrames = 0;
-        else this._silentFrames++;
-        if (this._silentFrames > 250) {
-          console.warn('[WakeWord] 25s sem áudio captado — recriando stream/AudioContext.');
+        // Watchdog de silêncio: pausa enquanto o Jarvis fala + 900ms de cooldown para nunca recriar o AudioContext no meio de uma fala
+        if (this.isInAntiEchoWindow()) {
           this._silentFrames = 0;
-          try {
-            this.mediaStream?.getTracks().forEach(t => t.stop());
-          } catch {}
-          this.mediaStream = null;
-          if (this.scriptNode) { try { this.scriptNode.disconnect(); } catch {}; this.scriptNode = null; }
-          if (this.audioContext && this.audioContext.state !== 'closed') {
-            try { this.audioContext.close(); } catch {}
+        } else {
+          const track = this.mediaStream?.getAudioTracks()[0];
+          const captureHealthy = track?.readyState === 'live' && !track.muted && this.audioContext?.state === 'running';
+          if (volume > 3 || captureHealthy) this._silentFrames = 0;
+          else this._silentFrames++;
+          if (this._silentFrames > 250) {
+            console.warn('[WakeWord] 25s sem áudio captado — recriando stream/AudioContext.');
+            this._silentFrames = 0;
+            try {
+              this.mediaStream?.getTracks().forEach(t => t.stop());
+            } catch {}
+            this.mediaStream = null;
+            if (this.scriptNode) { try { this.scriptNode.disconnect(); } catch {}; this.scriptNode = null; }
+            if (this.audioContext && this.audioContext.state !== 'closed') {
+              try { this.audioContext.close(); } catch {}
+            }
+            this.audioContext = null;
+            this.isRunning = false;
+            this.startNativeSentinel();
+            return;
           }
-          this.audioContext = null;
-          this.isRunning = false;
-          this.startNativeSentinel();
-          return;
         }
 
         this.sentinelAnimId = window.setTimeout(monitorSentinel, 100) as any;
@@ -469,25 +858,32 @@ export class WakeWordService {
   }
 
   /**
-   * Fatie apenas o trecho falado (+600ms de margem) e verifica via Cloudflare ('ambient') -> Groq fallback
+   * Fatia o trecho falado preservando ~700ms de pre-roll e o silêncio final,
+   * usando apenas o ring buffer em RAM (sem gravar áudio bruto no SSD).
    */
   private async verifySentinelWakeWord(speechDurationMs = 1500) {
+    if (this.isPaused || this.enrollment) return;
+    const epoch = this.captureEpoch;
     if (this.pcmRingBuffers.length === 0 || !this.audioContext || this.isCheckingWakeWord) return;
     if (Date.now() - this.lastVerifyTimestamp < 800) return; // Intervalo mínimo reduzido para ~800ms
+    const correctionTurn = this.callbacks?.interruptionTurn?.();
+    if (this.greetingProtected || (this.isInAntiEchoWindow() && correctionTurn === undefined)) return;
 
     this.isCheckingWakeWord = true;
     this.lastVerifyTimestamp = Date.now();
 
-    const safety = setTimeout(() => {
-      if (this.isCheckingWakeWord) {
-        console.warn('[WakeWord] Verificação travada >8s, liberando flag.');
-        this.isCheckingWakeWord = false;
-      }
-    }, 8000);
+
 
     try {
+      await this.refreshRamGuardState();
+      if (this.isPaused || epoch !== this.captureEpoch) return;
+      // Sob pressão de RAM (>= 88%), mantém apenas verificação de wake words curtas (<= 2.2s) e pausa falas longas passivas
+      if (this.conversationMuted && correctionTurn === undefined && this.passivePausedByRam && speechDurationMs > 2200) {
+        return;
+      }
+
       const inputRate = this.audioContext.sampleRate || 44100;
-      const neededWindowSec = Math.min(4.5, Math.max(1.2, (speechDurationMs + 600) / 1000));
+      const neededWindowSec = getAmbientTranscriptionWindowMs(speechDurationMs) / 1000;
       const neededBuffers = Math.min(
         this.pcmRingBuffers.length,
         Math.ceil((neededWindowSec * inputRate) / 4096)
@@ -498,25 +894,32 @@ export class WakeWordService {
       if (wavBuffer && wavBuffer.byteLength > 10000) {
         if (window.electronAPI?.transcribeAudio) {
           const tStart = performance.now();
-          const res = await window.electronAPI.transcribeAudio(wavBuffer, 'ambient');
+          const res = await window.electronAPI.transcribeAudio(wavBuffer, this.conversationMuted && correctionTurn === undefined ? 'ambient' : 'active');
+          if (this.isPaused || epoch !== this.captureEpoch) return;
           const elapsedMs = Math.round(performance.now() - tStart);
           const chars = res?.text ? res.text.length : 0;
+          if (res?.pausedByRam) {
+            this.passivePausedByRam = true;
+            return;
+          }
           console.log(`[WakeWord] verificação ambient: success=${res?.success ?? false} chars=${chars} ms=${elapsedMs}`);
           if (!res?.success) {
             console.warn(`[WakeWord] Falha na verificação ambient: ${res?.error || 'Erro desconhecido'}`);
           }
+          if (this.greetingProtected) return;
           if (res?.success && res.text) {
-            const isWake = this.evaluateWakeWord(res.text);
-            if (isWake) {
+            if (correctionTurn !== undefined) {
+              const recognized = Boolean(res.speakerVerification?.vault_id && res.speakerVerification.vault_id === vaults.active.vault_id);
+              if ((recognized && res.text.trim().split(/\s+/).length >= 2) || /^(?:jarvis[,! ]+)?(?:n[aã]o(?:[, ]+)?(?:[eé] (?:isso|isto|bem isso)|foi isso|quis dizer|era isso)|pera(?:[ií]| a[ií])|espere|espera|me entendeu errado|deixa eu explicar|quero corrigir|pare de falar)\b/i.test(res.text.trim()))
+                this.callbacks?.onCorrection?.(res.text.trim(),res.speakerVerification,correctionTurn);
+              return;
+            }
+            if (this.isInAntiEchoWindow() && !this.shouldAllowBargeIn(this._lastVolume, res.text)) {
+              return;
+            }
+            const outcome = await this.handleAmbientTranscript(res.text, res.speakerVerification);
+            if (outcome.isWake) {
               this.pcmRingBuffers = [];
-            } else {
-              // Modo Silencioso (Aprendizado Passivo no Grafo Cognitivo sem interromper o usuário)
-              try {
-                memoryCompressor.ingestInteraction(res.text, '');
-              } catch {}
-
-              const isDoubt = this.evaluateAmbientDoubt(res.text);
-              if (isDoubt) this.pcmRingBuffers = [];
             }
           }
         }
@@ -524,7 +927,7 @@ export class WakeWordService {
     } catch (e) {
       console.warn('[WakeWord] Erro na verificação do Sentinela:', e);
     } finally {
-      clearTimeout(safety);
+      // The in-flight verification owns the flag until its promise settles.
       this.isCheckingWakeWord = false;
     }
   }
@@ -559,6 +962,7 @@ export class WakeWordService {
   }
 
   public resume() {
+    if (this.isExternallySuspended()) return;
     this.isPaused = false;
     if (this.restartTimeout) clearTimeout(this.restartTimeout);
     if (this.audioContext?.state === 'suspended') {
@@ -592,6 +996,7 @@ export class WakeWordService {
   }
 
   public healthCheck(): boolean {
+    if (this.isPaused || this.isExternallySuspended()) return false;
     const trackLive = this.mediaStream?.getTracks().some(t => t.readyState === 'live') ?? false;
     const ctxState = this.audioContext?.state ?? 'closed';
     const ok =

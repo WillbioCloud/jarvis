@@ -1,0 +1,181 @@
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import path from 'node:path';
+import { normalizeName, realDirectory } from './localFiles';
+import type { LocalResult } from './localTypes';
+
+export type CatalogApp = { name: string; id: string; target: string; args?: string };
+const win = process.env.SystemRoot || 'C:\\Windows';
+const rejected = (message: string): LocalResult => ({ ok: false, message });
+
+// Only constant scripts are passed to PowerShell. No request, path, or app ID is evaluated as code.
+async function windows(script: string, env: Record<string, string> = {}, signal?: AbortSignal) {
+  if (process.platform !== 'win32') throw Error();
+  const { stdout } = await promisify(execFile)(path.join(win, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    ['-NoLogo', '-NonInteractive', '-NoProfile', '-Command',
+      "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\n" + script],
+    { signal, windowsHide: true, timeout: 12000, encoding: 'utf8', env: { ...process.env, ...env } });
+  return stdout.trim();
+}
+
+const enumerate = String.raw`
+$folder = (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder')
+$apps = @(foreach ($i in $folder.Items()) {
+  if ($i.Name -and $i.Path) {
+    @{name=$i.Name; id=$i.Path; target=[string]$i.ExtendedProperty('System.Link.TargetParsingPath');
+      args=[string]$i.ExtendedProperty('System.Link.Arguments')}
+  }
+})
+ConvertTo-Json -InputObject $apps -Compress
+`;
+export async function catalog(): Promise<CatalogApp[]> {
+  return JSON.parse(await windows(enumerate));
+}
+
+const forbidden = /(?:^|[^a-z0-9])(admin(?:istrador|istrator)?|terminal|cmd|powershell(?:_ise)?|pwsh|bash|wsl|ubuntu|debian|kali|shell|git-bash|regedit|regsvr32|rundll32|mshta|wscript|cscript|python\d*|node|ruby|perl|msiexec|uninstall|desinstalar|prompt de comando|command prompt)(?:[^a-z0-9]|$)/i;
+const key = (s: string) => normalizeName(s).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export function matchesFor(name: string, apps: CatalogApp[]) {
+  const q = key(name);
+  if (!q) return [];
+  const exact = apps.filter(app => key(app.name) === q);
+  if (exact.length) return exact;
+  return apps.filter(app => q.split(' ').every(word => key(app.name).split(' ').some(w => w.startsWith(word))));
+}
+
+const standardUser = String.raw`
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Elevated' }
+`;
+const validateSignature = standardUser + String.raw`
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1"
+$s = Get-AuthenticodeSignature -LiteralPath $env:JARVIS_EXE
+if ($s.Status -ne 'Valid') { throw 'Invalid signature' }
+$s.SignerCertificate.Subject
+`;
+
+// Activate a packaged app by registered identity, without launching Explorer with a user-supplied path.
+const activate = standardUser + String.raw`
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IActivate { void ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id,
+  [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint pid); }
+public static class JarvisActivation {
+  public static uint Open(string id) {
+    var t = Type.GetTypeFromCLSID(new Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c"));
+    var app = (IActivate)Activator.CreateInstance(t);
+    uint pid;
+    app.ActivateApplication(id, null, 0, out pid);
+    return pid;
+  }
+}
+'@
+[JarvisActivation]::Open($env:JARVIS_APPID)
+`;
+
+export async function startCatalogApp(app: CatalogApp, prompt = false) {
+  if (app.args || [app.name, app.id, path.basename(app.target)].some(x => forbidden.test(normalizeName(x)))) throw Error();
+  if (!app.target && !prompt && /^[\w.-]+_[a-z0-9]{13}![\w.-]+$/i.test(app.id)) {
+    if (!(Number(await windows(activate, { JARVIS_APPID: app.id })) > 0)) throw Error();
+    return;
+  }
+  const target = app.target;
+  const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA,
+    path.join(win, 'System32')];
+  if (!/^[A-Za-z]:\\[^:*?"<>|]+\.exe$/i.test(target) || /\\(?:temp|downloads|packages)\\/i.test(target) ||
+      !roots.some(r => r && target.toLowerCase().startsWith(r.toLowerCase() + '\\')) ||
+      !realDirectory(path.dirname(target)) || !fs.lstatSync(target).isFile() ||
+      path.relative(target, fs.realpathSync.native(target))) throw Error();
+  const publisher = await windows(validateSignature, { JARVIS_EXE: target });
+  if (!publisher || (prompt && (!/^CN=Google LLC,/i.test(publisher) ||
+      app.id !== 'electron.app.Antigravity' || !/^antigravity\.exe$/i.test(path.basename(target))))) throw Error();
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(target, [], { shell: false, stdio: 'ignore', detached: true,
+      cwd: path.dirname(target), windowsHide: false });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+}
+
+export async function openInstalled(name: string, prompt = false, list = catalog, start = startCatalogApp):
+    Promise<LocalResult & { target?: string }> {
+  if (typeof name !== 'string' || !/^[\p{L}\p{N} .+()_-]{1,100}$/u.test(name) ||
+      !key(name) || /\.(exe|bat|lnk|cmd|ps1|com|msi)$/i.test(name) || forbidden.test(normalizeName(name)))
+    return rejected('Preciso do nome de um aplicativo, senhor. Não executo arquivos ou comandos.');
+  let matches;
+  try { matches = matchesFor(name, await list()); }
+  catch { return rejected('Não consegui consultar o catálogo de aplicativos do Windows, senhor.'); }
+  if (!matches.length) return rejected('Não encontrei esse aplicativo no catálogo do Windows, senhor.');
+  if (matches.length > 1) return { ok: false, choices: matches.map(x => x.name),
+    message: 'Qual desses aplicativos, senhor?' };
+  try {
+    const app = matches[0];
+    await start(app, prompt);
+    return { ok: true, message: 'O Windows iniciou o aplicativo, senhor.', target: prompt ? app.target : undefined };
+  } catch { return rejected('O Windows não confirmou uma inicialização segura desse aplicativo, senhor.'); }
+}
+
+// Fail closed on an inaccessible Electron webview, an arbitrary editor, or more
+// than one top-level window. Never focus, select, paste, press keys or Invoke.
+const compose = String.raw`
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -Namespace Jarvis -Name Desktop -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$all = [System.Windows.Automation.Condition]::TrueCondition
+$children = [System.Windows.Automation.TreeScope]::Children
+$desc = [System.Windows.Automation.TreeScope]::Descendants
+$wins = @(foreach ($w in $root.FindAll($children,$all)) {
+  if ($w.Current.IsOffscreen -or $w.Current.ClassName -ne 'Chrome_WidgetWin_1') { continue }
+  $p = Get-Process -Id $w.Current.ProcessId -ErrorAction SilentlyContinue
+  if ($p.Path -eq $env:JARVIS_EXE) { $w }
+})
+if ($wins.Count -ne 1) { return }
+$win = $wins[0]
+$hwnd = $win.Current.NativeWindowHandle
+if (!$hwnd -or [Jarvis.Desktop]::GetForegroundWindow().ToInt64() -ne $hwnd) { return }
+$edits = @($win.FindAll($desc,$all) | Where-Object {
+  $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+  $_.Current.AutomationId -match '^(chat-input|prompt-input|message-input|chat-composer)$' -and
+  $_.Current.Name -match '^(Prompt|Message|Mensagem|Ask anything|Digite sua mensagem)$' -and
+  !$_.Current.IsOffscreen -and $_.Current.IsEnabled -and !$_.Current.IsPassword
+})
+$parent = $win
+if ($edits.Count -eq 1) {
+  $edit = $edits[0]
+  $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($edit)
+}
+$buttons = @($parent.FindAll($desc,$all) | Where-Object {
+  ($edits.Count -eq 1 -or $_.Current.AutomationId -match '^(chat-send|send-message|send-prompt)$') -and
+  $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+  $_.Current.Name -match '^(Send|Enviar)( message| mensagem| prompt)?$' -and !$_.Current.IsOffscreen
+})
+$result = @{inserted=$false}
+if ($buttons.Count -eq 1) {
+  $r = $buttons[0].Current.BoundingRectangle
+  if ($r.Width -gt 0 -and $r.Height -gt 0) {
+    $result.button = @{ x=$r.X; y=$r.Y; width=$r.Width; height=$r.Height }
+  }
+}
+$value = $null
+if ($edits.Count -eq 1 -and
+    $edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value) -and
+    !$value.Current.IsReadOnly -and $value.Current.Value -ceq '' -and
+    !$edit.Current.IsOffscreen -and $edit.Current.IsEnabled -and
+    [Jarvis.Desktop]::GetForegroundWindow().ToInt64() -eq $hwnd -and $value.Current.Value -ceq '') {
+  $value.SetValue($env:JARVIS_DRAFT)
+  $result.inserted = $value.Current.Value -ceq $env:JARVIS_DRAFT
+}
+if ([Jarvis.Desktop]::GetForegroundWindow().ToInt64() -ne $hwnd) { $result.Remove('button') }
+$result | ConvertTo-Json -Compress
+`;
+
+export async function populateComposer(target: string, draft: string, signal: AbortSignal):
+  Promise<{ inserted: boolean; button?: Electron.Rectangle }> {
+  try {
+    const raw = await windows(compose, { JARVIS_EXE: target, JARVIS_DRAFT: draft }, signal);
+    if (raw && !signal.aborted) return JSON.parse(raw);
+  } catch { /* No retry: a timeout may have occurred after SetValue. */ }
+  return { inserted: false };
+}

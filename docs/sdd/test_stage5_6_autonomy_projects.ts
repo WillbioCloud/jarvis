@@ -45,27 +45,27 @@ async function runGateValidation() {
       {
         query: 'Escreva um parser AST em TypeScript com manipulação de nós sintáticos',
         expectedProfile: 'code_architecture',
-        expectedModel: 'free/qwen-3.8-max',
+        expectedModel: 'moonshotai/kimi-k3.1-pro',
       },
       {
         query: 'Reflita sobre o impacto cognitivo do isolamento humano na sociedade moderna',
         expectedProfile: 'cognitive_reflection',
-        expectedModel: 'free/deepseek-v4.1-flash',
+        expectedModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
       },
       {
         query: 'Escreva uma crônica poética sobre a luz da manhã refletida em uma maçã',
         expectedProfile: 'creative_writing',
-        expectedModel: 'free/glm-5.3',
+        expectedModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
       },
       {
         query: 'Sim, confirmo.',
         expectedProfile: 'quick_classification',
-        expectedModel: 'free/jev-1.13',
+        expectedModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
       },
       {
         query: 'Olá Jarvis, como estão os recursos da máquina hoje?',
         expectedProfile: 'fast_voice_chat',
-        expectedModel: 'free/gemini-3.8-flash',
+        expectedModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
       },
     ];
 

@@ -1,12 +1,14 @@
-import { shell, ipcMain, app, desktopCapturer } from 'electron';
+import { shell, ipcMain, app, clipboard } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import net from 'net';
 import dns from 'dns';
 import { exec, spawn } from 'child_process';
-import { launchRegisteredApp, findAppByAlias } from './appRegistry';
-import { checkDestructiveToolPermission } from './toolPolicy';
+import { DEFAULT_REGISTERED_APPS, launchRegisteredApp, findAppByAlias } from './appRegistry';
+import { openInstalled } from './windowsApps';
+import { localFiles } from './localFiles';
+import { checkDestructiveToolPermission, evaluateShellCommandPolicy, SpeakerRole } from './toolPolicy';
 
 export interface ToolResult<T = unknown> {
   success: boolean;
@@ -89,10 +91,10 @@ export const SENSITIVE_PATTERN = {
 };
 
 /**
- * Verifica se um caminho de arquivo está estritamente contido em uma das raízes autorizadas
- * (Desktop, Documentos, Downloads ou pasta raiz do projeto) e não viola restrições de segurança.
+ * Verifica se um caminho está contido nas raízes autorizadas do usuário (os.homedir(),
+ * Desktop, Documentos, Downloads e raiz do projeto) e bloqueia pastas críticas do SO e sensíveis.
  */
-function isPathAllowed(targetPath: string): boolean {
+export function isPathAllowed(targetPath: string): boolean {
   try {
     const rawNormalized = path.normalize(path.resolve(targetPath));
     if (isSensitivePath(rawNormalized)) return false;
@@ -113,9 +115,49 @@ function isPathAllowed(targetPath: string): boolean {
 
     if (isSensitivePath(canonicalTarget)) return false;
 
-    // Raízes autorizadas: Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos e Raiz do projeto (userData e home inteira NÃO permitidos)
+    const lowerTarget = canonicalTarget.toLowerCase();
+
+    // Bloqueia explicitamente pastas críticas do Windows / SO
+    const osBlockedPrefixes = [
+      process.env.WINDIR || 'C:\\Windows',
+      process.env.ProgramFiles || 'C:\\Program Files',
+      process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+      process.env.ProgramData || 'C:\\ProgramData',
+      'C:\\System Volume Information',
+      'C:\\Recovery',
+    ];
+    for (const blocked of osBlockedPrefixes) {
+      if (!blocked) continue;
+      const normBlocked = path.normalize(path.resolve(blocked)).toLowerCase();
+      if (lowerTarget === normBlocked || lowerTarget.startsWith(normBlocked + path.sep)) {
+        return false;
+      }
+    }
+
+    // Bloqueia explicitamente o diretório userData interno do Electron
+    if (typeof app?.getPath === 'function') {
+      try {
+        const userDataDir = app.getPath('userData');
+        if (userDataDir) {
+          const canonicalUserData = fs.existsSync(userDataDir)
+            ? fs.realpathSync(userDataDir)
+            : path.normalize(path.resolve(userDataDir));
+          const relUd = path.relative(canonicalUserData, canonicalTarget);
+          if (relUd === '' || (!relUd.startsWith('..') && !path.isAbsolute(relUd))) {
+            return false;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // Raízes autorizadas: os.homedir(), home do Electron, pastas de usuário e raiz do projeto
     const home = getAppPathSafe('home');
+    const osHome = os.homedir();
     const allowedRoots = [
+      osHome,
+      home,
       getAppPathSafe('desktop'),
       getAppPathSafe('documents'),
       getAppPathSafe('downloads'),
@@ -130,7 +172,7 @@ function isPathAllowed(targetPath: string): boolean {
     ];
 
     for (const root of allowedRoots) {
-      if (!fs.existsSync(root)) continue;
+      if (!root || !fs.existsSync(root)) continue;
       const canonicalRoot = fs.realpathSync(root);
       const rel = path.relative(canonicalRoot, canonicalTarget);
       // Deve estar estritamente dentro da raiz (sem retroceder com '..')
@@ -390,6 +432,323 @@ export async function write_file(filePath: string, content: string): Promise<Too
   }
 }
 
+export function desktopFiles() {
+  const roots: Record<string, string> = { projeto: getProjectRoot() };
+  for (const key of ['desktop','documents','downloads','pictures','music','videos']) {
+    const root = getAppPathSafe(key);
+    if (root && root !== os.homedir()) roots[key] = root;
+  }
+  return localFiles(roots, isPathAllowed, dir => shell.openPath(dir));
+}
+
+export async function create_folder(folderPath: string): Promise<ToolResult<{ path: string }>> {
+  if (typeof folderPath !== 'string' || !/[\\/]/.test(folderPath))
+    return { success:false, error:'Em qual pasta devo criar, senhor?' };
+  const result = await desktopFiles()({kind:'create_folder',parent:path.dirname(folderPath),name:path.basename(folderPath)});
+  return result.ok ? {success:true,message:result.message,data:{path:result.items![0].path}} :
+    {success:false,error:result.message};
+}
+
+/**
+ * Move, organiza ou renomeia um arquivo ou pasta dentro das raízes autorizadas (Etapa 9 - SDD Tato).
+ */
+export async function move_or_rename_item(
+  sourcePath: string,
+  destinationPath: string
+): Promise<ToolResult<{ source: string; destination: string }>> {
+  try {
+    const rawSrc = (sourcePath || '').trim();
+    const rawDest = (destinationPath || '').trim();
+    if (!rawSrc || !rawDest) {
+      return { success: false, error: 'Caminhos de origem e destino são obrigatórios para mover ou renomear.' };
+    }
+
+    const resolvedSrc = resolveUserDirectoryPath(rawSrc);
+
+    let targetDest = rawDest;
+    if (
+      !path.isAbsolute(rawDest) &&
+      !rawDest.includes('/') &&
+      !rawDest.includes('\\') &&
+      !/^(desktop|downloads|documents|documentos|pictures|imagens|music|m[uú]sicas|videos|v[ií]deos|projeto|jarvis)/i.test(rawDest)
+    ) {
+      targetDest = path.join(path.dirname(resolvedSrc), rawDest);
+    }
+    const resolvedDest = path.isAbsolute(targetDest) ? path.normalize(targetDest) : resolveUserDirectoryPath(targetDest);
+
+    if (!fs.existsSync(resolvedSrc)) {
+      return { success: false, error: `Origem não encontrada: ${resolvedSrc}` };
+    }
+
+    if (isSensitivePath(resolvedSrc) || isSensitivePath(resolvedDest)) {
+      return { success: false, error: 'Operação bloqueada: não é permitido manipular itens em diretórios sensíveis ou arquivos protegidos.' };
+    }
+
+    if (!isPathAllowed(resolvedSrc) || !isPathAllowed(resolvedDest)) {
+      return { success: false, error: 'Operação bloqueada: manipulação permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.' };
+    }
+
+    // Bloqueia mover/renomear arquivos .json da raiz do projeto
+    const projectRoot = getProjectRoot();
+    const canonicalProject = fs.existsSync(projectRoot) ? fs.realpathSync(projectRoot) : path.resolve(projectRoot);
+    for (const p of [resolvedSrc, resolvedDest]) {
+      if (path.extname(p).toLowerCase() === '.json') {
+        const rel = path.relative(canonicalProject, p);
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+          return { success: false, error: 'Operação bloqueada: não é permitido renomear ou mover arquivos .json dentro da raiz do projeto.' };
+        }
+      }
+    }
+
+    // Proteção contra renomear raízes de pastas protegidas
+    const protectedRoots = [
+      getAppPathSafe('desktop'),
+      getAppPathSafe('documents'),
+      getAppPathSafe('downloads'),
+      getAppPathSafe('pictures'),
+      getAppPathSafe('music'),
+      getAppPathSafe('videos'),
+      projectRoot,
+    ];
+    if (protectedRoots.some((r) => path.resolve(r).toLowerCase() === path.resolve(resolvedSrc).toLowerCase())) {
+      return { success: false, error: 'Operação bloqueada por segurança: não é permitido mover ou renomear diretórios raiz do usuário ou do projeto.' };
+    }
+
+    const destDir = path.dirname(resolvedDest);
+    if (!fs.existsSync(destDir)) {
+      await fs.promises.mkdir(destDir, { recursive: true });
+    }
+
+    await fs.promises.rename(resolvedSrc, resolvedDest);
+    return {
+      success: true,
+      message: `Item movido/renomeado com sucesso de '${resolvedSrc}' para '${resolvedDest}'.`,
+      data: { source: resolvedSrc, destination: resolvedDest },
+    };
+  } catch (err: any) {
+    return { success: false, error: `Erro ao mover/renomear item: ${err?.message || err}` };
+  }
+}
+
+/**
+ * Copia um arquivo ou pasta dentro das raízes autorizadas (Etapa 9 - SDD Tato).
+ */
+export async function copy_item(
+  sourcePath: string,
+  destinationPath: string
+): Promise<ToolResult<{ source: string; destination: string }>> {
+  try {
+    const rawSrc = (sourcePath || '').trim();
+    const rawDest = (destinationPath || '').trim();
+    if (!rawSrc || !rawDest) {
+      return { success: false, error: 'Caminhos de origem e destino são obrigatórios para copiar.' };
+    }
+
+    const resolvedSrc = resolveUserDirectoryPath(rawSrc);
+
+    let targetDest = rawDest;
+    if (
+      !path.isAbsolute(rawDest) &&
+      !rawDest.includes('/') &&
+      !rawDest.includes('\\') &&
+      !/^(desktop|downloads|documents|documentos|pictures|imagens|music|m[uú]sicas|videos|v[ií]deos|projeto|jarvis)/i.test(rawDest)
+    ) {
+      targetDest = path.join(path.dirname(resolvedSrc), rawDest);
+    }
+    const resolvedDest = path.isAbsolute(targetDest) ? path.normalize(targetDest) : resolveUserDirectoryPath(targetDest);
+
+    if (!fs.existsSync(resolvedSrc)) {
+      return { success: false, error: `Origem não encontrada para cópia: ${resolvedSrc}` };
+    }
+
+    if (isSensitivePath(resolvedSrc) || isSensitivePath(resolvedDest)) {
+      return { success: false, error: 'Operação bloqueada: não é permitido copiar itens sensíveis ou para diretórios protegidos.' };
+    }
+
+    if (!isPathAllowed(resolvedSrc) || !isPathAllowed(resolvedDest)) {
+      return { success: false, error: 'Operação bloqueada: cópia permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.' };
+    }
+
+    const destDir = path.dirname(resolvedDest);
+    if (!fs.existsSync(destDir)) {
+      await fs.promises.mkdir(destDir, { recursive: true });
+    }
+
+    await fs.promises.cp(resolvedSrc, resolvedDest, { recursive: true });
+    return {
+      success: true,
+      message: `Item copiado com sucesso de '${resolvedSrc}' para '${resolvedDest}'.`,
+      data: { source: resolvedSrc, destination: resolvedDest },
+    };
+  } catch (err: any) {
+    return { success: false, error: `Erro ao copiar item: ${err?.message || err}` };
+  }
+}
+
+/**
+ * Edita cirurgicamente ou adiciona conteúdo a um arquivo de texto existente (Etapa 9 - SDD Tato).
+ */
+export async function edit_file(
+  filePath: string,
+  options: { mode: 'replace' | 'append' | 'prepend'; search?: string; content: string }
+): Promise<ToolResult<{ filePath: string; mode: string }>> {
+  try {
+    const rawPath = (filePath || '').trim();
+    if (!rawPath) {
+      return { success: false, error: 'Caminho do arquivo não especificado.' };
+    }
+
+    const resolvedPath = resolveUserDirectoryPath(rawPath);
+
+    if (isSensitivePath(resolvedPath)) {
+      return { success: false, error: 'Edição bloqueada por segurança: arquivos de credenciais, chaves, AppData ou configuração são protegidos.' };
+    }
+
+    if (!isPathAllowed(resolvedPath)) {
+      return { success: false, error: 'Edição bloqueada: edição permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.' };
+    }
+
+    const ALLOWED_EDIT_EXTS = new Set([
+      '.txt', '.md', '.csv', '.json',
+      '.ts', '.tsx', '.js', '.py', '.html', '.css',
+    ]);
+    const ext = path.extname(resolvedPath).toLowerCase();
+    if (!ALLOWED_EDIT_EXTS.has(ext)) {
+      return { success: false, error: `Edição bloqueada por segurança: extensão '${ext || '(sem extensão)'}' não permitida.` };
+    }
+
+    if (ext === '.json') {
+      const projectRoot = getProjectRoot();
+      const canonicalProject = fs.existsSync(projectRoot) ? fs.realpathSync(projectRoot) : path.resolve(projectRoot);
+      const relToProject = path.relative(canonicalProject, resolvedPath);
+      if (relToProject === '' || (!relToProject.startsWith('..') && !path.isAbsolute(relToProject))) {
+        return {
+          success: false,
+          error: 'Edição bloqueada por segurança: não é permitido modificar arquivos .json dentro da pasta do projeto.',
+        };
+      }
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      return { success: false, error: `Arquivo não encontrado para edição: ${resolvedPath}` };
+    }
+
+    const mode = options?.mode || 'append';
+    const content = options?.content !== undefined ? String(options.content) : '';
+    const existing = await fs.promises.readFile(resolvedPath, 'utf-8');
+
+    let updated = '';
+    if (mode === 'replace') {
+      const search = options?.search;
+      if (!search) {
+        return { success: false, error: "Termo de busca 'search' é obrigatório no modo 'replace'." };
+      }
+      if (!existing.includes(search)) {
+        return { success: false, error: `Termo de busca não encontrado no arquivo: "${search}"` };
+      }
+      updated = existing.replace(search, content);
+    } else if (mode === 'append') {
+      updated = existing.endsWith('\n') ? existing + content : existing + (existing.length > 0 ? '\n' : '') + content;
+    } else if (mode === 'prepend') {
+      updated = content.endsWith('\n') ? content + existing : content + (content.length > 0 ? '\n' : '') + existing;
+    } else {
+      return { success: false, error: `Modo de edição inválido: '${mode}'. Esperado 'replace', 'append' ou 'prepend'.` };
+    }
+
+    await fs.promises.writeFile(resolvedPath, updated, 'utf-8');
+    return {
+      success: true,
+      message: `Arquivo editado com sucesso em: ${resolvedPath} (modo: ${mode})`,
+      data: { filePath: resolvedPath, mode },
+    };
+  } catch (err: any) {
+    return { success: false, error: `Erro ao editar arquivo '${filePath}': ${err?.message || err}` };
+  }
+}
+
+/**
+ * Exclui um arquivo ou pasta movendo com segurança para a Lixeira do sistema (Etapa 9 - SDD Tato).
+ */
+export async function delete_file_or_folder(
+  targetPath: string
+): Promise<ToolResult<{ path: string; trashed: boolean }>> {
+  try {
+    const raw = (targetPath || '').trim();
+    if (!raw) {
+      return { success: false, error: 'Caminho do item a ser excluído não informado.' };
+    }
+
+    const resolvedPath = resolveUserDirectoryPath(raw);
+
+    if (isSensitivePath(resolvedPath)) {
+      return { success: false, error: 'Exclusão bloqueada: arquivos ou diretórios protegidos do sistema não podem ser excluídos.' };
+    }
+
+    if (!isPathAllowed(resolvedPath)) {
+      return { success: false, error: 'Exclusão bloqueada: operações permitidas apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.' };
+    }
+
+    const protectedRoots = [
+      getAppPathSafe('desktop'),
+      getAppPathSafe('documents'),
+      getAppPathSafe('downloads'),
+      getAppPathSafe('pictures'),
+      getAppPathSafe('music'),
+      getAppPathSafe('videos'),
+      getProjectRoot(),
+      path.join(getAppPathSafe('home'), 'OneDrive', 'Desktop'),
+      path.join(getAppPathSafe('home'), 'OneDrive', 'Área de Trabalho'),
+      path.join(getAppPathSafe('home'), 'OneDrive', 'Documents'),
+      path.join(getAppPathSafe('home'), 'OneDrive', 'Documentos'),
+    ];
+
+    if (protectedRoots.some((r) => path.resolve(r).toLowerCase() === path.resolve(resolvedPath).toLowerCase())) {
+      return {
+        success: false,
+        error: 'Operação bloqueada por segurança: não é permitido excluir a raiz de diretórios protegidos do sistema ou do projeto.',
+      };
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      return { success: false, error: `Item não encontrado para exclusão: ${resolvedPath}` };
+    }
+
+    if (typeof shell?.trashItem === 'function') {
+      try {
+        await shell.trashItem(resolvedPath);
+        return {
+          success: true,
+          message: `Item movido para a Lixeira com sucesso: ${resolvedPath}`,
+          data: { path: resolvedPath, trashed: true },
+        };
+      } catch (err: any) {
+        if (process.env.NODE_ENV !== 'test') {
+          return { success: false, error: `Falha ao mover item para a lixeira: ${err?.message || err}` };
+        }
+      }
+    }
+
+    // Fallback seguro em ambiente de teste Node mockado
+    if (process.env.NODE_ENV === 'test' || !shell?.trashItem) {
+      const stat = await fs.promises.stat(resolvedPath);
+      if (stat.isDirectory()) {
+        await fs.promises.rm(resolvedPath, { recursive: true, force: true });
+      } else {
+        await fs.promises.unlink(resolvedPath);
+      }
+      return {
+        success: true,
+        message: `Item excluído com sucesso em ambiente de testes: ${resolvedPath}`,
+        data: { path: resolvedPath, trashed: true },
+      };
+    }
+
+    return { success: false, error: 'Não foi possível mover o item para a Lixeira.' };
+  } catch (err: any) {
+    return { success: false, error: `Erro ao excluir item '${targetPath}': ${err?.message || err}` };
+  }
+}
+
 let spawnImpl: any = spawn;
 
 /**
@@ -400,11 +759,17 @@ export function setSpawnImplForTesting(fn?: any) {
 }
 
 /**
- * Inicia aplicativos do sistema a partir do registro extensível em userData/apps.json (Etapa 4.4 - D7).
- * Execução estrita sem shell (shell: false) e com confirmação nativa no processo principal para novos ou desabilitados.
+ * Resolve aliases conhecidos como nomes de exibição. O destino vem do catálogo do Windows.
  */
-export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string; pid?: number }>> {
-  return launchRegisteredApp(appName, origin, spawnImpl);
+export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string; pid?: number; choices?: string[] }>> {
+  if (typeof appName !== 'string') return {success:false,error:'Qual aplicativo, senhor?'};
+  if (spawnImpl !== spawn) return launchRegisteredApp(appName, origin, spawnImpl);
+  // Aliases are hints for the catalog, never executable paths or arguments from apps.json.
+  const alias = app?.isReady() ? findAppByAlias(appName) : findAppByAlias(appName, DEFAULT_REGISTERED_APPS);
+  if (alias && !alias.enabled) return {success:false,error:'Este aplicativo está desativado no registro local, senhor.'};
+  const result = await openInstalled(alias?.displayName || appName);
+  return {success:result.ok, message:result.ok ? result.message : undefined,
+    error:result.ok ? undefined : result.message, data:{appName,choices:result.choices}};
 }
 
 /**
@@ -421,10 +786,12 @@ export function resolveUserDirectoryPath(rawInput: string): string {
     return getAppPathSafe('desktop');
   }
 
+  let hadTildePrefix = false;
   if (raw.startsWith('~/') || raw.startsWith('~\\')) {
     raw = raw.slice(2).trim();
-  } else if (raw === '~') {
-    raw = 'desktop';
+    hadTildePrefix = true;
+  } else if (raw === '~' || /^(home|user|usu[aá]rio|perfil)$/i.test(raw)) {
+    return os.homedir();
   } else if (raw.startsWith('./') || raw.startsWith('.\\')) {
     raw = raw.slice(2).trim();
   }
@@ -486,9 +853,15 @@ export function resolveUserDirectoryPath(rawInput: string): string {
     }
   }
 
-  // Se já for um caminho absoluto existente no disco
-  if (path.isAbsolute(raw) && fs.existsSync(path.resolve(raw))) {
+  // Se já for um caminho absoluto
+  if (path.isAbsolute(raw)) {
     return path.resolve(raw);
+  }
+
+  // Se veio com prefixo ~/ e não era um atalho conhecido, resolve relativo a os.homedir()
+  if (hadTildePrefix) {
+    const homeCandidate = path.join(os.homedir(), raw);
+    if (fs.existsSync(homeCandidate)) return homeCandidate;
   }
 
   // Se for nome de pasta ou subpasta simples (ex: "Links Page" ou "Linkspage")
@@ -532,59 +905,32 @@ export function resolveUserDirectoryPath(rawInput: string): string {
  * Suporta atalhos: 'downloads', 'desktop', 'documents', 'pictures', 'projeto', etc.
  */
 export async function open_folder(folderPath: string): Promise<ToolResult<{ path: string }>> {
-  try {
-    const raw = (folderPath || '').trim();
-    const resolvedPath = resolveUserDirectoryPath(raw);
+  const result = await desktopFiles()({kind:'open_folder',folder:folderPath});
+  return result.ok ? {success:true,message:result.message,data:{path:result.items![0].path}} :
+    {success:false,error:result.message};
+}
 
-    // Etapa 3.1.8 e 3.3.2: open_folder passa por isPathAllowed
-    if (!isPathAllowed(resolvedPath)) {
-      return {
-        success: false,
-        error: 'Acesso bloqueado: abertura de pastas permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.',
-      };
-    }
-
-    if (!fs.existsSync(resolvedPath)) {
-      return {
-        success: false,
-        error: `A pasta '${resolvedPath}' não existe no computador.`,
-      };
-    }
-
-    const openError = await shell.openPath(resolvedPath);
-    if (openError) {
-      return {
-        success: false,
-        error: `Erro ao abrir pasta: ${openError}`,
-      };
-    }
-
-    return {
-      success: true,
-      message: `Pasta aberta no Explorador de Arquivos: ${resolvedPath}`,
-      data: { path: resolvedPath },
-    };
-  } catch (error: any) {
-    return {
-      success: false,
-      error: `Falha ao abrir pasta '${folderPath}': ${error?.message || error}`,
-    };
-  }
+export interface DirectoryItemMetadata {
+  name: string;
+  type: 'folder' | 'file';
+  size: number;
+  modifiedAt: string;
 }
 
 /**
- * Lista os arquivos e subpastas de um diretório específico.
+ * Lista os arquivos e subpastas de um diretório específico com metadados (tamanho e data de modificação).
  */
-export async function list_directory(dirPath: string): Promise<ToolResult<{ path: string; files: string[]; folders: string[] }>> {
+export async function list_directory(
+  dirPath: string
+): Promise<ToolResult<{ path: string; files: string[]; folders: string[]; items?: DirectoryItemMetadata[] }>> {
   try {
     const raw = (dirPath || '').trim();
     const resolvedPath = resolveUserDirectoryPath(raw);
 
-    // Etapa 3.1.8 e 3.3.2: list_directory passa por isPathAllowed
     if (!isPathAllowed(resolvedPath)) {
       return {
         success: false,
-        error: 'Acesso bloqueado: listagem permitida apenas no Desktop, Documentos, Downloads, Imagens, Músicas, Vídeos ou pasta do projeto.',
+        error: 'Acesso bloqueado: diretório protegido pelo sistema ou política de segurança.',
       };
     }
 
@@ -606,20 +952,35 @@ export async function list_directory(dirPath: string): Promise<ToolResult<{ path
     const entries = await fs.promises.readdir(resolvedPath, { withFileTypes: true });
     const folders: string[] = [];
     const files: string[] = [];
+    const items: DirectoryItemMetadata[] = [];
 
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const fullItemPath = path.join(resolvedPath, entry.name);
+      let itemSize = 0;
+      let modifiedAt = '';
+      try {
+        const itemStat = await fs.promises.stat(fullItemPath);
+        itemSize = entry.isFile() ? itemStat.size : 0;
+        modifiedAt = itemStat.mtime.toISOString();
+      } catch {
+        // ignore stat failure for virtual/inaccessible entries
+      }
+
       if (entry.isDirectory()) {
         folders.push(entry.name);
+        items.push({ name: entry.name, type: 'folder', size: 0, modifiedAt });
       } else if (entry.isFile()) {
         files.push(entry.name);
+        items.push({ name: entry.name, type: 'file', size: itemSize, modifiedAt });
       }
     }
 
     // No Windows, a Lixeira é uma pasta virtual do Shell no Desktop (Hotfix 7.1)
     const isDesktop = /(?:desktop|[aá]rea\s+de\s+trabalho)$/i.test(resolvedPath.trim().replace(/[\\\/]+$/, ''));
-    if (isDesktop && !folders.some(f => /^lixeira\b/i.test(f))) {
+    if (isDesktop && !folders.some((f) => /^lixeira\b/i.test(f))) {
       folders.unshift('Lixeira');
+      items.unshift({ name: 'Lixeira', type: 'folder', size: 0, modifiedAt: '' });
     }
 
     const total = folders.length + files.length;
@@ -629,13 +990,17 @@ export async function list_directory(dirPath: string): Promise<ToolResult<{ path
       summary += `Pastas: ${folders.slice(0, 30).join(', ')}${folders.length > 30 ? ` e mais ${folders.length - 30}...` : ''}\n`;
     }
     if (files.length > 0) {
-      summary += `Arquivos: ${files.slice(0, 25).join(', ')}${files.length > 25 ? ` e mais ${files.length - 25}...` : ''}`;
+      const formattedFiles = items
+        .filter((it) => it.type === 'file')
+        .slice(0, 25)
+        .map((it) => `${it.name} (${it.size} B)`);
+      summary += `Arquivos: ${formattedFiles.join(', ')}${files.length > 25 ? ` e mais ${files.length - 25}...` : ''}`;
     }
 
     return {
       success: true,
       message: summary,
-      data: { path: resolvedPath, files, folders },
+      data: { path: resolvedPath, files, folders, items },
     };
   } catch (error: any) {
     return {
@@ -645,52 +1010,330 @@ export async function list_directory(dirPath: string): Promise<ToolResult<{ path
   }
 }
 
+export interface SearchFileMatch {
+  name: string;
+  path: string;
+  type: 'file' | 'folder';
+}
+
+/**
+ * Busca recursiva de arquivos/pastas por padrão glob ou substring dentro de uma raiz permitida.
+ */
+export async function search_files(rootPath: string, pattern: string, maxResults = 50):
+    Promise<ToolResult<{ rootPath: string; pattern: string; matches: SearchFileMatch[] }>> {
+  if (typeof pattern !== 'string') return {success:false,error:'Qual nome devo procurar, senhor?'};
+  const result = await desktopFiles()({kind:'search_files',root:rootPath === '~' ? undefined : rootPath,
+    query:pattern.startsWith('*.') ? pattern : pattern.replace(/^\*|\*$/g,'') || '*'});
+  if (!result.ok) return {success:false,error:result.message};
+  const matches = (result.items || []).slice(0,Math.min(80,Math.max(1,maxResults))).map(item => ({
+    name:item.name, path:item.path, type:item.folder ? 'folder' as const : 'file' as const,
+  }));
+  return {success:true,message:result.message,data:{rootPath,pattern,matches}};
+}
+
+export interface RunShellCommandOptions {
+  command: string;
+  cwd?: string;
+  shell?: 'powershell' | 'cmd' | 'bash';
+  timeoutMs?: number;
+  role?: SpeakerRole;
+  confirmed?: boolean;
+}
+
+export interface RunShellCommandData {
+  command: string;
+  cwd: string;
+  shell: 'powershell' | 'cmd' | 'bash';
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  durationMs: number;
+  truncated: boolean;
+}
+
+const MAX_SHELL_OUTPUT_CHARS = 8000;
+
+function truncateShellOutput(text: string): { value: string; truncated: boolean } {
+  if (!text) return { value: '', truncated: false };
+  if (text.length <= MAX_SHELL_OUTPUT_CHARS) {
+    return { value: text, truncated: false };
+  }
+  return {
+    value: `${text.slice(0, MAX_SHELL_OUTPUT_CHARS)}\n...[saída truncada após ${MAX_SHELL_OUTPUT_CHARS} caracteres]`,
+    truncated: true,
+  };
+}
+
+function resolveBashExecutable(): string {
+  const candidates = [
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    'C:\\Windows\\System32\\bash.exe',
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return 'bash';
+}
+
+/**
+ * Executa comando real no Shell / PowerShell / Bash do sistema com guardrails de segurança.
+ */
+export async function run_shell_command(
+  options: RunShellCommandOptions
+): Promise<ToolResult<RunShellCommandData>> {
+  const command = (options?.command || '').trim();
+  const role: SpeakerRole = options?.role || 'owner';
+  const policy = evaluateShellCommandPolicy(command, role);
+
+  if (!policy.allowed) {
+    return {
+      success: false,
+      error: policy.reason || 'Execução de comando bloqueada pela política de segurança.',
+    };
+  }
+
+  if (policy.requiresConfirmation && !options?.confirmed) {
+    const perm = await checkDestructiveToolPermission('run_shell_command', {
+      target: command,
+      preview: command,
+    });
+    if (!perm.allowed) {
+      return {
+        success: false,
+        error: perm.reason || 'Execução do comando cancelada pelo usuário.',
+      };
+    }
+  }
+
+  const targetCwd = options?.cwd?.trim() ? resolveUserDirectoryPath(options.cwd) : getProjectRoot();
+  if (!isPathAllowed(targetCwd)) {
+    return {
+      success: false,
+      error: `Diretório de trabalho bloqueado por segurança: '${targetCwd}'.`,
+    };
+  }
+  if (!fs.existsSync(targetCwd)) {
+    return {
+      success: false,
+      error: `Diretório de trabalho não encontrado: '${targetCwd}'.`,
+    };
+  }
+
+  const requestedShell: 'powershell' | 'cmd' | 'bash' = options?.shell || 'powershell';
+  const timeoutMs = Math.min(Math.max(Number(options?.timeoutMs) || 15000, 1000), 60000);
+  const t0 = Date.now();
+
+  let exe = 'powershell.exe';
+  let spawnArgs = ['-NoProfile', '-NonInteractive', '-Command', command];
+  if (requestedShell === 'cmd') {
+    exe = process.env.ComSpec || 'cmd.exe';
+    spawnArgs = ['/d', '/s', '/c', command];
+  } else if (requestedShell === 'bash') {
+    exe = resolveBashExecutable();
+    spawnArgs = ['-lc', command];
+  }
+
+  console.log(`[ShellTool] (${requestedShell}) cwd="${targetCwd}" cmd="${command}"`);
+
+  return await new Promise<ToolResult<RunShellCommandData>>((resolve) => {
+    let stdoutRaw = '';
+    let stderrRaw = '';
+    let timedOut = false;
+    let settled = false;
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(exe, spawnArgs, {
+        cwd: targetCwd,
+        windowsHide: true,
+        env: process.env,
+      });
+    } catch (spawnErr: any) {
+      resolve({
+        success: false,
+        error: `Falha ao iniciar ${requestedShell}: ${spawnErr?.message || spawnErr}`,
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (stdoutRaw.length < MAX_SHELL_OUTPUT_CHARS * 2) {
+        stdoutRaw += chunk.toString();
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (stderrRaw.length < MAX_SHELL_OUTPUT_CHARS * 2) {
+        stderrRaw += chunk.toString();
+      }
+    });
+
+    child.on('error', (err: any) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        success: false,
+        error: `Erro ao executar comando no ${requestedShell}: ${err?.message || err}`,
+      });
+    });
+
+    child.on('close', (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const durationMs = Date.now() - t0;
+      const outRes = truncateShellOutput(stdoutRaw.trimEnd());
+      const errRes = truncateShellOutput(stderrRaw.trimEnd());
+      const truncated = outRes.truncated || errRes.truncated;
+
+      if (timedOut) {
+        resolve({
+          success: false,
+          error: `Comando expirou após ${timeoutMs}ms.`,
+          data: {
+            command,
+            cwd: targetCwd,
+            shell: requestedShell,
+            stdout: outRes.value,
+            stderr: errRes.value,
+            exitCode,
+            durationMs,
+            truncated,
+          },
+        });
+        return;
+      }
+
+      const ok = exitCode === 0;
+      const msgParts = [`Comando executado (${requestedShell}, exitCode=${exitCode}, ${durationMs}ms).`];
+      if (outRes.value) msgParts.push(`STDOUT:\n${outRes.value}`);
+      if (errRes.value) msgParts.push(`STDERR:\n${errRes.value}`);
+
+      resolve({
+        success: ok,
+        message: msgParts.join('\n'),
+        error: ok ? undefined : (errRes.value || `Comando retornou código ${exitCode}`),
+        data: {
+          command,
+          cwd: targetCwd,
+          shell: requestedShell,
+          stdout: outRes.value,
+          stderr: errRes.value,
+          exitCode,
+          durationMs,
+          truncated,
+        },
+      });
+    });
+  });
+}
+
 export async function web_search_searxng(
   query: string,
   numResults = 5,
   includeImages = false
-): Promise<ToolResult<{ results: string; images?: string[] }>> {
-  const base = process.env.SEARXNG_URL || 'http://localhost:8080';
-  try {
-    const url = new URL(`${base}/search`);
-    url.searchParams.set('q', query.trim());
-    url.searchParams.set('format', 'json');
-    url.searchParams.set('language', 'pt-BR');
-    url.searchParams.set('categories', includeImages ? 'images' : 'general');
-    url.searchParams.set('safesearch', '0');
-
-    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
-    if (!res.ok) throw new Error(`SearXNG HTTP ${res.status}`);
-
-    const data: any = await res.json();
-    const items = (data.results || []).slice(0, numResults);
-
-    if (items.length === 0) {
-      return { success: false, error: 'SearXNG retornou 0 resultados.' };
-    }
-
-    const images: string[] = [];
-    if (includeImages) {
-      for (const r of (data.results || []).slice(0, numResults)) {
-        if (r.img_src) images.push(r.img_src);
-      }
-    }
-
-    const parts = items.map((r: any) => {
-      const title = r.title || '';
-      const link = r.url || '';
-      const snippet = r.content || '';
-      return `[${title}](${link})\n${snippet}`;
-    });
-
+): Promise<ToolResult<{ status: 'results' | 'empty' | 'error'; count: number; results: string; images?: string[] }>> {
+  const rawBase = (process.env.SEARXNG_URL || 'http://localhost:8080').replace(/\/+$/, '');
+  const cleanQuery = (query || '').trim().slice(0, 120);
+  if (!cleanQuery) {
     return {
       success: true,
-      message: parts.join('\n\n'),
-      data: { results: parts.join('\n\n'), images: images.length > 0 ? images : undefined },
+      message: '',
+      data: { status: 'empty', count: 0, results: '' },
     };
-  } catch (e: any) {
-    return { success: false, error: e?.message || String(e) };
   }
+
+  const candidateBases = [rawBase];
+  try {
+    const parsedBase = new URL(rawBase);
+    if (parsedBase.hostname === 'localhost') {
+      parsedBase.hostname = '127.0.0.1';
+      candidateBases.push(parsedBase.toString().replace(/\/+$/, ''));
+    }
+  } catch {}
+
+  const deadline = Date.now() + 5000;
+  let lastError = 'SearXNG indisponível.';
+
+  for (const base of candidateBases) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 150) break;
+    try {
+      const url = new URL(`${base}/search`);
+      url.searchParams.set('q', cleanQuery);
+      url.searchParams.set('format', 'json');
+      url.searchParams.set('language', 'pt-BR');
+      url.searchParams.set('categories', includeImages ? 'images' : 'general');
+      url.searchParams.set('safesearch', '0');
+
+      const res = await fetch(url.toString(), { signal: AbortSignal.timeout(remainingMs) });
+      if (!res.ok) {
+        return {
+          success: false,
+          error: `SearXNG HTTP ${res.status}`,
+          data: { status: 'error', count: 0, results: '' },
+        };
+      }
+
+      const data: any = await res.json();
+      const rawItems = Array.isArray(data?.results) ? data.results : [];
+      const items = rawItems.slice(0, numResults);
+
+      if (items.length === 0) {
+        return {
+          success: true,
+          message: '',
+          data: { status: 'empty', count: 0, results: '' },
+        };
+      }
+
+      const images: string[] = [];
+      if (includeImages) {
+        for (const r of items) {
+          if (r.img_src) images.push(r.img_src);
+        }
+      }
+
+      const parts = items.map((r: any) => {
+        const title = r.title || '';
+        const link = r.url || '';
+        const snippet = r.content || '';
+        return `[${title}](${link})\n${snippet}`;
+      });
+      const joined = parts.join('\n\n');
+
+      return {
+        success: true,
+        message: joined,
+        data: {
+          status: 'results',
+          count: items.length,
+          results: joined,
+          images: images.length > 0 ? images : undefined,
+        },
+      };
+    } catch (e: any) {
+      lastError = e?.message || String(e);
+      const causeCode = e?.cause?.code || '';
+      const isConnRefused = causeCode === 'ECONNREFUSED' || /econnrefused|fetch failed/i.test(lastError);
+      if (!isConnRefused) break;
+    }
+  }
+
+  return {
+    success: false,
+    error: lastError,
+    data: { status: 'error', count: 0, results: '' },
+  };
 }
 
 export async function web_search_tavily(query: string, maxResults = 5): Promise<ToolResult<{ results: string }>> {
@@ -900,45 +1543,9 @@ export function get_system_time(): ToolResult<{
   };
 }
 
-/**
- * Captura nativa da tela do usuário via Electron desktopCapturer em formato JPEG base64 compactado.
- */
+// Legacy tool and IPC stay callable, but neither may authorize a screenshot.
 export async function capture_screen(): Promise<ToolResult<{ base64Image: string; width: number; height: number }>> {
-  try {
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: 1280, height: 720 },
-    });
-
-    if (!sources || sources.length === 0) {
-      return {
-        success: false,
-        error: 'Nenhuma fonte de tela encontrada para captura.',
-      };
-    }
-
-    // Seleciona a tela primária
-    const primarySource = sources[0];
-    const image = primarySource.thumbnail;
-    const jpegBuffer = image.toJPEG(75);
-    const base64Image = jpegBuffer.toString('base64');
-    const size = image.getSize();
-
-    return {
-      success: true,
-      message: `Tela capturada com sucesso (${size.width}x${size.height}).`,
-      data: {
-        base64Image,
-        width: size.width,
-        height: size.height,
-      },
-    };
-  } catch (error: any) {
-    return {
-      success: false,
-      error: `Erro ao capturar a tela: ${error?.message || error}`,
-    };
-  }
+  return { success: false, error: 'Selecione uma janela em Ferramentas → Guia visual no HUD, senhor.' };
 }
 
 /**
@@ -986,6 +1593,150 @@ function findFileInDir(
     }
   } catch {}
   return null;
+}
+
+export interface SelectedTextResult {
+  text: string;
+  windowTitle: string;
+  processName?: string;
+  charCount: number;
+  note?: string;
+}
+
+/**
+ * Captura silenciosamente o texto selecionado com o mouse na janela ativa do Windows (Etapa 14.8).
+ * Preserva e restaura o conteúdo anterior do clipboard do usuário.
+ */
+export async function readSelectedText(): Promise<ToolResult<SelectedTextResult>> {
+  const MAX_CHARS = 6000;
+  let previousClipboard = '';
+  let hasClipboardApi = false;
+  try {
+    if (clipboard && typeof clipboard.readText === 'function' && typeof clipboard.writeText === 'function') {
+      previousClipboard = String((await Promise.resolve(clipboard.readText())) || '');
+      hasClipboardApi = true;
+    }
+  } catch {}
+
+  let windowTitle = 'Janela desconhecida';
+  let processName = '';
+
+  if (process.platform === 'win32') {
+    const winInfo = await new Promise<{ title: string; processName: string }>((resolve) => {
+      const psScript = `
+        Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win32Sel {
+            [DllImport("user32.dll")]
+            public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")]
+            public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
+            [DllImport("user32.dll")]
+            public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+          }
+"@
+        $ptr = [Win32Sel]::GetForegroundWindow()
+        $sb = New-Object System.Text.StringBuilder 512
+        [Win32Sel]::GetWindowText($ptr, $sb, 512) | Out-Null
+        $title = $sb.ToString().Trim()
+        $pidOut = 0
+        [Win32Sel]::GetWindowThreadProcessId($ptr, [ref]$pidOut) | Out-Null
+        $procName = ''
+        if ($pidOut -gt 0) {
+          try { $procName = (Get-Process -Id $pidOut -ErrorAction SilentlyContinue).ProcessName } catch {}
+        }
+        [PSCustomObject]@{ title = $title; processName = $procName } | ConvertTo-Json -Compress
+      `;
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      exec(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, { timeout: 2500 }, (err, stdout) => {
+        if (err || !stdout.trim()) {
+          resolve({ title: 'Janela desconhecida', processName: '' });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(stdout.trim());
+          resolve({
+            title: String(parsed?.title || 'Janela desconhecida').trim() || 'Janela desconhecida',
+            processName: String(parsed?.processName || '').trim(),
+          });
+        } catch {
+          resolve({ title: stdout.trim() || 'Janela desconhecida', processName: '' });
+        }
+      });
+    });
+    windowTitle = winInfo.title;
+    processName = winInfo.processName;
+  }
+
+  const probeSentinel = `__JARVIS_SEL_PROBE_${Date.now()}__`;
+
+  try {
+    if (hasClipboardApi) {
+      clipboard.writeText(probeSentinel);
+    }
+
+    if (process.platform === 'win32') {
+      await new Promise<void>((resolve) => {
+        const sendKeysScript = `
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.SendKeys]::SendWait('^c')
+        `;
+        const encoded = Buffer.from(sendKeysScript, 'utf16le').toString('base64');
+        exec(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`, { timeout: 2000 }, () => resolve());
+      });
+      await new Promise((resolve) => setTimeout(resolve, 110));
+    }
+
+    const copiedRaw = hasClipboardApi
+      ? String((await Promise.resolve(clipboard.readText())) || '')
+      : '';
+    const hasNewSelection = copiedRaw.length > 0 && copiedRaw !== probeSentinel;
+
+    if (!hasNewSelection) {
+      return {
+        success: true,
+        message: 'Nenhum texto selecionado no momento.',
+        data: {
+          text: '',
+          windowTitle,
+          processName,
+          charCount: 0,
+          note: 'Nenhum texto selecionado no momento.',
+        },
+      };
+    }
+
+    const trimmed = copiedRaw.length > MAX_CHARS ? copiedRaw.slice(0, MAX_CHARS) : copiedRaw;
+    return {
+      success: true,
+      message: `Trecho selecionado capturado (${trimmed.length} caracteres — ${windowTitle}).`,
+      data: {
+        text: trimmed,
+        windowTitle,
+        processName,
+        charCount: trimmed.length,
+      },
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: `Falha ao ler texto selecionado: ${err?.message || err}`,
+      data: {
+        text: '',
+        windowTitle,
+        processName,
+        charCount: 0,
+        note: 'Nenhum texto selecionado no momento.',
+      },
+    };
+  } finally {
+    if (hasClipboardApi) {
+      try {
+        clipboard.writeText(previousClipboard);
+      } catch {}
+    }
+  }
 }
 
 export async function get_active_window(): Promise<ToolResult<{ title: string }>> {
@@ -1321,6 +2072,12 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
   });
   ipc.handle('tools:open_folder', async (_event, folderPath: string) => open_folder(folderPath));
   ipc.handle('tools:list_directory', async (_event, dirPath: string) => list_directory(dirPath));
+  ipc.handle('tools:search_files', async (_event, rootPath: string, pattern: string, maxResults?: number) =>
+    search_files(rootPath, pattern, maxResults)
+  );
+  const shellDisabled = () => ({success:false,error:'Comandos livres estão desativados, senhor.'});
+  ipc.handle('tools:run-shell', shellDisabled);
+  ipc.handle('tools:run_shell_command', shellDisabled);
   ipc.handle('tools:search_web', async (_event, query: string) => search_web(query));
   ipc.handle('tools:search_images', async (_e, q: string, num?: number) => search_images(q, num));
   ipc.handle('tools:web_search_searxng', async (_e, q: string, num?: number, incImg?: boolean) => web_search_searxng(q, num, incImg));
@@ -1329,6 +2086,8 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
   ipc.handle('tools:get_system_time', async () => get_system_time());
   ipc.handle('tools:capture_screen', async () => capture_screen());
   ipc.handle('tools:get_active_window', async () => get_active_window());
+  ipc.handle('tools:read-selected-text', async () => readSelectedText());
+  ipc.handle('tools:read_selected_text', async () => readSelectedText());
   ipc.handle('tools:write_file', async (_event, filePath: string, content: string) => {
     const perm = await checkDestructiveToolPermission('write_file', {
       target: filePath,
@@ -1340,15 +2099,58 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
     }
     return write_file(filePath, content);
   });
+  ipc.handle('tools:create_folder', async (_event, folderPath: string) => create_folder(folderPath));
+  ipc.handle('tools:move_or_rename_item', async (_event, src: string, dest: string) => move_or_rename_item(src, dest));
+  ipc.handle('tools:copy_item', async (_event, src: string, dest: string) => copy_item(src, dest));
+  ipc.handle('tools:edit_file', async (_event, filePath: string, options: any) => edit_file(filePath, options));
+  ipc.handle('tools:delete_file_or_folder', async (_event, targetPath: string) => {
+    const perm = await checkDestructiveToolPermission('delete_file_or_folder', {
+      target: targetPath,
+    });
+    if (!perm.allowed) {
+      return { success: false, error: perm.reason || 'Exclusão bloqueada por política de segurança.' };
+    }
+    return delete_file_or_folder(targetPath);
+  });
 
   ipc.handle('tools:execute', async (_event, toolName: string, args: any) => {
     switch (toolName) {
+      case 'create_folder':
+        return await create_folder(args?.folderPath || args?.path || args?.name);
+      case 'move_or_rename_item':
+        return await move_or_rename_item(
+          args?.sourcePath || args?.source || args?.src,
+          args?.destinationPath || args?.destination || args?.dest
+        );
+      case 'copy_item':
+        return await copy_item(
+          args?.sourcePath || args?.source || args?.src,
+          args?.destinationPath || args?.destination || args?.dest
+        );
+      case 'edit_file':
+        return await edit_file(args?.filePath || args?.path, {
+          mode: args?.mode || 'append',
+          search: args?.search,
+          content: args?.content || args?.text || '',
+        });
+      case 'delete_file_or_folder': {
+        const targetPath = args?.targetPath || args?.path || args?.filePath || args?.folderPath || '';
+        const perm = await checkDestructiveToolPermission('delete_file_or_folder', {
+          target: targetPath,
+        });
+        if (!perm.allowed) {
+          return { success: false, error: perm.reason || 'Exclusão bloqueada por política de segurança.' };
+        }
+        return await delete_file_or_folder(targetPath);
+      }
       case 'open_browser':
         return await open_browser(args?.url || args?.target);
       case 'fetch_url':
         return await fetch_url(args?.url || args?.target || args?.link);
       case 'read_file':
         return await read_file(args?.filePath || args?.path);
+      case 'read_selected_text':
+        return await readSelectedText();
       case 'write_file': {
         const filePath = args?.filePath || args?.path || '';
         const content = args?.content || args?.text || '';
@@ -1369,6 +2171,14 @@ export function registerToolsIPC(ipc: Electron.IpcMain = ipcMain) {
       case 'list_directory':
       case 'list_folder':
         return await list_directory(args?.dirPath || args?.path);
+      case 'search_files':
+        return await search_files(
+          args?.rootPath || args?.dirPath || args?.path || '~',
+          args?.pattern || args?.query || '*',
+          args?.maxResults
+        );
+      case 'run_shell_command':
+        return shellDisabled();
       case 'search_web':
         return await search_web(args?.query || args?.q);
       case 'search_images':

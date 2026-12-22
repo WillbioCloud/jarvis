@@ -1,5 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import * as THREE from 'three';
+import { backgroundTaskRunner } from '../services/backgroundTaskRunner';
+import {
+  HOLO_PARTICLE_COUNT,
+  hologramEngine,
+  CompiledHoloScene,
+} from '../services/hologramEngine';
 
 interface JarvisOrbProps {
   intensity: number; // 0 a 100
@@ -8,6 +14,11 @@ interface JarvisOrbProps {
 }
 
 export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick }) => {
+  const hasRunningTasks = useSyncExternalStore(
+    backgroundTaskRunner.subscribe,
+    backgroundTaskRunner.getHasRunningTasks,
+    backgroundTaskRunner.getHasRunningTasks
+  );
   const mountRef = useRef<HTMLDivElement>(null);
   const intensityRef = useRef(intensity);
   const stateRef = useRef(state);
@@ -28,7 +39,7 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
     // Limpa qualquer canvas anterior (evita bug de duplicação / sombra no StrictMode)
     container.innerHTML = '';
 
-    const size = 440;
+    const size = 400;
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
     camera.position.z = 5.8;
@@ -57,11 +68,16 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
     mainGroup.add(coreMesh);
 
-    // 2. Esfera de Plasma de Partículas (Fibonacci Sphere)
-    const particleCount = 8000;
+    // 2. Esfera de Plasma de Partículas + Motor Holográfico Multi-Ator na GPU (Etapa 15)
+    // 10.800 partículas em uma única draw call (THREE.Points + THREE.ShaderMaterial GLSL na GPU Vega 7)
+    const particleCount = HOLO_PARTICLE_COUNT;
     const partGeo = new THREE.BufferGeometry();
     const positions = new Float32Array(particleCount * 3);
     const baseDirs = new Float32Array(particleCount * 3);
+    const targetPositions = new Float32Array(particleCount * 3);
+    const targetColors = new Float32Array(particleCount * 3);
+    const hasCustomColor = new Float32Array(particleCount);
+    const isMotionAttr = new Float32Array(particleCount);
     const randomPhases = new Float32Array(particleCount);
 
     const goldenRatio = (1 + Math.sqrt(5)) / 2;
@@ -84,22 +100,164 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
       baseDirs[i * 3 + 1] = dy;
       baseDirs[i * 3 + 2] = dz;
 
+      targetPositions[i * 3] = dx * r;
+      targetPositions[i * 3 + 1] = dy * r;
+      targetPositions[i * 3 + 2] = dz * r;
+
+      targetColors[i * 3] = 0.06;
+      targetColors[i * 3 + 1] = 0.72;
+      targetColors[i * 3 + 2] = 0.51;
+
+      hasCustomColor[i] = 0.0;
+      isMotionAttr[i] = 0.0;
       randomPhases[i] = Math.random() * Math.PI * 2;
     }
 
     partGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    partGeo.setAttribute('aBaseDir', new THREE.BufferAttribute(baseDirs, 3));
+    const targetPosBufferAttr = new THREE.BufferAttribute(targetPositions, 3);
+    const targetColBufferAttr = new THREE.BufferAttribute(targetColors, 3);
+    const hasCustomColBufferAttr = new THREE.BufferAttribute(hasCustomColor, 1);
+    const isMotionBufferAttr = new THREE.BufferAttribute(isMotionAttr, 1);
+    partGeo.setAttribute('aTargetPos', targetPosBufferAttr);
+    partGeo.setAttribute('aTargetColor', targetColBufferAttr);
+    partGeo.setAttribute('aHasCustomColor', hasCustomColBufferAttr);
+    partGeo.setAttribute('aIsMotion', isMotionBufferAttr);
+    partGeo.setAttribute('aPhase', new THREE.BufferAttribute(randomPhases, 1));
 
-    const partMat = new THREE.PointsMaterial({
-      size: 0.018,
-      color: 0x1d4ed8, // Inicializa no azul normal
+    const partUniforms = {
+      uTime: { value: 0 },
+      uMorph: { value: 0 },
+      uVolume: { value: 0 },
+      uPulseClick: { value: 0 },
+      uIsIdle: { value: 1.0 },
+      uPointSize: { value: 0.018 * (size / 2.2) },
+      uBaseColor: { value: new THREE.Color(0x1d4ed8) },
+      uHasMotion: { value: 0.0 },
+      uMotionProgress: { value: 0.0 },
+      uMotionFrom: { value: new THREE.Vector3(-0.6, 0, 0) },
+      uMotionVia: { value: new THREE.Vector3(0, 0.35, 0) },
+      uMotionTo: { value: new THREE.Vector3(0.6, 0, 0) },
+    };
+
+    const partMat = new THREE.ShaderMaterial({
+      uniforms: partUniforms,
       transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: `
+        attribute vec3 aBaseDir;
+        attribute vec3 aTargetPos;
+        attribute vec3 aTargetColor;
+        attribute float aHasCustomColor;
+        attribute float aIsMotion;
+        attribute float aPhase;
+
+        uniform float uTime;
+        uniform float uMorph;
+        uniform float uVolume;
+        uniform float uPulseClick;
+        uniform float uIsIdle;
+        uniform float uPointSize;
+        uniform vec3 uBaseColor;
+        uniform float uHasMotion;
+        uniform float uMotionProgress;
+        uniform vec3 uMotionFrom;
+        uniform vec3 uMotionVia;
+        uniform vec3 uMotionTo;
+
+        varying vec3 vColor;
+        varying float vAlpha;
+
+        void main() {
+          // 1. Posição base na esfera com ondulação harmônica 3D reativa à voz
+          float waveAmp = uIsIdle > 0.5
+            ? 0.015
+            : (0.03 + uVolume * 0.30 + uPulseClick * 0.15);
+          float noise =
+            sin(aBaseDir.x * 6.0 + uTime * 4.2 + aPhase * 0.25) *
+            cos(aBaseDir.y * 6.0 + uTime * 3.4) *
+            sin(aBaseDir.z * 6.0 + uTime * 3.8);
+          float maxRadius = uIsIdle > 0.5 ? 0.90 : 1.15;
+          float radius = min(maxRadius, 0.78 + noise * waveAmp + uVolume * 0.18 + uPulseClick * 0.10);
+          vec3 spherePos = aBaseDir * radius;
+
+          // 2. Posição alvo holográfica (atores estáticos ou trajetória Bézier quadrática)
+          vec3 holoPos = aTargetPos;
+          if (aIsMotion > 0.5 && uHasMotion > 0.5) {
+            float mt = clamp(uMotionProgress, 0.0, 1.0);
+            float inv = 1.0 - mt;
+            vec3 bezierCenter = inv * inv * uMotionFrom + 2.0 * inv * mt * uMotionVia + mt * mt * uMotionTo;
+            holoPos = bezierCenter + aTargetPos;
+          }
+
+          // Micro-vibração orgânica da imaginação holográfica ao falar
+          holoPos += aBaseDir * (sin(uTime * 5.0 + aPhase) * (0.012 + uVolume * 0.035));
+
+          float morphFactor = smoothstep(0.0, 1.0, clamp(uMorph, 0.0, 1.0));
+          vec3 finalPos = mix(spherePos, holoPos, morphFactor);
+
+          vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          gl_PointSize = (uPointSize / max(1.2, -mvPosition.z)) * (1.0 + morphFactor * 0.25);
+
+          vec3 actorCol = mix(uBaseColor, aTargetColor, aHasCustomColor);
+          vColor = mix(uBaseColor, actorCol, morphFactor);
+          vAlpha = 0.88 + morphFactor * 0.10;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        varying float vAlpha;
+
+        void main() {
+          vec2 cxy = 2.0 * gl_PointCoord - 1.0;
+          float r2 = dot(cxy, cxy);
+          if (r2 > 1.0) discard;
+          float glow = exp(-r2 * 2.4);
+          gl_FragColor = vec4(vColor, vAlpha * glow);
+        }
+      `,
     });
 
     const particleSystem = new THREE.Points(partGeo, partMat);
     mainGroup.add(particleSystem);
+
+    let targetMorph = 0.0;
+    let currentMorph = 0.0;
+    let activeMotionMeta = hologramEngine.getCurrentCompiledScene().motionMeta;
+    let motionStartAt = performance.now();
+
+    const applyCompiledHoloScene = (compiled: CompiledHoloScene) => {
+      targetMorph = compiled.hasCustomTargets ? 1.0 : 0.0;
+      activeMotionMeta = compiled.motionMeta;
+      motionStartAt = performance.now();
+
+      if (compiled.hasCustomTargets) {
+        targetPosBufferAttr.array.set(compiled.targetPositions);
+        targetPosBufferAttr.needsUpdate = true;
+
+        targetColBufferAttr.array.set(compiled.targetColors);
+        targetColBufferAttr.needsUpdate = true;
+
+        hasCustomColBufferAttr.array.set(compiled.hasCustomColorFlags);
+        hasCustomColBufferAttr.needsUpdate = true;
+
+        isMotionBufferAttr.array.set(compiled.isMotionFlags);
+        isMotionBufferAttr.needsUpdate = true;
+
+        partUniforms.uHasMotion.value = compiled.motionMeta.active ? 1.0 : 0.0;
+        partUniforms.uMotionFrom.value.set(...compiled.motionMeta.from);
+        partUniforms.uMotionVia.value.set(...compiled.motionMeta.via);
+        partUniforms.uMotionTo.value.set(...compiled.motionMeta.to);
+      } else {
+        partUniforms.uHasMotion.value = 0.0;
+      }
+    };
+
+    const unsubscribeHolo = hologramEngine.subscribe((_cue, compiled) => {
+      applyCompiledHoloScene(compiled);
+    });
 
     // 3. Três Anéis Giroscópicos Magnéticos (Estilo MCU Jarvis)
     const createGyroRing = (radius: number, tube: number, opacity: number) => {
@@ -155,13 +313,34 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
         targetColor.setHex(0x1d4ed8); // Azul Normal / Royal (Repouso)
       }
 
-      partMat.color.lerp(targetColor, 0.15);
+      partUniforms.uBaseColor.value.lerp(targetColor, 0.15);
       coreMat.color.lerp(targetColor, 0.15);
       (ring1.material as THREE.MeshBasicMaterial).color.lerp(targetColor, 0.15);
       (ring2.material as THREE.MeshBasicMaterial).color.lerp(targetColor, 0.15);
       (ring3.material as THREE.MeshBasicMaterial).color.lerp(targetColor, 0.15);
 
-      // Velocidade de rotação reativa ao estado e à voz
+      // Interpolação suave do morph holográfico na GPU (uMorph 0..1)
+      currentMorph += (targetMorph - currentMorph) * 0.12;
+      if (Math.abs(targetMorph - currentMorph) < 0.001) {
+        currentMorph = targetMorph;
+      }
+      partUniforms.uMorph.value = currentMorph;
+      partUniforms.uTime.value = t;
+      partUniforms.uVolume.value = smoothedVol;
+      partUniforms.uPulseClick.value = pulseClickRef.current;
+      partUniforms.uIsIdle.value = stateRef.current === 'idle' ? 1.0 : 0.0;
+      partUniforms.uPointSize.value = (0.018 + smoothedVol * 0.016) * (size / 1.45);
+
+      if (activeMotionMeta.active) {
+        const elapsed = performance.now() - motionStartAt;
+        const dur = Math.max(400, activeMotionMeta.durationMs);
+        const prog = activeMotionMeta.loop
+          ? (elapsed % dur) / dur
+          : Math.min(1.0, elapsed / dur);
+        partUniforms.uMotionProgress.value = prog;
+      }
+
+      // Velocidade de rotação reativa ao estado e à voz (estabiliza rotação do particleSystem durante projeção de atores)
       const speedMult =
         stateRef.current === 'thinking' ? 3.5 :
         stateRef.current === 'speaking' ? 2.0 + smoothedVol * 2.0 :
@@ -170,8 +349,14 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
       coreMesh.rotation.y -= 0.01 * speedMult;
       coreMesh.rotation.z += 0.008 * speedMult;
 
-      particleSystem.rotation.y += 0.005 * speedMult;
-      particleSystem.rotation.x = Math.sin(t * 0.5) * 0.2;
+      if (currentMorph > 0.05) {
+        // Quando projetando hologramas/texto, alinha suavemente o plano frontal para leitura nítida
+        particleSystem.rotation.y += (0 - particleSystem.rotation.y) * 0.14;
+        particleSystem.rotation.x += (0 - particleSystem.rotation.x) * 0.14;
+      } else {
+        particleSystem.rotation.y += 0.005 * speedMult;
+        particleSystem.rotation.x = Math.sin(t * 0.5) * 0.2;
+      }
 
       ring1.rotation.z += 0.015 * speedMult;
       ring1.rotation.x += 0.008 * speedMult;
@@ -187,40 +372,10 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
       const groupScale = 1.0 + (isIdleG ? 0 : smoothedVol * 0.15 + pulseClickRef.current * 0.10);
       mainGroup.scale.set(groupScale, groupScale, groupScale);
 
-      // Deformação das partículas reativa à voz (efeito de plasma sonoro acentuado)
-      const posAttr = partGeo.attributes.position as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      const isIdle = stateRef.current === 'idle';
-      const waveAmp = isIdle
-        ? 0.015
-        : 0.03 + smoothedVol * 0.30 + pulseClickRef.current * 0.15;
-      partMat.size = 0.018 + smoothedVol * 0.016;
-
-      for (let i = 0; i < particleCount; i++) {
-        const idx = i * 3;
-        const dx = baseDirs[idx];
-        const dy = baseDirs[idx + 1];
-        const dz = baseDirs[idx + 2];
-
-        // Ondulação harmônica 3D na superfície da esfera com alta reatividade
-        const noise =
-          Math.sin(dx * 6 + t * 4.2) *
-          Math.cos(dy * 6 + t * 3.4) *
-          Math.sin(dz * 6 + t * 3.8);
-
-        const maxRadius = isIdle ? 0.90 : 1.15;
-        const radius = Math.min(maxRadius, 0.78 + noise * waveAmp + smoothedVol * 0.18 + pulseClickRef.current * 0.10);
-
-        arr[idx] = dx * radius;
-        arr[idx + 1] = dy * radius;
-        arr[idx + 2] = dz * radius;
-      }
-      posAttr.needsUpdate = true;
-
       // Escala elástica do núcleo interno e anéis
       const coreScale = 1 + smoothedVol * 0.85 + pulseClickRef.current * 0.45;
       coreMesh.scale.set(coreScale, coreScale, coreScale);
-      coreMat.opacity = 0.40 + smoothedVol * 0.45;
+      coreMat.opacity = (0.40 + smoothedVol * 0.45) * (1.0 - currentMorph * 0.45);
 
       const ringScale = 1 + smoothedVol * 0.30 + pulseClickRef.current * 0.25;
       ring1.scale.set(ringScale, ringScale, ringScale);
@@ -233,6 +388,7 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
     animate();
 
     return () => {
+      unsubscribeHolo();
       cancelAnimationFrame(animId);
       renderer.dispose();
       partGeo.dispose();
@@ -317,7 +473,7 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
       onPointerCancel={onPointerCancel}
       onClick={handleClick}
       title="Clique para falar/parar • Segure e arraste para mover o Orbe"
-      className="relative flex items-center justify-center w-[440px] h-[440px] rounded-full select-none cursor-grab active:cursor-grabbing pointer-events-auto"
+      className="relative flex items-center justify-center w-[400px] h-[400px] rounded-full select-none cursor-grab active:cursor-grabbing pointer-events-auto"
     >
       {/* Halo de Áudio / Shockwave Pulsante em tempo real com a voz do usuário */}
       <div
@@ -347,7 +503,7 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
       />
 
       {/* Canvas 3D Único */}
-      <div ref={mountRef} className="w-[440px] h-[440px] flex items-center justify-center pointer-events-none overflow-hidden rounded-full" />
+      <div ref={mountRef} className="w-[400px] h-[400px] flex items-center justify-center pointer-events-none overflow-hidden rounded-full" />
 
       {/* Micro-badge de Status Dinâmico */}
       {state === 'listening' && (
@@ -358,6 +514,12 @@ export const JarvisOrb: React.FC<JarvisOrbProps> = ({ intensity, state, onClick 
       {state === 'thinking' && (
         <div className="absolute top-[calc(50%+96px)] px-2 py-0.5 rounded-full bg-amber-950/90 border border-amber-400 text-[8px] font-mono text-amber-300 font-extrabold uppercase tracking-widest shadow-[0_0_10px_rgba(245,158,11,0.7)] pointer-events-none animate-pulse">
           PENSANDO
+        </div>
+      )}
+      {hasRunningTasks && (
+        <div className="absolute top-[calc(50%-108px)] flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/90 border border-cyan-400/60 text-[8px] font-mono text-cyan-300 font-bold uppercase tracking-widest shadow-[0_0_10px_rgba(6,182,212,0.45)] pointer-events-none">
+          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
+          <span>2º PLANO</span>
         </div>
       )}
     </div>

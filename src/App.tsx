@@ -1,44 +1,36 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { 
-  Mic, 
-  Send, 
-  Terminal, 
-  Globe, 
-  FileText, 
-  X, 
-  Cpu, 
-  Square,
-  CheckCircle2,
-  Volume2,
-  CircleDot,
-  Folder,
-  Clock,
-  Search,
-  Share2,
-  Maximize2,
-  MessageSquare,
-  Database,
-  RefreshCw,
-  Trash2,
-  ChevronDown,
-  ChevronUp,
-  AlertCircle
+import { useHudDictation } from './components/useHudDictation';
+import { readAttachment, type ChatAttachment } from './services/chatAttachment';
+import { memoryCompressor as startupMemory } from './services/memoryCompressor';
+import { vaults } from './services/vaults';
+import { decision, routes } from './services/memoryFirst';
+import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
+import {
+  Mic, Send, Terminal, FileText, X, Cpu, Square, CheckCircle2, Paperclip, UserRound,
+  Database, RefreshCw, Trash2, ChevronDown, ChevronUp, AlertCircle,
 } from 'lucide-react';
 import { jarvisStreamService, AgentStep } from './services/geminiStream';
+import type { PendingReminderDraft } from './services/reminderParser';
 import { voiceRecorder } from './services/voiceRecorder';
 import { wakeWordService } from './services/wakeWordService';
 import { chatHistoryService } from './services/chatHistoryService';
 import { JarvisOrb } from './components/JarvisOrb';
+import { OrbBar } from './components/OrbBar';
+import { orbSessionController } from './services/orbSessionController';
+import { VaultPanel } from './components/VaultPanel';
+import { Hud, Reactor, type HudPanel } from './components/Hud';
+import { safeImage, type HudMedia } from './components/HudStage';
+import { cleanTranscript, useHudTranscript } from './components/useHudTranscript';
 import { KnowledgeGraphView } from './components/KnowledgeGraphView';
-import { AppsView } from './components/AppsView';
 import { NotesEditor } from './components/NotesEditor';
 import { ImagePanel } from './components/ImagePanel';
+import { backgroundTaskRunner } from './services/backgroundTaskRunner';
 
 type AssistantState = 'idle' | 'listening' | 'thinking' | 'speaking';
-type AppMode = 'hud' | 'orb';
+type AppMode = 'hud' | 'orb' | 'stage';
 
 interface Message {
   id: string;
+  source?: 'voice' | 'text';
   sender: 'user' | 'jarvis' | 'system';
   text: string;
   toolUsed?: string;
@@ -116,7 +108,7 @@ function StepsTracker({ steps, isLive }: { steps: AgentStep[]; isLive?: boolean 
 }
 
 export default function App() {
-  const [mode, setMode] = useState<AppMode>('hud');
+  const [mode, setMode] = useState<AppMode>('orb');
   const [prompt, setPrompt] = useState('');
   const [messages, setMessages] = useState<Message[]>(() => {
     const saved = chatHistoryService.loadMessages();
@@ -141,8 +133,10 @@ export default function App() {
   const [micVolume, setMicVolume] = useState(0);
   const [orbIntensity, setOrbIntensity] = useState(10);
   const [liveStreamText, setLiveStreamText] = useState('');
-  const [visualizerValues, setVisualizerValues] = useState<number[]>([15, 25, 40, 60, 45, 20]);
-  const [activeTab, setActiveTab] = useState<'chat' | 'memory' | 'apps'>('chat');
+  const [activeTab, setActiveTab] = useState<HudPanel>('chat');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'Voz do Jarvis' | undefined>(undefined);
+  const [media, setMedia] = useState<HudMedia | null>(null);
+  const { caption, reset: clearTranscript } = useHudTranscript();
   const [reminders, setReminders] = useState<any[]>([]);
   const [isNotesOpen, setIsNotesOpen] = useState(false);
   const [notes, setNotes] = useState<any[]>([]);
@@ -152,12 +146,40 @@ export default function App() {
   const [isImagePanelOpen, setIsImagePanelOpen] = useState(false);
   const [isApinexQuotaExhausted, setIsApinexQuotaExhausted] = useState(false);
   const [apinexClaimUrl, setApinexClaimUrl] = useState<string>('');
+  const [ownerVoiceConfirmPending, setOwnerVoiceConfirmPending] = useState(false);
+  const [capturedSelection, setCapturedSelection] = useState<{ text: string; windowTitle: string; charCount: number } | null>(null);
+  const [pendingReminderDraft, setPendingReminderDraft] = useState<PendingReminderDraft | null>(() =>
+    jarvisStreamService.getPendingReminderDraft()
+  );
   const [liveSteps, setLiveSteps] = useState<AgentStep[]>([]);
   const liveStepsRef = useRef<AgentStep[]>([]);
   const pendingImagesRef = useRef<string[]>([]);
+  useSyncExternalStore(vaults.subscribe,()=>vaults.revision);
+  const hasRunningTasks = useSyncExternalStore(
+    backgroundTaskRunner.subscribe,
+    backgroundTaskRunner.getHasRunningTasks,
+    backgroundTaskRunner.getHasRunningTasks
+  );
+  const orbSession = useSyncExternalStore(
+    orbSessionController.subscribe,
+    orbSessionController.getSnapshot,
+    orbSessionController.getSnapshot
+  );
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const orbInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File>();
+  const [notice, setNotice] = useState('');
+  const reading = useRef(false);
+  const [loadingFile, setLoadingFile] = useState(false);
+  const draftVersion = useRef(0);
+  const dictation = useHudDictation(text => {
+    setPrompt(previous => previous ? previous.trimEnd() + ' ' + text : text);
+    inputRef.current?.focus();
+  }, setNotice);
+  const dictating = dictation.phase !== 'idle';
 
   // Refs de sincronização imediata para evitar staleness em callbacks assíncronos
   const modeRef = useRef<AppMode>(mode);
@@ -168,21 +190,77 @@ export default function App() {
   const handleSubmitRef = useRef<(customQuery?: string) => Promise<void>>(() => Promise.resolve());
   const lastJarvisAnswerRef = useRef<string>('');
   const turnActiveRef = useRef(false);
+  const skipNextHistoryPersistRef = useRef(false);
 
   // Auto-scroll exclusivamente interno ao contêiner de mensagens (evita empurrar ou levantar o header do HUD!)
   useEffect(() => {
     if (messagesContainerRef.current) {
       messagesContainerRef.current.scrollTo({
         top: messagesContainerRef.current.scrollHeight,
-        behavior: 'smooth',
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
       });
     }
-  }, [messages, liveStreamText]);
+  }, [messages, liveStreamText, mode]);
+
+  // Ao redimensionar, acompanhe a última mensagem sem tirar o leitor do histórico.
+  useEffect(() => {
+    const list = messagesContainerRef.current;
+    if (!list) return;
+    let follow = true;
+    const remember = () => { follow = list.scrollHeight - list.scrollTop - list.clientHeight < 8; };
+    const observer = new ResizeObserver(() => {
+      if (follow) list.scrollTop = list.scrollHeight;
+    });
+    list.addEventListener('scroll', remember);
+    observer.observe(list);
+    return () => {
+      list.removeEventListener('scroll', remember);
+      observer.disconnect();
+    };
+  }, [mode]);
+
+  useEffect(() => {
+    const reset = () => {
+      draftVersion.current++;
+      dictation.cancel();
+      setFile(undefined);
+      setNotice('');
+      if (orbSessionController.sessionActive) orbSessionController.stopSession();
+      liveStepsRef.current = [];
+      setLiveSteps([]);
+      pendingImagesRef.current = [];
+      turnActiveRef.current = false;
+      setAssistantState('idle');
+      skipNextHistoryPersistRef.current = true;
+      setMessages(chatHistoryService.loadMessages());
+      setLiveStreamText('');
+      setPrompt('');
+      setMedia(null);
+      clearTranscript();
+    };
+    window.addEventListener('jarvis:vault',reset);
+    return () => window.removeEventListener('jarvis:vault',reset);
+  }, []);
 
   // Persistência contínua do histórico de mensagens no armazenamento local
   useEffect(() => {
+    if (skipNextHistoryPersistRef.current) {
+      skipNextHistoryPersistRef.current = false;
+      return;
+    }
     chatHistoryService.saveMessages(messages as any);
   }, [messages]);
+
+  // Sincronização reativa quando o Orb grava explicitamente no chat ativo do HUD
+  useEffect(() => {
+    const syncFromExternalWrite = () => {
+      const fresh = chatHistoryService.loadMessages();
+      skipNextHistoryPersistRef.current = true;
+      setMessages(fresh as any);
+    };
+    window.addEventListener('jarvis:chat-history-updated', syncFromExternalWrite);
+    return () => window.removeEventListener('jarvis:chat-history-updated', syncFromExternalWrite);
+  }, []);
 
   // Monitoramento e sincronização em tempo real do ciclo de vida de memória (30 dias)
   useEffect(() => {
@@ -228,14 +306,77 @@ export default function App() {
     };
 
     window.addEventListener('jarvis:apinex-quota-exhausted', handleApinexQuota);
+    const handleTtsCriticalError = (e: any) => {
+      const errMsg = e?.detail?.message;
+      if (!errMsg || !isTestingVoice || orbSessionController.sessionActive || modeRef.current !== 'hud') return;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `tts-err-${Date.now()}`,
+          sender: 'system',
+          text: errMsg,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          createdAt: Date.now(),
+        },
+      ]);
+    };
+    window.addEventListener('jarvis:tts-critical-error', handleTtsCriticalError);
+    const handleOwnerVoiceConfirmReq = () => setOwnerVoiceConfirmPending(true);
+    const handleOwnerVoiceConfirmed = () => setOwnerVoiceConfirmPending(false);
+    window.addEventListener('jarvis:owner-voice-confirm-request', handleOwnerVoiceConfirmReq);
+    window.addEventListener('jarvis:owner-voice-confirmed', handleOwnerVoiceConfirmed);
     let cleanupIpc: (() => void) | undefined;
     if (window.electronAPI?.onApinexQuotaExhausted) {
       cleanupIpc = window.electronAPI.onApinexQuotaExhausted(handleApinexQuota);
     }
     return () => {
       window.removeEventListener('jarvis:apinex-quota-exhausted', handleApinexQuota);
+      window.removeEventListener('jarvis:tts-critical-error', handleTtsCriticalError);
+      window.removeEventListener('jarvis:owner-voice-confirm-request', handleOwnerVoiceConfirmReq);
+      window.removeEventListener('jarvis:owner-voice-confirmed', handleOwnerVoiceConfirmed);
       cleanupIpc?.();
     };
+  }, [isTestingVoice]);
+
+  // Monitoramento e Alerta Proativo de Queda de Internet / Modo Sobrevivência (Etapa 10)
+  useEffect(() => {
+    if (!window.electronAPI?.onOfflineSurvivalMode) return;
+    const cleanup = window.electronAPI.onOfflineSurvivalMode((data: any) => {
+      const rec = data?.recommendation || 'Senhor, perdemos a conexão com a internet e ativei meus motores locais de contingência.';
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `sys-offline-${Date.now()}`,
+          sender: 'jarvis',
+          text: `⚠️ [MODO DE CONTINGÊNCIA OFFLINE ATIVADO]\n\n${rec}`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          createdAt: Date.now(),
+        },
+      ]);
+      // Dispara fala vocal local de contingência
+      jarvisStreamService.speakTextFallback(rec).catch(() => {});
+    });
+    return () => cleanup?.();
+  }, []);
+
+  // Assinatura de conclusão de tarefas em 2º plano (Etapa 11 — exibe entrega no chat/HUD mesmo após fim do modo pensando)
+  useEffect(() => {
+    const unsubscribeCompleted = backgroundTaskRunner.onTaskCompleted((completedTask) => {
+      const deliveryText =
+        completedTask.finalSummary?.trim() ||
+        `Concluí a tarefa em segundo plano "${completedTask.goal}", senhor.`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `bg-complete-${completedTask.id}-${Date.now()}`,
+          sender: 'jarvis',
+          text: deliveryText,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          createdAt: Date.now(),
+        },
+      ]);
+    });
+    return () => unsubscribeCompleted();
   }, []);
 
   const handleExtendMemory = useCallback(() => {
@@ -269,11 +410,38 @@ export default function App() {
     ]);
   }, []);
 
-  // Listener para teclas globais na janela (Esc fecha janela)
+  // Sincroniza modo da aplicação com o controlador de sessão do Orb (garante microfone desligado quando Orb desligado)
+  useEffect(() => {
+    orbSessionController.syncAppMode(mode);
+  }, [mode]);
+
+  // Os eventos de voz ficam no snapshot do Orb, inclusive enquanto o HUD está aberto.
+  // Sincroniza assistantState visual com a fase da sessão do Orb quando no modo Orb
+  useEffect(() => {
+    if (mode !== 'orb' && !orbSession.sessionActive) {
+      if (assistantStateRef.current === 'listening' && !isRecordingOrStartingRef.current) setAssistantState('idle');
+      return;
+    }
+    if (orbSession.phase === 'speaking') {
+      setAssistantState('speaking');
+    } else if (orbSession.phase === 'thinking' || orbSession.phase === 'transcribing') {
+      setAssistantState('thinking');
+    } else if (orbSession.sessionActive && orbSession.phase !== 'opening') {
+      setAssistantState('listening');
+    } else {
+      setAssistantState('idle');
+    }
+  }, [mode, orbSession.phase, orbSession.sessionActive]);
+
+  // Listener para teclas globais na janela (Esc fecha janela ou encerra sessão/gravação ativa)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isVoiceRecording) {
+        if (dictation.isActive()) {
+          dictation.cancel();
+        } else if (modeRef.current === 'orb' && orbSessionController.sessionActive) {
+          orbSessionController.stopSession();
+        } else if (isVoiceRecording) {
           cancelVoiceListening(true);
         } else if (window.electronAPI) {
           window.electronAPI.hideWindow();
@@ -302,16 +470,22 @@ export default function App() {
         if (visible) {
           if (modeRef.current === 'hud' && !isVoiceRecording) {
             setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 100);
+          } else if (modeRef.current === 'orb') {
+            setTimeout(() => orbInputRef.current?.focus({ preventScroll: true }), 80);
           }
         } else {
-          // Preserva fala ou pensamento caso a janela apenas mude de visibilidade durante transições
+          clearTranscript();
+          dictation.cancel();
+          if (orbSessionController.sessionActive) return;
           if (assistantStateRef.current !== 'speaking' && assistantStateRef.current !== 'thinking') {
             jarvisStreamService.stopCurrent();
             voiceRecorder.cancel();
             isRecordingOrStartingRef.current = false;
             setIsVoiceRecording(false);
             setAssistantState('idle');
-            wakeWordService.resume();
+            if (modeRef.current !== 'orb') {
+              wakeWordService.resume();
+            }
           }
         }
       });
@@ -320,8 +494,9 @@ export default function App() {
   }, [isVoiceRecording]);
 
 
-  // Loop de animação do Orbe e visualizador de áudio
+  // Loop de animação do Orbe 3D exclusivamente no modo 'stage' (suspenso no 'orb' barra e no 'hud')
   useEffect(() => {
+    if (mode !== 'stage') return;
     let animId: number;
     const updateVisualizer = () => {
       if (assistantState === 'speaking') {
@@ -331,16 +506,6 @@ export default function App() {
           for (let i = 0; i < data.length; i++) sum += data[i];
           const avg = sum / data.length;
           setOrbIntensity(Math.min(100, Math.round((avg / 255) * 100 * 2.5)));
-
-          const bands = [
-            data[2] || 20,
-            data[6] || 40,
-            data[12] || 60,
-            data[18] || 75,
-            data[24] || 50,
-            data[30] || 25,
-          ];
-          setVisualizerValues(bands);
         } else {
           const fake = Math.sin(Date.now() / 120) * 30 + 40;
           setOrbIntensity(fake);
@@ -351,28 +516,25 @@ export default function App() {
         setOrbIntensity(Math.sin(Date.now() / 150) * 20 + 35);
       } else {
         setOrbIntensity(Math.sin(Date.now() / 500) * 6 + 10);
-        setVisualizerValues([12, 16, 20, 18, 14, 10]);
       }
       animId = requestAnimationFrame(updateVisualizer);
     };
 
     animId = requestAnimationFrame(updateVisualizer);
     return () => cancelAnimationFrame(animId);
-  }, [assistantState, micVolume]);
+  }, [assistantState, micVolume, mode]);
 
   const isProcessingVoiceRef = useRef(false);
   const isRecordingOrStartingRef = useRef(false);
 
   // Pipeline de voz desacoplado do ciclo de gravação
-  const runVoicePipeline = useCallback(async (blob: Blob | null) => {
+  const runVoicePipeline = useCallback(async (
+    blob: Blob | null,
+    wake?: Parameters<typeof jarvisStreamService.streamAudioQuery>[2],
+  ) => {
     turnActiveRef.current = true;
-    let capturedTool = '';
-
-    await jarvisStreamService.streamAudioQuery(blob, {
-      onStep: (steps) => {
-        liveStepsRef.current = steps;
-        setLiveSteps(steps);
-      },
+    try {
+      await jarvisStreamService.streamAudioQuery(blob, {
       onAudioStart: () => {
         setAssistantState('speaking');
       },
@@ -386,92 +548,38 @@ export default function App() {
         }
 
         setAssistantState('idle');
-        const lastAnswer = lastJarvisAnswerRef.current.trim();
-        if (
-          modeRef.current === 'orb' &&
-          lastAnswer.endsWith('?') &&
-          !isRecordingOrStartingRef.current &&
-          !isProcessingVoiceRef.current
-        ) {
-          setTimeout(() => {
-            if (modeRef.current === 'orb' && !isRecordingOrStartingRef.current && !isProcessingVoiceRef.current) {
-              startVoiceListeningRef.current(false);
-            }
-          }, 600);
+        if (modeRef.current !== 'orb') {
+          wakeWordService.openActiveConversationWindow(18000);
         }
       },
-      onToolCall: (toolName) => {
-        capturedTool = toolName;
-      },
-      onToken: (_token, fullText) => {
-        setLiveStreamText(fullText);
-      },
-      onComplete: (finalText, userQuery) => {
+      onComplete: () => { turnActiveRef.current = false; },
+      onError: () => {
         turnActiveRef.current = false;
-        setLiveStreamText('');
-        const capturedImages = pendingImagesRef.current.slice();
-        pendingImagesRef.current = [];
-        const capturedSteps = liveStepsRef.current.slice();
-        liveStepsRef.current = [];
-        setLiveSteps([]);
-        if (!finalText?.trim()) return;
-
-        lastJarvisAnswerRef.current = finalText.trim();
-        const userTranscript = userQuery ?? jarvisStreamService.getCurrentQuery();
-        setMessages((prev) => [
-          ...prev,
-          ...(userTranscript && userTranscript !== 'Comando de voz'
-            ? [
-                {
-                  id: `user-${Date.now()}`,
-                  sender: 'user' as const,
-                  text: userTranscript,
-                  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                  createdAt: Date.now(),
-                },
-              ]
-            : []),
-          {
-            id: `jarvis-${Date.now()}`,
-            sender: 'jarvis',
-            text: finalText.trim(),
-            toolUsed: capturedTool || undefined,
-            images: capturedImages.length > 0 ? capturedImages : undefined,
-            steps: capturedSteps.length > 0 ? capturedSteps : undefined,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            createdAt: Date.now(),
-          },
-        ]);
-      },
-      onError: (err) => {
-        turnActiveRef.current = false;
-        setLiveStreamText('');
-        liveStepsRef.current = [];
-        setLiveSteps([]);
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err-${Date.now()}`,
-            sender: 'system',
-            text: `Erro: ${typeof err === 'string' ? err : err.message}`,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            createdAt: Date.now(),
-          },
-        ]);
         setAssistantState('idle');
       },
-    });
+    }, wake);
+    } finally {
+      turnActiveRef.current = false;
+      if (assistantStateRef.current === 'thinking') {
+        setAssistantState('idle');
+      }
+    }
   }, []);
 
   // Cancela a escuta de voz
   const cancelVoiceListening = useCallback(
     (resumePending = false) => {
+      clearTranscript();
       isRecordingOrStartingRef.current = false;
       isProcessingVoiceRef.current = false;
-      voiceRecorder.cancel();
+      if (!orbSessionController.sessionActive) {
+        voiceRecorder.cancel();
+      }
       setIsVoiceRecording(false);
       setMicVolume(0);
-      wakeWordService.resume();
+      if (!orbSessionController.sessionActive) {
+        wakeWordService.resume();
+      }
 
       if (resumePending && jarvisStreamService.hasPending()) {
         setAssistantState('thinking');
@@ -487,7 +595,7 @@ export default function App() {
   );
 
   // Para a gravação e envia o áudio para o Jarvis
-  const stopAndSendVoice = useCallback(async () => {
+  const stopAndSendVoice = useCallback(async (manual = true) => {
     isRecordingOrStartingRef.current = false;
     if (isProcessingVoiceRef.current) return;
     isProcessingVoiceRef.current = true;
@@ -496,7 +604,7 @@ export default function App() {
       setIsVoiceRecording(false);
       setAssistantState('thinking');
       setLiveStreamText('');
-      blob = await voiceRecorder.stop();
+      blob = await voiceRecorder.stop(manual);
       setMicVolume(0);
     } finally {
       isProcessingVoiceRef.current = false;
@@ -511,6 +619,7 @@ export default function App() {
 
   // Inicia a escuta direta do microfone
   const startVoiceListening = useCallback(async (isInterruption = false) => {
+    if (wakeWordService.enrollingVoice || orbSessionController.sessionActive || dictation.isActive()) return;
     // Checagem síncrona rigorosa para impedir múltiplos disparos concorrentes
     if (isRecordingOrStartingRef.current || isProcessingVoiceRef.current) return;
     isRecordingOrStartingRef.current = true;
@@ -527,21 +636,21 @@ export default function App() {
     jarvisStreamService.stopCurrent(); // mantém como está; aborta o turno em voo sem apagar segments
     wakeWordService.pause();
 
+    clearTranscript();
     setAssistantState('listening');
     setIsVoiceRecording(true);
     setMicVolume(0);
 
     const started = await voiceRecorder.start({
-      onVolume: (vol, bands) => {
+      onVolume: (vol) => {
         setMicVolume(vol);
-        setVisualizerValues(bands);
         setOrbIntensity(Math.min(100, Math.max(16, vol * 1.8)));
       },
       onSilenceDetected: () => {
-        stopAndSendVoice();
+        stopAndSendVoice(false);
       },
       onNoSpeech: () => {
-        stopAndSendVoice();
+        stopAndSendVoice(false);
       },
       onError: (err) => {
         console.warn('Erro ao acessar microfone:', err);
@@ -569,55 +678,72 @@ export default function App() {
   useEffect(() => {
     if (window.electronAPI) {
       const cleanup = window.electronAPI.onStartListening(() => {
+        if (wakeWordService.enrollingVoice) return;
+        const wasInOtherMode = modeRef.current !== 'orb';
+        wakeWordService.setOrbModeSuspended(true);
+        dictation.cancel();
         setMode('orb');
         modeRef.current = 'orb';
-        if (assistantStateRef.current === 'speaking') {
-          jarvisStreamService.registerInterruption();
-          setAssistantState('listening');
-          setTimeout(() => {
-            startVoiceListeningRef.current(true);
-          }, 80);
+        if (isRecordingOrStartingRef.current) cancelVoiceListening();
+        if (wasInOtherMode && orbSessionController.sessionActive) {
           return;
         }
-        if (
-          (assistantStateRef.current === 'idle' ||
-            (assistantStateRef.current === 'thinking' && jarvisStreamService.canAccumulate())) &&
-          !isProcessingVoiceRef.current &&
-          !isRecordingOrStartingRef.current
-        ) {
-          startVoiceListening();
-        }
+        void orbSessionController.toggleSession();
       });
       return cleanup;
     }
-  }, [startVoiceListening]);
+  }, []);
 
-  // Sincronização automática do Sentinela de Voz ("Jarvis") com o ciclo de vida do assistente
+  // Sincronização automática do Sentinela de Voz ("Jarvis") com o ciclo de vida do assistente (apenas fora do modo Orb)
   useEffect(() => {
     wakeWordService.isAssistantSpeaking = assistantState === 'speaking';
+
+    if (mode === 'orb' || orbSession.sessionActive) {
+      wakeWordService.pause();
+      return;
+    }
 
     if (isVoiceRecording || assistantState === 'listening') {
       wakeWordService.pause();
     } else if (assistantState === 'idle' || assistantState === 'speaking') {
       wakeWordService.resume();
     }
-  }, [assistantState, isVoiceRecording]);
+  }, [assistantState, isVoiceRecording, mode, orbSession.sessionActive]);
 
-  // Watchdog do sentinela de wake word
+  // Watchdog do sentinela de wake word (nunca reativa microfone no modo Orb ou durante sessão manual)
   useEffect(() => {
     const interval = setInterval(() => {
-      // Só verifica em idle (durante fala/escuta o sentinela é pausado propositalmente)
-      if (assistantStateRef.current === 'idle' && !isVoiceRecording) {
+      if (
+        modeRef.current !== 'orb' &&
+        !orbSessionController.sessionActive &&
+        assistantStateRef.current === 'idle' &&
+        !isVoiceRecording
+      ) {
         wakeWordService.healthCheck();
       }
     }, 15000);
     return () => clearInterval(interval);
   }, [isVoiceRecording]);
 
-  // Sentinela de Palavra de Ativação 'Jarvis' em Segundo Plano (24/7)
+  // Sentinela de Palavra de Ativação 'Jarvis' em Segundo Plano (fora do modo Orb desligado)
   useEffect(() => {
     wakeWordService.init({
-      onWakeDetected: (commandRemainder) => {
+      interruptionTurn: () =>
+        !wakeWordService.greetingProtected &&
+        (assistantStateRef.current === 'speaking' || assistantStateRef.current === 'thinking')
+          ? jarvisStreamService.turnNumber
+          : undefined,
+      onCorrection: (text,auth,turn) => {
+        if (orbSessionController.sessionActive || dictation.isActive() || wakeWordService.greetingProtected || turn !== jarvisStreamService.turnNumber || isRecordingOrStartingRef.current) return;
+        const normalize = (s:string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+        if (normalize(jarvisStreamService.audibleText).includes(normalize(text))) return;
+        jarvisStreamService.registerInterruption();
+        wakeWordService.pause();
+        setAssistantState('thinking');
+        void runVoicePipeline(null,{text,auth});
+      },
+      onWakeDetected: (commandRemainder, auth) => {
+        if (wakeWordService.greetingProtected || orbSessionController.sessionActive || dictation.isActive()) return;
         console.log(`[Jarvis Wake] Palavra-chave detectada! Ordem: ${commandRemainder ? `${commandRemainder.length} chars` : '0 chars'}`);
         const wasSpeaking = assistantStateRef.current === 'speaking';
         if (wasSpeaking) {
@@ -639,25 +765,22 @@ export default function App() {
         setAssistantState('listening');
         wakeWordService.pause();
 
-        // 3. Resposta vocal curta de confirmação
-        setTimeout(() => {
-          jarvisStreamService.speakTextFallback('Pois não, senhor.').catch(() => {});
-        }, 200);
-
         // 4. Se o usuário falou uma ordem completa junto ("Jarvis, que horas são"), processa direto
-        if (commandRemainder && commandRemainder.trim().length >= 4) {
+        if (commandRemainder && commandRemainder.trim().length >= 2) {
           setTimeout(() => {
-            handleSubmitRef.current(commandRemainder.trim());
+            setAssistantState('thinking');
+            void runVoicePipeline(null, {text:commandRemainder.trim(), auth});
           }, 400);
           return;
         }
 
-        // 5. Se só falou "Jarvis", abre o microfone após o "Pois não, senhor"
+        // Se só falou o nome, aguarda a continuação.
         setTimeout(() => {
           startVoiceListeningRef.current(wasSpeaking);
         }, 900);
       },
       onAmbientDoubtDetected: (doubtText) => {
+        if (wakeWordService.greetingProtected || orbSessionController.sessionActive || dictation.isActive()) return;
         console.log(`[Ambiente] Dúvida detectada (${doubtText ? doubtText.length : 0} chars)`);
         // Só oferece se não estiver em escuta ativa nem falando
         if (isVoiceRecording || assistantStateRef.current === 'speaking' || assistantStateRef.current === 'listening') return;
@@ -696,9 +819,53 @@ export default function App() {
 
   // Envio de mensagem de texto tradicional
   const handleSubmit = useCallback(async (customQuery?: string) => {
-    const query = (customQuery || prompt).trim();
-    if (!query) return;
-
+    const system = customQuery?.startsWith('[SISTEMA:');
+    const orb = orbSessionController.getSnapshot();
+    if (dictation.isActive() || (system && (orb.sessionActive || turnActiveRef.current))) return;
+    const attachment = customQuery ? undefined : file;
+    const text = (customQuery ?? prompt).trim();
+    if ((!text && !attachment) || reading.current) return;
+    const query = text || (orb.sessionActive
+      ? 'Aqui está o anexo solicitado. Retome o pedido anterior e responda com base no conteúdo.'
+      : 'Analise o conteúdo do anexo.');
+    const version = draftVersion.current;
+    let content: ChatAttachment | undefined;
+    setNotice('');
+    if (attachment) {
+      reading.current = true;
+      setLoadingFile(true);
+      try {
+        content = await readAttachment(attachment);
+      } catch (err) {
+        if (version === draftVersion.current) setNotice('Não foi possível ler o arquivo. ' +
+          (err instanceof Error && err.constructor === Error ? err.message : 'Confira o formato e a codificação UTF-8.'));
+        return;
+      } finally {
+        reading.current = false;
+        setLoadingFile(false);
+      }
+      if (version !== draftVersion.current) return;
+      if (orb.sessionGeneration !== orbSessionController.getSnapshot().sessionGeneration || modeRef.current !== 'hud') {
+        setNotice('A sessão mudou. Revise o anexo e envie novamente.');
+        return;
+      }
+      setFile(undefined);
+    }
+    if (!customQuery) setPrompt('');
+    if (!system) {
+      const now = Date.now();
+      const userMessage: Message = {
+        id: 'usr-' + now, createdAt: now, sender: 'user',
+        text: [text, attachment?.name].filter(Boolean).join('\n'),
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      setMessages(prev => [...prev, userMessage]);
+    }
+    clearTranscript();
+    if (orb.sessionActive) {
+      await orbSessionController.submitText(query, content);
+      return;
+    }
     turnActiveRef.current = true;
 
     if (assistantStateRef.current === 'speaking') {
@@ -709,24 +876,13 @@ export default function App() {
       cancelVoiceListening();
     }
 
-    setPrompt('');
     setAssistantState('thinking');
     setLiveStreamText('');
-
-    if (!query.startsWith('[SISTEMA:')) {
-      const userMessage: Message = {
-        id: `usr-${Date.now()}`,
-        sender: 'user',
-        text: query,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      };
-      setMessages((prev) => [...prev, userMessage]);
-    }
-
     let capturedTool = '';
-
-    await jarvisStreamService.streamQuery(query, {
+    try {
+      const callbacks: Parameters<typeof jarvisStreamService.streamQuery>[1] = {
       onStep: (steps) => {
+        if (system) return;
         liveStepsRef.current = steps;
         setLiveSteps(steps);
       },
@@ -743,25 +899,15 @@ export default function App() {
         }
 
         setAssistantState('idle');
-        const lastAnswer = lastJarvisAnswerRef.current.trim();
-        if (
-          modeRef.current === 'orb' &&
-          lastAnswer.endsWith('?') &&
-          !isRecordingOrStartingRef.current &&
-          !isProcessingVoiceRef.current
-        ) {
-          setTimeout(() => {
-            if (modeRef.current === 'orb' && !isRecordingOrStartingRef.current && !isProcessingVoiceRef.current) {
-              startVoiceListeningRef.current(false);
-            }
-          }, 600);
+        if (modeRef.current !== 'orb') {
+          wakeWordService.openActiveConversationWindow(18000);
         }
       },
       onToolCall: (toolName) => {
         capturedTool = toolName;
       },
       onToken: (_token, fullText) => {
-        setLiveStreamText(fullText);
+        if (!system) setLiveStreamText(fullText);
       },
       onComplete: (finalText) => {
         turnActiveRef.current = false;
@@ -771,6 +917,7 @@ export default function App() {
         const capturedSteps = liveStepsRef.current.slice();
         liveStepsRef.current = [];
         setLiveSteps([]);
+        if (system) return;
         if (finalText) {
           lastJarvisAnswerRef.current = finalText.trim();
         }
@@ -789,6 +936,7 @@ export default function App() {
         ]);
       },
       onError: (err) => {
+        if (system) { setAssistantState('idle'); return; }
         turnActiveRef.current = false;
         setLiveStreamText('');
         liveStepsRef.current = [];
@@ -805,8 +953,48 @@ export default function App() {
         ]);
         setAssistantState('idle');
       },
+    };
+      await jarvisStreamService.streamQuery(query, callbacks, content, system ? 'system' : 'hud');
+    } finally {
+      if (version !== draftVersion.current || orbSessionController.sessionActive) return;
+      if ((isProcessingVoiceRef.current || wakeWordService.isAssistantSpeaking) && jarvisStreamService.getCurrentQuery() !== query) return;
+      turnActiveRef.current = false;
+      setCapturedSelection(null);
+      if (assistantStateRef.current === 'thinking') {
+        setAssistantState('idle');
+      }
+    }
+  }, [prompt, file, isVoiceRecording, cancelVoiceListening]);
+
+  // Listener de captura de texto selecionado via Ctrl+Shift+L (Etapa 14.8)
+  useEffect(() => {
+    const unsub = window.electronAPI?.onSelectionCaptured?.((data) => {
+      if (data?.text && data.text.trim()) {
+        const payload = {
+          text: data.text,
+          windowTitle: data.windowTitle || 'Janela desconhecida',
+          charCount: data.charCount || data.text.length,
+        };
+        setCapturedSelection(payload);
+        jarvisStreamService.setCapturedSelection(payload);
+        setTimeout(() => inputRef.current?.focus(), 60);
+      } else {
+        setCapturedSelection(null);
+      }
     });
-  }, [prompt, isVoiceRecording, cancelVoiceListening]);
+    return () => {
+      unsub?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onPendingReminder = (e: Event) => {
+      const detail = (e as CustomEvent<PendingReminderDraft | null>).detail ?? null;
+      setPendingReminderDraft(detail);
+    };
+    window.addEventListener('jarvis:pending-reminder', onPendingReminder);
+    return () => window.removeEventListener('jarvis:pending-reminder', onPendingReminder);
+  }, []);
 
   useEffect(() => {
     handleSubmitRef.current = handleSubmit;
@@ -868,10 +1056,13 @@ export default function App() {
   useEffect(() => {
     const onImagesFound = (e: any) => {
       const detail = e.detail;
-      if (detail?.images && Array.isArray(detail.images)) {
-        setFoundImages(detail.images.map((url: string) => ({ url })));
-        setLastImageQuery(detail.query || '');
-        pendingImagesRef.current = detail.images;
+      if (Array.isArray(detail?.images)) {
+        const images = detail.images.filter(safeImage);
+        setFoundImages(images.map((url: string) => ({ url })));
+        setLastImageQuery(typeof detail.query === 'string' ? detail.query : '');
+        if (orbSessionController.sessionActive || modeRef.current !== 'hud') return;
+        pendingImagesRef.current = images;
+        if (modeRef.current === 'hud' && images.length) setMedia({ image: images[0] });
       }
     };
     window.addEventListener('jarvis:images-found', onImagesFound);
@@ -925,15 +1116,34 @@ export default function App() {
   }, []);
 
   // Saudação Inicial Proativa (quando o app monta)
+  const [needsOwner,setNeedsOwner] = useState(false);
+  const [ownerSetup,setOwnerSetup] = useState(0);
   const hasGreetedRef = useRef(false);
   useEffect(() => {
     if (!hasGreetedRef.current && window.electronAPI) {
       hasGreetedRef.current = true;
+      wakeWordService.greetingProtected = true;
       setTimeout(async () => {
+        try {
+        await startupMemory.ready;
+        const status = await window.electronAPI?.voiceStatus?.();
+        if (!status || !startupMemory.isLoaded) return;
+        const owner = status.profiles.find(p=>p.id==='owner');
+        if (vaults.active.vault_id==='owner') startupMemory.syncBiometricProfileAtom({enrolled:status.ownerEnrolled,speaker:owner?.name,samplesCount:owner?.samplesCount,engine:status.engine});
+        if (!status.ownerEnrolled) {
+          window.dispatchEvent(new Event('jarvis:setup-owner'));
+          return;
+        }
+        if (vaults.active.vault_id !== 'owner') return;
+        const key = 'lembrar_sempre_importante';
+        const rule = startupMemory.store.atoms.find(a=>a.k===key)?.v.trim();
+        if (!rule || rule === 'Saudar e resumir lembretes, compromissos e mensagens importantes já salvas durante a ausência.' ||
+            /^(off|desativado|não saudar|silêncio)$/i.test(rule)) return;
         let greetingExtra = '';
         try {
-          const list = await window.electronAPI?.listReminders?.();
-          const pending = Array.isArray(list) ? list.filter((r: any) => r.status === 'pending') : [];
+          const agenda = /agenda|compromisso/i.test(rule), reminders = /lembrete/i.test(rule);
+          const list = agenda || reminders ? await window.electronAPI?.listReminders?.() : [];
+          const pending = Array.isArray(list) ? list.filter((r: any) => r.status === 'pending' && (r.type==='appointment' ? agenda : reminders)) : [];
           const now = Date.now();
           const appts = pending.filter((r: any) => r.type === 'appointment');
           const rems = pending.filter((r: any) => r.type !== 'appointment');
@@ -956,22 +1166,14 @@ export default function App() {
           }
         } catch {}
 
-        const startupNow = new Date();
-        const startupHour = startupNow.getHours();
-        const startupGreeting = (startupHour >= 6 && startupHour < 12)
-          ? 'Bom dia'
-          : (startupHour >= 12 && startupHour < 18)
-          ? 'Boa tarde'
-          : 'Boa noite';
-
-        handleSubmit(
+        if (vaults.active.vault_id !== 'owner') return;
+        await handleSubmit(
           `[SISTEMA: INÍCIO DE SESSÃO] ` +
-          `Abra com "${startupGreeting}, senhor." (agora são exatamente ${startupNow.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}). ` +
-          `SEMPRE me chame de "Senhor". NUNCA use meu nome completo (nem user_nome do [MEM]). ` +
-          `Em seguida, consulte e resuma minha agenda e compromissos com base nestes dados: ${greetingExtra} ` +
-          `Não use [[ACTION:list_reminders]] nem [[ACTION:show_reminders]] — os dados já estão informados acima. ` +
-          `Responda em 2 a 3 frases no estilo britânico formal, apresentando a agenda e se colocando à disposição.`
+          'Preferência de início: '+rule+'. '+
+          (/agenda|compromisso|lembrete/i.test(rule) ? greetingExtra : '') +
+          ' Use somente dados já fornecidos. Não execute ferramentas nem consulte serviços externos. Não invente mensagens. Seja breve.'
         );
+        } catch (err) {console.warn('[Início]', err);} finally {wakeWordService.greetingProtected=false;}
       }, 1500);
     }
   }, [handleSubmit]);
@@ -980,16 +1182,16 @@ export default function App() {
     if (isTestingVoice) return;
     setIsTestingVoice(true);
     setAssistantState('speaking');
-    
-    await jarvisStreamService.testVoiceAudio();
-
-    setTimeout(() => {
+    try {
+      await jarvisStreamService.testVoiceAudio();
+    } finally {
       setIsTestingVoice(false);
       setAssistantState('idle');
-    }, 4500);
+    }
   };
 
   const handleClose = () => {
+    dictation.cancel();
     if (isVoiceRecording) {
       cancelVoiceListening();
     }
@@ -1008,31 +1210,48 @@ export default function App() {
 
   const openKnowledgeGraph = useCallback(() => {
     switchToMode('hud');
-    setActiveTab('memory');
+    setActiveTab('graph');
   }, [switchToMode]);
 
   useEffect(() => {
+    const setup = () => {
+      if (vaults.active !== vaults.items[0]) jarvisStreamService.activateVault(vaults.items[0]);
+      setNeedsOwner(true);
+      setOwnerSetup(n=>n+1);
+      switchToMode('hud');
+      setActiveTab('memory');
+    };
+    window.addEventListener('jarvis:setup-owner',setup);
     const handleOpenGraphEvent = () => {
       openKnowledgeGraph();
     };
     window.addEventListener('jarvis:open-memory-graph', handleOpenGraphEvent);
-    return () => window.removeEventListener('jarvis:open-memory-graph', handleOpenGraphEvent);
-  }, [openKnowledgeGraph]);
+    return () => {window.removeEventListener('jarvis:setup-owner',setup);window.removeEventListener('jarvis:open-memory-graph', handleOpenGraphEvent);};
+  }, [openKnowledgeGraph, switchToMode]);
 
   // Listener para alternância de modo disparada por comando de voz/ferramenta (set_mode)
   useEffect(() => {
     const handleSetModeEvent = (e: any) => {
-      const targetMode = e.detail?.mode === 'orb' ? 'orb' : 'hud';
+      const raw = e.detail?.mode;
+      const targetMode: AppMode = raw === 'stage' ? 'stage' : raw === 'orb' ? 'orb' : 'hud';
       switchToMode(targetMode);
     };
     window.addEventListener('jarvis:set-mode', handleSetModeEvent);
     return () => window.removeEventListener('jarvis:set-mode', handleSetModeEvent);
   }, [switchToMode]);
 
+  useEffect(() => {
+    if (mode !== 'hud') {
+      dictation.cancel();
+      setMedia(null);
+      clearTranscript();
+    }
+  }, [mode, clearTranscript]);
+
   /* =========================================================================
-     MODO 1: ORBE FLUTUANTE PURO (Arrastável no anel + Clique Tátil no Centro)
+     MODO 1: ORBE FLUTUANTE PURO / PALCO HOLOGRÁFICO FULLSCREEN (Etapa 15)
      ========================================================================= */
-  if (mode === 'orb') {
+  if (mode === 'orb' || mode === 'stage') {
     const now = Date.now();
     const pendingReminders = reminders.filter((r: any) => r.status === 'pending' && r.type !== 'appointment');
     const pendingAppointments = reminders.filter((r: any) => r.status === 'pending' && r.type === 'appointment');
@@ -1041,10 +1260,16 @@ export default function App() {
     const upcomingReminders = pendingReminders.filter((r: any) => r.dueAt >= now);
 
     return (
-      <div className="w-full h-full flex items-stretch justify-end relative pointer-events-auto">
+      <div
+        className={`w-full h-full flex ${
+          mode === 'stage'
+            ? 'items-center justify-center pointer-events-none'
+            : 'items-stretch justify-end pointer-events-auto'
+        } relative`}
+      >
         {/* Painel lateral do orb — só ocupa espaço e é renderizado quando isNotesOpen for true */}
         {isNotesOpen && (
-          <div className="w-[260px] flex flex-col pointer-events-auto bg-slate-950/95 backdrop-blur-xl border-r border-cyan-500/30 animate-in fade-in slide-in-from-left-4 duration-300 shrink-0">
+          <div className="w-[360px] flex flex-col pointer-events-auto bg-slate-950/95 backdrop-blur-xl border-r border-cyan-500/30 animate-in fade-in slide-in-from-left-4 duration-300 shrink-0">
             <div className="p-3 border-b border-cyan-500/20 flex justify-between items-center">
               <span className="text-[10px] font-mono font-bold text-cyan-300 uppercase tracking-widest">
                 AGENDA
@@ -1145,380 +1370,286 @@ export default function App() {
           </div>
         )}
 
-        <div className="w-[440px] h-[440px] pointer-events-auto flex items-center justify-center shrink-0">
-          <JarvisOrb 
-            intensity={orbIntensity} 
-            state={isVoiceRecording ? 'listening' : assistantState} 
-            onClick={() => {
-              if (isVoiceRecording) {
-                stopAndSendVoice();
-              } else if (assistantState === 'speaking') {
-                jarvisStreamService.registerInterruption();
-                setAssistantState('listening');
-                setTimeout(() => {
-                  if (modeRef.current === 'orb' && !isProcessingVoiceRef.current && !isVoiceRecording) {
-                    startVoiceListeningRef.current(true);
-                  }
-                }, 80);
-              } else {
-                startVoiceListeningRef.current();
-              }
-            }}
-          />
-        </div>
+        {mode === 'stage' ? (
+          <div className="relative w-[400px] h-[400px] pointer-events-auto flex items-center justify-center shrink-0">
+            <JarvisOrb
+              intensity={orbIntensity}
+              state={isVoiceRecording ? 'listening' : assistantState}
+              onClick={() => {
+                if (isVoiceRecording) {
+                  stopAndSendVoice();
+                } else if (assistantState === 'speaking' || assistantState === 'thinking') {
+                  jarvisStreamService.registerInterruption();
+                  setAssistantState('listening');
+                  setTimeout(() => {
+                    if (!isProcessingVoiceRef.current && !isVoiceRecording) {
+                      startVoiceListeningRef.current(true);
+                    }
+                  }, 80);
+                } else {
+                  startVoiceListeningRef.current();
+                }
+              }}
+            />
+          </div>
+        ) : (
+          <div className="w-[460px] flex flex-col justify-start shrink-0 pointer-events-auto">
+            <OrbBar
+              inputRef={orbInputRef}
+              sessionActive={orbSession.sessionActive}
+              transcript={orbSession.transcript}
+              opening={orbSession.phase === 'opening'}
+              operationalState={assistantState}
+              statusHint={orbSession.statusHint}
+              onToggleSession={() => {
+                if (isRecordingOrStartingRef.current) cancelVoiceListening();
+                void orbSessionController.toggleSession();
+              }}
+              onSubmitText={(txt) => orbSessionController.submitText(txt)}
+            />
+          </div>
+        )}
       </div>
     );
   }
 
-  /* =========================================================================
-     MODO 2: HUD COMPLETO SPOTLIGHT/RAYCAST (Ctrl+Shift+Espaço / Modo Texto)
-     ========================================================================= */
-  return (
-    <div className="flex flex-col h-screen w-screen max-h-screen max-w-screen p-3 select-none bg-transparent overflow-hidden">
-      {/* Container Principal Spotlight HUD com Glassmorphism */}
-      <div className="flex flex-col flex-1 min-h-0 bg-slate-950/85 backdrop-blur-2xl border border-cyan-500/25 rounded-2xl shadow-2xl shadow-cyan-950/70 overflow-hidden relative">
-        
-        {/* Glows de fundo */}
-        <div className="absolute -top-24 -left-24 w-72 h-72 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 -right-24 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
-
-        {/* Barra Superior Draggable do HUD */}
-        <div className="drag-region shrink-0 flex items-center justify-between px-4 py-2.5 border-b border-cyan-500/20 bg-slate-900/60 z-20">
-          <div className="flex items-center gap-3">
-            {/* Indicador de Status com Arc Reactor */}
-            <div className="relative flex items-center justify-center w-6 h-6">
-              <div className={`absolute inset-0 rounded-full border border-cyan-400/60 ${assistantState !== 'idle' ? 'animate-arc-spin' : ''}`} />
-              <div className={`w-2.5 h-2.5 rounded-full transition-colors duration-500 ${
-                assistantState === 'speaking' ? 'bg-emerald-400 shadow-[0_0_12px_#34d399]' :
-                assistantState === 'thinking' ? 'bg-amber-400 shadow-[0_0_12px_#fbbf24]' :
-                assistantState === 'listening' || isVoiceRecording ? 'bg-cyan-400 shadow-[0_0_14px_#00f5ff] animate-pulse' :
-                'bg-blue-600 shadow-[0_0_8px_#2563eb]'
-              }`} />
-            </div>
-
-            <span className="font-black text-sm tracking-widest bg-gradient-to-r from-cyan-400 via-sky-300 to-blue-400 bg-clip-text text-transparent">
-              JARVIS
-            </span>
-
-            {/* SELETOR DE ABAS PRINCIPAL (CONVERSA VS MEMÓRIA VS LEMBRETES) */}
-            <div className="no-drag flex items-center p-0.5 rounded-lg bg-slate-950/80 border border-cyan-500/30 shadow-inner">
-              <button
-                type="button"
-                onClick={() => setActiveTab('chat')}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono font-bold transition-all cursor-pointer ${
-                  activeTab === 'chat'
-                    ? 'bg-cyan-500 text-slate-950 shadow-[0_0_12px_rgba(6,182,212,0.6)]'
-                    : 'text-slate-400 hover:text-cyan-300 hover:bg-slate-900/60'
-                }`}
-                title="Visualizar tela de conversa e mensagens"
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>CONVERSA</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('memory')}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono font-bold transition-all cursor-pointer ${
-                  activeTab === 'memory'
-                    ? 'bg-cyan-500 text-slate-950 shadow-[0_0_12px_rgba(6,182,212,0.6)]'
-                    : 'text-cyan-300/80 hover:text-cyan-200 hover:bg-slate-900/60'
-                }`}
-                title="Visualizar Grafo Sináptico de Memória"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <span>MEMÓRIA</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('apps')}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono font-bold transition-all cursor-pointer relative ${
-                  activeTab === 'apps'
-                    ? 'bg-cyan-500 text-slate-950 shadow-[0_0_12px_rgba(6,182,212,0.6)]'
-                    : 'text-cyan-300/80 hover:text-cyan-200 hover:bg-slate-900/60'
-                }`}
-                title="Visualizar Apps do Jarvis (Agenda e Bloco de Notas)"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>APPS</span>
-                {reminders.filter(r => r.status === 'pending').length > 0 && (
-                  <span className="w-4 h-4 bg-rose-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
-                    {reminders.filter(r => r.status === 'pending').length}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            {/* Indicador de Memória Autônoma de 30 Dias */}
-            <div 
-              className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-cyan-500/20 text-[10px] font-mono text-cyan-300"
-              title={`Ciclo de memória autônoma: ${daysRemaining} dias restantes.`}
-            >
-              <Database className="w-3.5 h-3.5 text-cyan-400" />
-              <span>{daysRemaining}d ciclo</span>
-            </div>
+  const dismiss = () => {
+    setSettingsInitialTab(undefined);
+    setActiveTab('chat');
+  };
+  const openVoiceSettings = () => {
+    setSettingsInitialTab('Voz do Jarvis');
+    setActiveTab('memory');
+  };
+  const toolView = activeTab === 'memory' ? (
+    <VaultPanel key={`${ownerSetup}-${settingsInitialTab || 'default'}`} setup={needsOwner} initialTab={settingsInitialTab} onSaved={() => setNeedsOwner(false)}
+      busy={assistantState !== 'idle' || isVoiceRecording || dictating || orbSession.sessionActive} onClose={dismiss} />
+  ) : activeTab === 'graph' ? (
+    <KnowledgeGraphView key={vaults.active.vault_id} onClose={dismiss} />
+  ) : activeTab === 'notes' ? (
+    <NotesEditor mode="fullscreen" onClose={dismiss} />
+  ) : activeTab === 'agenda' ? (
+      <div className="flex-1 min-h-0 flex flex-col p-4 bg-slate-950/70 overflow-hidden font-mono text-xs">
+        <div className="flex items-center justify-between pb-3 border-b border-cyan-500/20 mb-3">
+          <div className="flex items-center gap-2">
+            <FileText className="w-4 h-4 text-cyan-400" />
+            <span className="font-bold text-cyan-300 text-sm">Agenda</span>
           </div>
-
-          {/* Atalhos e Controles */}
-          <div className="no-drag flex items-center gap-2">
-            {/* Botão de Toggle de Voz no Header */}
-            <button
-              onClick={isVoiceRecording ? stopAndSendVoice : () => startVoiceListening(assistantState === 'speaking')}
-              className={`p-1.5 px-2.5 rounded-lg border transition-all text-xs flex items-center gap-1.5 cursor-pointer ${
-                isVoiceRecording 
-                  ? 'bg-cyan-500 border-cyan-300 text-slate-950 font-bold shadow-[0_0_14px_rgba(0,245,255,0.6)] animate-pulse' 
-                  : 'bg-cyan-950/60 border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60'
-              }`}
-              title="Ativar Microfone (Ctrl+Shift+V ou Alt+Espaço)"
-            >
-              {isVoiceRecording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-3.5 h-3.5 text-cyan-400" />}
-              <span className="font-mono text-[10px]">{isVoiceRecording ? 'OUVINDO' : 'FALAR'}</span>
-            </button>
-
-            {/* Botão de Teste de Voz */}
-            <button
-              onClick={handleTestVoice}
-              disabled={isTestingVoice}
-              className={`p-1.5 px-2.5 rounded-lg border transition-all text-xs flex items-center gap-1.5 cursor-pointer ${
-                isTestingVoice
-                  ? 'bg-emerald-600 border-emerald-400 text-white animate-pulse shadow-[0_0_12px_rgba(16,185,129,0.4)]'
-                  : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/60 shadow-[0_0_8px_rgba(16,185,129,0.2)]'
-              }`}
-              title="Testar áudio de resposta com a voz da ElevenLabs agora"
-            >
-              <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="font-mono text-[10px]">{isTestingVoice ? 'FALANDO...' : 'OUVIR VOZ'}</span>
-            </button>
-
-            {/* Botão para mudar para o Modo Orbe */}
-            <button
-              onClick={() => switchToMode('orb')}
-              className="p-1.5 px-2.5 rounded-lg border border-cyan-500/30 bg-cyan-950/50 text-cyan-300 hover:bg-cyan-900/60 transition-all text-xs flex items-center gap-1 shadow-sm cursor-pointer"
-              title="Ativar Orbe 3D Flutuante (Ctrl+Shift+V)"
-            >
-              <CircleDot className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
-              <span className="font-mono text-[10px]">ORBE 3D</span>
-            </button>
-
-            {/* Botão Fechar/Ocultar */}
-            <button
-              onClick={handleClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/60 transition-colors cursor-pointer"
-              title="Ocultar (Esc)"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          <span className="text-[11px] text-slate-400">
+            {reminders.filter(r => r.status === 'pending').length} pendente(s)
+          </span>
+          <button title="Fechar agenda" onClick={dismiss}><X size={18} /></button>
         </div>
-
-        {/* CORPO PRINCIPAL: ABA MEMÓRIA, ABA LEMBRETES OU ABA CONVERSA */}
-        {activeTab === 'memory' ? (
-          <div className="flex-1 min-h-0 flex flex-col relative w-full h-full overflow-hidden">
-            <KnowledgeGraphView onClose={() => setActiveTab('chat')} />
-          </div>
-        ) : activeTab === 'apps' ? (
-          <AppsView
-            remindersView={
-              <div className="flex-1 min-h-0 flex flex-col p-4 bg-slate-950/70 overflow-hidden font-mono text-xs">
-                <div className="flex items-center justify-between pb-3 border-b border-cyan-500/20 mb-3">
+        <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+          {reminders.length === 0 ? (
+            <div className="text-center py-12 text-slate-300">
+              <FileText className="w-10 h-10 mx-auto mb-2 opacity-40 text-cyan-400" />
+              <p>Nenhum lembrete registrado.</p>
+              <p className="text-[10px] text-slate-400 mt-1">Diga: "Jarvis, me lembre de beber água daqui a 1 minuto"</p>
+            </div>
+          ) : (
+            reminders.map((rem) => (
+              <div
+                key={rem.id}
+                className={`p-3 rounded-xl border transition-all flex items-start justify-between gap-3 ${
+                  rem.status === 'pending'
+                    ? 'bg-slate-900/90 border-cyan-500/40 shadow-sm'
+                    : 'bg-slate-950/40 border-slate-800/60 opacity-60'
+                }`}
+              >
+                <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-cyan-400" />
-                    <span className="font-bold text-cyan-300 text-sm">AGENDA — LEMBRETES E COMPROMISSOS</span>
-                  </div>
-                  <span className="text-[11px] text-slate-400">
-                    {reminders.filter(r => r.status === 'pending').length} pendente(s)
-                  </span>
-                </div>
-                <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                  {reminders.length === 0 ? (
-                    <div className="text-center py-12 text-slate-500">
-                      <FileText className="w-10 h-10 mx-auto mb-2 opacity-40 text-cyan-400" />
-                      <p>Nenhum lembrete registrado.</p>
-                      <p className="text-[10px] text-slate-600 mt-1">Diga: "Jarvis, me lembre de beber água daqui a 1 minuto"</p>
-                    </div>
-                  ) : (
-                    reminders.map((rem) => (
-                      <div
-                        key={rem.id}
-                        className={`p-3 rounded-xl border transition-all flex items-start justify-between gap-3 ${
-                          rem.status === 'pending'
-                            ? 'bg-slate-900/90 border-cyan-500/40 shadow-sm'
-                            : 'bg-slate-950/40 border-slate-800/60 opacity-60'
-                        }`}
-                      >
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className={`font-bold text-sm ${rem.status === 'pending' ? 'text-cyan-200' : 'text-slate-400 line-through'}`}>
-                              {rem.title}
-                            </span>
-                            <span
-                              className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-bold ${
-                                rem.status === 'pending'
-                                  ? 'bg-cyan-950 text-cyan-300 border border-cyan-500/40'
-                                  : rem.status === 'triggered'
-                                  ? 'bg-amber-950 text-amber-300 border border-amber-500/40'
-                                  : 'bg-slate-800 text-slate-400'
-                              }`}
-                            >
-                              {rem.status === 'pending' ? 'Pendente' : rem.status === 'triggered' ? 'Disparado' : 'Concluído'}
-                            </span>
-                          </div>
-                          <p className="text-slate-300 text-xs font-sans">{rem.content}</p>
-                          <div className="text-[10px] text-amber-400/90 flex items-center gap-1.5 pt-1">
-                            <span>⏰ Horário: {new Date(rem.dueAt).toLocaleString('pt-BR')}</span>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0 pt-1">
-                          {rem.status === 'pending' && (
-                            <button
-                              onClick={() => window.electronAPI?.dismissReminder?.(rem.id)}
-                              className="p-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 transition-all cursor-pointer"
-                              title="Marcar como feito"
-                            >
-                              <CheckCircle2 className="w-4 h-4" />
-                            </button>
-                          )}
-                          <button
-                            onClick={() => window.electronAPI?.deleteReminder?.(rem.id)}
-                            className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900 border border-rose-500/30 text-rose-300 transition-all cursor-pointer"
-                            title="Excluir lembrete"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            }
-          />
-        ) : (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Alerta de Expiração de Memória de 30 Dias */}
-            {isNearExpiration && (
-              <div className="no-drag mx-4 mt-2 p-3 rounded-xl bg-gradient-to-r from-amber-950/90 via-slate-900 to-amber-950/90 border border-amber-500/50 shadow-lg shadow-amber-950/60 flex flex-col sm:flex-row items-center justify-between gap-3 animate-in fade-in duration-300 shrink-0 z-10">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                    <Database className="w-4 h-4 animate-pulse" />
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-amber-300 flex items-center gap-2">
-                      <span>AVISO DE CICLO DE MEMÓRIA (30 DIAS)</span>
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-200 border border-amber-500/30">
-                        {daysRemaining} {daysRemaining === 1 ? 'dia restante' : 'dias restantes'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-tight mt-0.5">
-                      Senhor, hoje é o dia programado para a exclusão do nosso histórico de conversas. Deseja estender por mais 30 dias ou confirmar a limpeza?
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={handleExtendMemory}
-                    className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold transition-all shadow-md shadow-cyan-950/50 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Preservar +30 Dias</span>
-                  </button>
-                  <button
-                    onClick={handlePurgeMemory}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 hover:text-rose-300 hover:border-rose-500/50 border border-slate-700 text-slate-300 text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Confirmar Exclusão</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Aviso de Esgotamento de Cota Apinex (Etapa 4.3.B1) */}
-            {isApinexQuotaExhausted && (
-              <div className="no-drag mx-4 mt-2 p-2.5 rounded-xl bg-amber-950/80 border border-amber-500/50 shadow-lg flex items-center justify-between gap-3 animate-in fade-in shrink-0 z-10">
-                <div className="flex items-center gap-2.5">
-                  <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                    <Cpu className="w-3.5 h-3.5" />
-                  </div>
-                  <span className="text-xs font-medium text-amber-200">
-                    Apinex sem cota hoje: resgate no site
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {apinexClaimUrl && (
-                    <button
-                      onClick={() => {
-                        window.electronAPI?.openBrowser?.(apinexClaimUrl);
-                      }}
-                      className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition cursor-pointer"
+                    <span className={`font-bold text-sm ${rem.status === 'pending' ? 'text-cyan-200' : 'text-slate-400 line-through'}`}>
+                      {rem.title}
+                    </span>
+                    <span
+                      className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-bold ${
+                        rem.status === 'pending'
+                          ? 'bg-cyan-950 text-cyan-300 border border-cyan-500/40'
+                          : rem.status === 'triggered'
+                          ? 'bg-amber-950 text-amber-300 border border-amber-500/40'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
                     >
-                      Resgatar
+                      {rem.status === 'pending' ? 'Pendente' : rem.status === 'triggered' ? 'Disparado' : 'Concluído'}
+                    </span>
+                  </div>
+                  <p className="text-slate-300 text-xs font-sans">{rem.content}</p>
+                  <div className="text-[10px] text-amber-400/90 flex items-center gap-1.5 pt-1">
+                    <span>⏰ Horário: {new Date(rem.dueAt).toLocaleString('pt-BR')}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0 pt-1">
+                  {rem.status === 'pending' && (
+                    <button
+                      onClick={() => window.electronAPI?.dismissReminder?.(rem.id)}
+                      className="p-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 transition-all cursor-pointer"
+                      title="Marcar como feito"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
                     </button>
                   )}
                   <button
-                    onClick={() => setIsApinexQuotaExhausted(false)}
-                    className="text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
-                    title="Fechar aviso"
+                    onClick={() => window.electronAPI?.deleteReminder?.(rem.id)}
+                    className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900 border border-rose-500/30 text-rose-300 transition-all cursor-pointer"
+                    title="Excluir lembrete"
                   >
-                    ✕
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
-            )}
+            ))
+          )}
+        </div>
+      </div>
+  ) : null;
 
-            {/* Histórico de Mensagens */}
-            <div 
-              ref={messagesContainerRef}
-              className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3 font-sans text-sm"
+  return (
+    <Hud state={assistantState} recording={dictation.phase === 'recording'} caption={caption}
+      transcribing={dictation.phase === 'transcribing'} orbActive={orbSession.sessionActive}
+      background={hasRunningTasks} testing={isTestingVoice || dictating || orbSession.sessionActive} testVoice={handleTestVoice}
+      showOrb={() => switchToMode('orb')} close={handleClose}
+      panel={activeTab} open={(next) => { if (next !== 'memory') setSettingsInitialTab(undefined); setActiveTab(next); }} openVoiceSettings={openVoiceSettings} toolView={toolView}
+      media={media} setMedia={setMedia} pending={reminders.filter(r => r.status === 'pending').length}
+      submit={query => { setPrompt(query); inputRef.current?.focus(); }} generate={() => {
+        setPrompt(text => text.startsWith('Crie um texto sobre ') ? text : 'Crie um texto sobre ' + text);
+        inputRef.current?.focus();
+      }}>
+      <div className="hud-alerts">
+        {/* Banner compacto de texto selecionado capturado via Ctrl+Shift+L (Etapa 14.8) */}
+        {capturedSelection && (
+          <div className="no-drag mx-4 mt-2 px-3 py-2 rounded-xl bg-emerald-950/75 border border-emerald-400/45 flex items-center justify-between gap-2 shrink-0 z-10">
+            <span className="text-[11px] text-emerald-100 truncate">
+              Trecho selecionado capturado ({capturedSelection.charCount} chars — {capturedSelection.windowTitle})
+            </span>
+            <button
+              onClick={() => {
+                setCapturedSelection(null);
+                jarvisStreamService.setCapturedSelection(null);
+              }}
+              className="text-emerald-300/80 hover:text-white p-0.5 cursor-pointer shrink-0"
+              title="Descartar seleção capturada"
             >
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {/* Confirmação rápida de recalibração vocal do Dono (Etapa 14.6) */}
+        {ownerVoiceConfirmPending && (
+          <div className="no-drag mx-4 mt-2 p-2.5 rounded-xl bg-cyan-950/80 border border-cyan-400/50 flex items-center justify-between gap-3 shrink-0 z-10">
+            <span className="text-[11px] text-cyan-100">
+              Identificação vocal incerta para Ricardo (Dono). Deseja atualizar o perfil biométrico com as últimas amostras?
+            </span>
+            <button
+              onClick={async () => {
+                const res = await jarvisStreamService.confirmOwnerVoiceRecalibration();
+                setOwnerVoiceConfirmPending(false);
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `owner-recal-${Date.now()}`,
+                    sender: 'system',
+                    text: res.message,
+                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                    createdAt: Date.now(),
+                  },
+                ]);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[11px] font-bold transition-colors shrink-0 cursor-pointer"
             >
-              <div className="flex items-center gap-1.5 mb-1 px-1">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                  {msg.sender === 'user' ? 'Você' : 'JARVIS'}
-                </span>
-                <span className="text-[10px] font-mono text-slate-600">{msg.timestamp}</span>
+              Confirmar atualização
+            </button>
+          </div>
+        )}
+        {/* Alerta de Expiração de Memória de 30 Dias */}
+        {isNearExpiration && (
+          <div className="no-drag mx-4 mt-2 p-3 rounded-xl bg-gradient-to-r from-amber-950/90 via-slate-900 to-amber-950/90 border border-amber-500/50 shadow-lg shadow-amber-950/60 flex flex-col sm:flex-row items-center justify-between gap-3 animate-in fade-in duration-300 shrink-0 z-10">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                <Database className="w-4 h-4 animate-pulse" />
               </div>
-
-              <div
-                className={`max-w-[85%] rounded-xl px-4 py-2.5 backdrop-blur-md leading-relaxed ${
-                  msg.sender === 'user'
-                    ? 'bg-gradient-to-r from-blue-600/80 to-cyan-600/80 text-white shadow-md shadow-cyan-950/40 border border-cyan-400/30'
-                    : msg.sender === 'system'
-                    ? 'bg-amber-950/40 text-amber-200 border border-amber-500/30 font-mono text-xs'
-                    : 'bg-slate-900/80 text-slate-100 border border-cyan-500/20 shadow-inner'
-                }`}
+              <div>
+                <div className="text-xs font-bold text-amber-300 flex items-center gap-2">
+                  <span>AVISO DE CICLO DE MEMÓRIA (30 DIAS)</span>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-200 border border-amber-500/30">
+                    {daysRemaining} {daysRemaining === 1 ? 'dia restante' : 'dias restantes'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-tight mt-0.5">
+                  Senhor, hoje é o dia programado para a exclusão do nosso histórico de conversas. Deseja estender por mais 30 dias ou confirmar a limpeza?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={handleExtendMemory}
+                className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold transition-all shadow-md shadow-cyan-950/50 flex items-center gap-1.5 cursor-pointer"
               >
-                <div className="whitespace-pre-wrap">{msg.text}</div>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Preservar +30 Dias</span>
+              </button>
+              <button
+                onClick={handlePurgeMemory}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 hover:text-rose-300 hover:border-rose-500/50 border border-slate-700 text-slate-300 text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Confirmar Exclusão</span>
+              </button>
+            </div>
+          </div>
+        )}
+         {/* Aviso de Esgotamento de Cota Apinex (Etapa 4.3.B1) */}
+        {isApinexQuotaExhausted && (
+          <div className="no-drag mx-4 mt-2 p-2.5 rounded-xl bg-amber-950/80 border border-amber-500/50 shadow-lg flex items-center justify-between gap-3 animate-in fade-in shrink-0 z-10">
+            <div className="flex items-center gap-2.5">
+              <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                <Cpu className="w-3.5 h-3.5" />
+              </div>
+              <span className="text-xs font-medium text-amber-200">
+                Apinex sem cota hoje: resgate no site
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {apinexClaimUrl && (
+                <button
+                  onClick={() => {
+                    window.electronAPI?.openBrowser?.(apinexClaimUrl);
+                  }}
+                  className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition cursor-pointer"
+                >
+                  Resgatar
+                </button>
+              )}
+              <button
+                onClick={() => setIsApinexQuotaExhausted(false)}
+                className="text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
+                title="Fechar aviso"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
-                {msg.images && msg.images.length > 0 && (
-                  <div className="mt-2 pt-2 border-t border-cyan-500/20">
-                    <div className="grid grid-cols-3 gap-1.5 max-w-md">
-                      {msg.images.slice(0, 6).map((url, idx) => (
-                        <img
-                          key={idx}
-                          src={url}
-                          alt=""
-                          loading="lazy"
-                          className="rounded border border-violet-500/30 hover:border-violet-400 transition-all cursor-pointer object-cover"
-                          style={{ aspectRatio: '1' }}
-                          onClick={() => {
-                            window.dispatchEvent(new CustomEvent('jarvis:images-found', {
-                              detail: { images: msg.images, query: '' },
-                            }));
-                            window.electronAPI?.openImagePanel?.();
-                          }}
-                          onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
-
+      <div className="hud-messages" ref={messagesContainerRef} role="log" aria-label="Histórico de mensagens">
+        {messages.map(msg => (
+          <article className={'hud-message ' + msg.sender} key={msg.id}>
+            {msg.sender === 'jarvis' && <Reactor />}
+            {msg.sender === 'user' && <UserRound />}
+            <div className="hud-message-content">
+              {msg.sender !== 'user' && <header>
+                {msg.sender === 'jarvis' ? 'J.A.R.V.I.S.' : /whisper/i.test(msg.text) ? 'Registro anterior · ' + (msg.createdAt ? new Date(msg.createdAt).toLocaleDateString() : msg.timestamp) : 'Sistema'} <time>{msg.timestamp}</time>
+              </header>}
+              <div className="hud-bubble">
+                <div className="whitespace-pre-wrap">{msg.source === 'voice' ? cleanTranscript(msg.text) : msg.text}</div>
+                {!!msg.images?.length && <div className="hud-thumbnails">
+                  {msg.images.filter(safeImage).slice(0, 6).map((url, idx) =>
+                    <button key={idx} title="Exibir no palco" onClick={() => { setMedia({ image: url }); dismiss(); }}>
+                      <img src={url} alt={'Imagem ' + (idx + 1)} loading="lazy" referrerPolicy="no-referrer"
+                        onError={e => { e.currentTarget.parentElement!.hidden = true; }} />
+                    </button>)}
+                </div>}
                 {msg.steps && msg.steps.length > 0 && (
                   <StepsTracker steps={msg.steps} isLive={false} />
                 )}
@@ -1530,198 +1661,95 @@ export default function App() {
                   </div>
                 )}
               </div>
+              {msg.sender === 'user' && <time>{msg.timestamp}</time>}
             </div>
-          ))}
-
-          {/* Visualizador de Streaming ao Vivo e Etapas do Raciocínio */}
-          {(liveStreamText || (liveSteps.length > 0 && turnActiveRef.current)) && (
-            <div className="flex flex-col items-start">
-              <div className="flex items-center gap-1.5 mb-1 px-1">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-400 animate-pulse">
-                  JARVIS ({assistantState === 'thinking' ? 'Raciocinando' : 'Transmitindo'})
-                </span>
-              </div>
-              <div className="max-w-[85%] rounded-xl px-4 py-2.5 bg-slate-900/90 text-slate-100 border border-cyan-400/40 shadow-lg shadow-cyan-950/50 leading-relaxed">
-                {liveSteps.length > 0 && (
-                  <StepsTracker steps={liveSteps} isLive={true} />
-                )}
-                {liveStreamText && <div className="whitespace-pre-wrap">{liveStreamText}</div>}
-                <div className="mt-2 flex items-center gap-1 text-[11px] text-cyan-400 font-mono">
-                  <span className="inline-block w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-                  {assistantState === 'thinking' ? 'Processando dados...' : 'Gerando em tempo real...'}
-                </div>
+          </article>
+        ))}
+        {(liveStreamText || (liveSteps.length > 0 && turnActiveRef.current)) && (
+          <article className="hud-message jarvis">
+            <Reactor />
+            <div className="hud-message-content">
+              <header>J.A.R.V.I.S.</header>
+              <div className="hud-bubble">
+                {liveSteps.length > 0 && <StepsTracker steps={liveSteps} isLive />}
+                <div className="whitespace-pre-wrap">{liveStreamText || 'Processando…'}</div>
               </div>
             </div>
-          )}
-        </div>
-
-        {/* Banner Ativo Quando Microfone Está Gravando */}
-        {isVoiceRecording && (
-          <div className="no-drag shrink-0 mx-4 mb-2 p-3 rounded-xl bg-slate-900/90 border border-cyan-500/40 shadow-lg shadow-cyan-950/40 flex items-center justify-between animate-in fade-in duration-200">
-            <div className="flex items-center gap-3">
-              <div className="relative flex items-center justify-center w-4 h-4">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-cyan-400" />
-              </div>
-              <div className="flex flex-col">
-                <span className="text-xs font-semibold text-cyan-300">
-                  Microfone ativo — Fale seu comando...
-                </span>
-                <span className="text-[10px] text-slate-400 font-mono">
-                  Envio automático ao pausar a fala, ou clique em Enviar
-                </span>
-              </div>
-            </div>
-
-            {/* Medidor de VU em tempo real */}
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1.5 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
-                <span className="text-[10px] font-mono text-slate-400">VU:</span>
-                <div className="w-20 h-2 bg-slate-800 rounded-full overflow-hidden">
-                  <div 
-                    className="h-full bg-gradient-to-r from-blue-600 via-cyan-400 to-sky-300 transition-all duration-75"
-                    style={{ width: `${Math.min(100, micVolume)}%` }}
-                  />
-                </div>
-                <span className="text-[10px] font-mono text-cyan-300 w-7 text-right">{micVolume}%</span>
-              </div>
-
-              <button
-                onClick={stopAndSendVoice}
-                className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium flex items-center gap-1 shadow-md shadow-cyan-950"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Enviar</span>
-              </button>
-
-              <button
-                onClick={() => cancelVoiceListening(true)}
-                className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium"
-              >
-                Cancelar
-              </button>
-            </div>
-          </div>
+          </article>
         )}
-
-        {/* Visualizador de Equalizador / Status do Jarvis */}
-        <div className="shrink-0 px-4 py-1.5 flex items-center justify-between border-t border-cyan-500/15 bg-slate-950/60">
-          <div className="flex items-center gap-2">
-            <div className="flex items-end gap-1 h-5 w-24">
-              {visualizerValues.map((val, idx) => (
-                <div
-                  key={idx}
-                  style={{ height: `${Math.min(100, Math.max(15, (val / 100) * 20))}px` }}
-                  className={`w-1 rounded-full transition-all duration-75 ${
-                    isVoiceRecording
-                      ? 'bg-gradient-to-t from-blue-600 to-cyan-300'
-                      : assistantState === 'speaking'
-                      ? 'bg-gradient-to-t from-cyan-500 to-emerald-400'
-                      : assistantState === 'thinking'
-                      ? 'bg-gradient-to-t from-amber-500 to-cyan-400'
-                      : 'bg-slate-700/60'
-                  }`}
-                />
-              ))}
-            </div>
-            <span className="text-[11px] font-mono text-slate-400">
-              {isVoiceRecording ? `Captando voz (${micVolume}%)` :
-               assistantState === 'speaking' ? 'ElevenLabs Audio Stream' :
-               assistantState === 'thinking' ? 'Gemini Flash...' :
-               'Aguardando instrução'}
-            </span>
-          </div>
-
-          {/* Quick Tool Launch Pills */}
-          <div className="hidden sm:flex items-center gap-1.5 flex-wrap">
+      </div>
+      {dictating && <div className="hud-record">
+        <button onClick={dictation.cancel}>Cancelar ditado</button>
+      </div>}
+      {notice && <div role="alert" className="hud-notice">{notice}</div>}
+      {file && <div className="hud-notice">
+        <strong>{file.name}</strong> · Ao enviar, o modelo remoto receberá a imagem ou o texto do arquivo.
+      </div>}
+      {orbSession.sessionActive && <div className="hud-notice">A resposta será falada no Orb.</div>}
+      {pendingReminderDraft && (
+        <div
+          className="no-drag mx-3 mb-1.5 px-3 py-2 rounded-xl bg-cyan-950/65 border border-cyan-400/35 flex flex-wrap items-center gap-2 text-xs text-cyan-100"
+          role="group"
+          aria-label="Escolher horário do lembrete pendente"
+        >
+          <span className="font-medium mr-1 truncate max-w-full">
+            {pendingReminderDraft.lastError
+              ? `Não salvo (${pendingReminderDraft.message} · ${pendingReminderDraft.dateLabel}):`
+              : `Horário para "${pendingReminderDraft.message}" (${pendingReminderDraft.dateLabel}):`}
+          </span>
+          {['8h', '12h', '14h'].map((slot) => (
             <button
-              onClick={() => handleSubmit('que horas são?')}
-              className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-900/90 border border-slate-700/50 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors flex items-center gap-1"
+              key={slot}
+              type="button"
+              onClick={() => void handleSubmit(`às ${slot}`)}
+              className="px-2.5 py-1 rounded-lg bg-cyan-900/70 hover:bg-cyan-700/80 border border-cyan-400/45 text-cyan-100 font-semibold cursor-pointer transition-colors"
             >
-              <Clock className="w-2.5 h-2.5 text-cyan-400" />
-              <span>Horas</span>
+              {slot}
             </button>
-            <button
-              onClick={() => handleSubmit('abra o google chrome')}
-              className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-900/90 border border-slate-700/50 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors flex items-center gap-1"
-            >
-              <Globe className="w-2.5 h-2.5 text-cyan-400" />
-              <span>Chrome</span>
-            </button>
-            <button
-              onClick={() => handleSubmit('abra a pasta downloads')}
-              className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-900/90 border border-slate-700/50 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors flex items-center gap-1"
-            >
-              <Folder className="w-2.5 h-2.5 text-cyan-400" />
-              <span>Downloads</span>
-            </button>
-            <button
-              onClick={() => handleSubmit('liste os arquivos da pasta downloads')}
-              className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-900/90 border border-slate-700/50 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors flex items-center gap-1"
-            >
-              <FileText className="w-2.5 h-2.5 text-cyan-400" />
-              <span>Arquivos</span>
-            </button>
-            <button
-              onClick={() => handleSubmit('pesquise na internet as principais notícias de hoje')}
-              className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-900/90 border border-slate-700/50 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-300 transition-colors flex items-center gap-1"
-            >
-              <Search className="w-2.5 h-2.5 text-cyan-400" />
-              <span>Pesquisa Web</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Barra de Entrada / Prompt com Botão de Microfone em Destaque */}
-        <div className="no-drag shrink-0 p-3 border-t border-cyan-500/20 bg-slate-900/90">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleSubmit();
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setPrompt('às ');
+              inputRef.current?.focus();
             }}
-            className="flex items-center gap-2 relative"
+            className="px-2.5 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-cyan-500/35 text-slate-100 cursor-pointer transition-colors"
           >
-            {/* Botão de Microfone Principal */}
+            Outro horário
+          </button>
+          {pendingReminderDraft.lastError && pendingReminderDraft.targetTime && (
             <button
               type="button"
-              onClick={isVoiceRecording ? stopAndSendVoice : () => startVoiceListening(assistantState === 'speaking')}
-              className={`p-3 rounded-xl border flex items-center justify-center transition-all ${
-                isVoiceRecording
-                  ? 'bg-cyan-500 border-cyan-300 text-slate-950 shadow-lg shadow-cyan-950 animate-pulse'
-                  : 'bg-cyan-950/70 border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/60 hover:text-cyan-200 shadow-md shadow-cyan-950/40'
-              }`}
-              title="Gravar Voz (Ctrl+Shift+V ou Alt+Espaço)"
+              onClick={() => void handleSubmit('tentar de novo')}
+              className="px-2.5 py-1 rounded-lg bg-amber-900/70 hover:bg-amber-800/80 border border-amber-400/50 text-amber-100 font-semibold cursor-pointer transition-colors"
             >
-              {isVoiceRecording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-4 h-4" />}
+              Tentar salvar novamente
             </button>
-
-            {/* Input de Texto */}
-            <div className="relative flex-1 flex items-center">
-              <input
-                ref={inputRef}
-                type="text"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder={isVoiceRecording ? "Microfone ligado... Fale seu comando ou digite aqui..." : "Digite uma instrução ou clique no microfone ao lado..."}
-                className="w-full bg-slate-950/80 border border-cyan-500/30 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/20 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 outline-none transition-all shadow-inner font-sans"
-              />
-            </div>
-
-            {/* Botão de Envio de Texto */}
-            <button
-              type="submit"
-              disabled={assistantState === 'thinking' || !prompt.trim()}
-              className="flex items-center justify-center p-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-medium shadow-lg shadow-cyan-950/50 disabled:opacity-40 disabled:cursor-not-allowed transition-all transform active:scale-95"
-              title="Enviar texto (Enter)"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
+          )}
         </div>
-      </div>
-    )}
-
-      </div>
-    </div>
+      )}
+      <form className="hud-compose" onSubmit={e => { e.preventDefault(); handleSubmit(); }}>
+        <input ref={imageInputRef} type="file" accept="image/jpeg,image/png,image/webp,.txt,.md,.csv,.json,.log" hidden aria-label="Anexar arquivo"
+          onChange={e => { setFile(e.currentTarget.files?.[0]); setNotice(''); e.currentTarget.value = ''; }} />
+        <button type="button" aria-pressed={!!file} disabled={loadingFile}
+          title={file ? 'Remover anexo' : 'Anexar imagem ou arquivo de texto'}
+          onClick={() => {
+            if (!file) imageInputRef.current?.click();
+            else { setFile(undefined); setNotice(''); }
+          }}>
+          {file ? <X /> : <Paperclip />}
+        </button>
+        <input ref={inputRef} type="text" value={prompt} disabled={loadingFile} onChange={e => setPrompt(e.target.value)}
+          aria-label="Mensagem" placeholder="Digite sua mensagem…" />
+        <button type="button" className="hud-mic" aria-pressed={dictating}
+          title={dictating ? 'Parar ditado' : 'Ditar no HUD'}
+          disabled={dictation.phase === 'transcribing' || loadingFile || isVoiceRecording}
+          onClick={dictation.toggle}>
+          {dictating ? <Square fill="currentColor" /> : <Mic />}
+        </button>
+        <button type="submit" title="Enviar texto (Enter)"
+          disabled={dictating || loadingFile || (!orbSession.sessionActive && assistantState === 'thinking') || (!prompt.trim() && !file)}><Send /></button>
+      </form>
+    </Hud>
   );
 }

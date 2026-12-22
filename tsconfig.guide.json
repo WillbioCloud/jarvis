@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.test.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": ".",
+    "outDir": "native/window-guide/target/spec",
+    "noEmit": false
+  },
+  "include": ["src/types/**/*.d.ts", "tests/unit/windowGuide.test.ts", "electron/windowGuide.ts"]
+}

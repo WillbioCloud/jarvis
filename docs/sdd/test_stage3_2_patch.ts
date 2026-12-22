@@ -120,21 +120,6 @@ async function runTestSuite() {
   let chunksConsumedCount = 0;
   let chunksConsumedAtFirstSend = -1;
 
-  const fakeWs = {
-    readyState: 1, // OPEN
-    send: (msg: string) => {
-      try {
-        const parsed = JSON.parse(msg);
-        if (parsed.text && parsed.text.trim()) {
-          emittedTtsChunks.push(parsed.text.trim());
-          if (chunksConsumedAtFirstSend === -1) {
-            chunksConsumedAtFirstSend = chunksConsumedCount;
-          }
-        }
-      } catch {}
-    },
-  };
-
   // Mock de gerador assíncrono simulando resposta do modelo em chunks
   const mockChunks = [
     { text: 'Com certeza senhor, vou anotar a receita para você agora mesmo. [[ACTION:save_note {"title": "Torta", "content": "Massa de farinha e ovos' },
@@ -151,11 +136,17 @@ async function runTestSuite() {
   }
 
   const origGetStreamResponse = (jarvisStreamService as any).getStreamResponse;
-  const origConnectWs = (jarvisStreamService as any).connectElevenLabsWs;
+  const origSendTtsChunk = (jarvisStreamService as any).sendTtsChunk;
 
   (jarvisStreamService as any).getStreamResponse = () => fakeStream();
-  (jarvisStreamService as any).connectElevenLabsWs = async () => fakeWs;
-  (jarvisStreamService as any).activeWs = fakeWs;
+  (jarvisStreamService as any).sendTtsChunk = async (rawText: string) => {
+    if (rawText && rawText.trim()) {
+      emittedTtsChunks.push(rawText.trim());
+      if (chunksConsumedAtFirstSend === -1) {
+        chunksConsumedAtFirstSend = chunksConsumedCount;
+      }
+    }
+  };
 
   await jarvisStreamService.streamQuery('anote a receita', {
     onToken: () => {},
@@ -163,17 +154,16 @@ async function runTestSuite() {
   });
 
   (jarvisStreamService as any).getStreamResponse = origGetStreamResponse;
-  (jarvisStreamService as any).connectElevenLabsWs = origConnectWs;
-  (jarvisStreamService as any).activeWs = null;
+  (jarvisStreamService as any).sendTtsChunk = origSendTtsChunk;
 
-  assert(emittedTtsChunks.length >= 1, 'Loop real de stream emitiu chunk de áudio para o WebSocket');
+  assert(emittedTtsChunks.length >= 1, 'Loop real de stream emitiu chunk de prosa antes de fechar tag');
   assert(
     chunksConsumedAtFirstSend === 1,
-    `No 1º ws.send para o TTS, exatamente 1 chunk do modelo foi consumido (atual: ${chunksConsumedAtFirstSend}), provando que a prosa saiu antes do fechamento da tag`
+    `No 1º envio ao TTS, exatamente 1 chunk do modelo foi consumido (atual: ${chunksConsumedAtFirstSend}), provando que a prosa saiu antes do fechamento da tag`
   );
   assert(
     emittedTtsChunks[0].includes('Com certeza senhor, vou anotar a receita'),
-    'Prosa inicial foi enviada para o TTS imediatamente no primeiro chunk antes do fechamento da tag'
+    'Prosa inicial foi isolada e encaminhada ao TTS imediatamente no primeiro chunk antes do fechamento da tag'
   );
 
   // =========================================================================

@@ -1,9 +1,17 @@
-import { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell } from 'electron';
+import { registerWindowGuide } from './windowGuide';
+import { registerUiTasks } from './uiTask';
+import { SUPER_VL } from './guideCore';
+import { registerLocalDesktop } from './localDesktop';
+import { invokeButton } from './desktopInvoke';
+import { bindHudWindow, configureHudWindow } from './hudWindow';
+import { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import http from 'http';
 import dotenv from 'dotenv';
-import { registerToolsIPC } from './tools';
+import OpenAI from 'openai';
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
+import { registerToolsIPC, readSelectedText } from './tools';
 import { registerSpotifyIPC } from './spotify';
 import { registerRemindersIPC, startReminderLoop } from './reminders';
 import { registerNotesIPC } from './notes';
@@ -12,12 +20,23 @@ import { speakerAuth } from './speakerAuth';
 import { systemOne } from './systemOne';
 import { projectAuditor } from './projectAuditor';
 import { checkDestructiveToolPermission } from './toolPolicy';
-import { logger } from './log';
+import { logger, TurnTelemetry, normalizeSttTelemetryLabel } from './log';
+import {
+  getHardwareStatus,
+  checkConnectivityAndNotify,
+  shouldPausePassiveListening,
+  getPassiveListeningGuardStatus,
+} from './hardwareMonitor';
+import { cancelPocketTts, stopPocketTts, speakLocalTts, speakPocketTts, isPocketTtsServerActive } from './localTts';
+import { openRouterTts } from './openRouterTts';
+import { jarvisTts } from './jarvisTts';
+import { localStt } from './localStt';
 import {
   createInitialAmbientSttState,
   updateAmbientSttStatus,
   AmbientSttState,
   dispatchAmbientStt,
+  executeModeAwareStt,
   SttReason,
   SttResult,
 } from './ambientSttTracker';
@@ -30,9 +49,10 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 // Permite reprodução imediata de áudio sem restrição de gesto de clique
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
-// Carrega variáveis do .env na raiz do projeto
-dotenv.config({ path: path.join(__dirname, '../.env') });
-dotenv.config(); // fallback para o cwd atual
+// Carrega exclusivamente o .env da raiz do projeto (sem fallback para cwd ou outros arquivos .env.*)
+const ROOT_ENV_PATH = path.resolve(__dirname, '../.env');
+dotenv.config({ path: ROOT_ENV_PATH });
+const ENABLE_LOCAL_LLM = false;
 
 // Inicializa observabilidade e redação de segredos
 logger.refreshSecretPatterns();
@@ -55,8 +75,27 @@ process.on('unhandledRejection', (reason: any) => {
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
-const ORB_WINDOW = 440;
+const ORB_BAR_WIDTH = 460;
+const ORB_BAR_HEIGHT = 56;
+const ORB_TOP_OFFSET = 14;
+const ORB_PANEL_HEIGHT = 420;
+const ORB_WINDOW = ORB_BAR_WIDTH;
 const ORB_HIT_RADIUS = 170;
+
+function getDefaultOrbBounds(refBounds?: Electron.Rectangle): Electron.Rectangle {
+  const display = refBounds
+    ? screen.getDisplayMatching(refBounds)
+    : screen.getPrimaryDisplay();
+  const workArea = display.workArea;
+  const x = Math.round(workArea.x + (workArea.width - ORB_BAR_WIDTH) / 2);
+  const y = Math.round(workArea.y + ORB_TOP_OFFSET);
+  return {
+    x,
+    y,
+    width: ORB_BAR_WIDTH,
+    height: ORB_BAR_HEIGHT,
+  };
+}
 
 // Garante instância única do Jarvis
 const gotTheLock = app.requestSingleInstanceLock();
@@ -107,7 +146,8 @@ function isServerReachable(urlStr: string, timeoutMs = 400): Promise<boolean> {
           timeout: timeoutMs,
         },
         (res) => {
-          resolve(Boolean(res.statusCode && res.statusCode < 500));
+          res.resume();
+          resolve(res.statusCode === 200 && res.headers['x-jarvis-instance'] === (process.env.JARVIS_DEV_INSTANCE || 'standalone'));
         }
       );
       req.on('timeout', () => {
@@ -144,19 +184,15 @@ async function loadWindowContent(win: BrowserWindow) {
     if (serverAvailable && !win.isDestroyed()) {
       console.log(`[JARVIS] Conectado ao servidor Vite em ${devServerUrl}`);
       await win.loadURL(devServerUrl);
-      if (!win.isDestroyed()) {
-        applyWindowMode('hud');
-      }
       return;
     }
-    console.log('[JARVIS] Servidor Vite dev não disponível. Carregando interface pré-compilada...');
+    console.error('[JARVIS] Vite ausente ou de outra instancia. Verifique a porta 5173.');
+    app.quit();
+    return;
   }
 
   if (fs.existsSync(distIndex) && !win.isDestroyed()) {
     await win.loadFile(distIndex);
-    if (!win.isDestroyed()) {
-      applyWindowMode('hud');
-    }
   } else if (!win.isDestroyed()) {
     console.error('[JARVIS] Arquivo de produção não encontrado:', distIndex);
   }
@@ -165,16 +201,18 @@ async function loadWindowContent(win: BrowserWindow) {
 function createMainWindow(): BrowserWindow {
   const preloadPath = path.join(__dirname, 'preload.js');
 
+  const initialOrbBounds = getDefaultOrbBounds();
   const win = new BrowserWindow({
-    width: 780,
-    height: 530,
-    center: true,
+    x: initialOrbBounds.x,
+    y: initialOrbBounds.y,
+    width: initialOrbBounds.width,
+    height: initialOrbBounds.height,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     skipTaskbar: false, // Visível na barra de tarefas no modo HUD
     resizable: false,
-    show: true,
+    show: false,
     backgroundColor: '#00000000',
     hasShadow: false,
     webPreferences: {
@@ -188,6 +226,7 @@ function createMainWindow(): BrowserWindow {
   });
 
   mainWindow = win;
+  bindHudWindow(win, () => currentMode === 'hud');
 
   // Encaminha logs e erros do renderer para o subsistema unificado de observabilidade
   win.webContents.on('console-message', (event: any, ...args: any[]) => {
@@ -199,7 +238,7 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.once('ready-to-show', () => {
-    applyWindowMode('hud');
+    applyWindowMode('orb');
   });
 
   // Concede acesso ao microfone sem popup de permissão
@@ -213,6 +252,7 @@ function createMainWindow(): BrowserWindow {
 
   // Intercepta fechamento para apenas ocultar a janela em 2º plano
   win.on('close', (event) => {
+    console.info('[Window] close', { isQuitting, mode: currentMode });
     if (!isQuitting) {
       event.preventDefault();
       win.hide();
@@ -221,11 +261,14 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  win.on('closed', () => console.info('[Window] closed'));
   win.on('show', () => {
+    console.info('[Window] show', currentMode);
     win.webContents.send('window:visibility-change', true);
   });
 
   win.on('hide', () => {
+    console.info('[Window] hide', currentMode);
     win.webContents.send('window:visibility-change', false);
   });
 
@@ -290,10 +333,57 @@ function createTray() {
   });
 }
 
-let currentMode: 'hud' | 'orb' = 'hud';
+let currentMode: 'hud' | 'orb' | 'stage' = 'orb';
 let orbHitTestInterval: NodeJS.Timeout | null = null;
 let savedBoundsBeforePanel: Electron.Rectangle | null = null;
+let savedOrbBoundsBeforeStage: Electron.Rectangle | null = null;
+let hasInitializedOrbPosition = false;
 let isDraggingOrb = false;
+
+function openOrbSidePanel(panelWidth: number, ipcChannel: string) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const bounds = mainWindow.getBounds();
+  savedBoundsBeforePanel = { ...bounds };
+  const display = screen.getDisplayMatching(bounds);
+  const workArea = display.workArea;
+
+  const totalWidth = ORB_BAR_WIDTH + panelWidth;
+  let newX = bounds.x - panelWidth;
+  if (newX < workArea.x) newX = workArea.x;
+  if (newX + totalWidth > workArea.x + workArea.width) {
+    newX = Math.max(workArea.x, workArea.x + workArea.width - totalWidth);
+  }
+  const targetHeight = Math.max(bounds.height, ORB_PANEL_HEIGHT);
+  let newY = bounds.y;
+  if (newY + targetHeight > workArea.y + workArea.height) {
+    newY = Math.max(workArea.y, workArea.y + workArea.height - targetHeight);
+  }
+
+  mainWindow.setBounds({
+    x: newX,
+    y: newY,
+    width: totalWidth,
+    height: targetHeight,
+  });
+  mainWindow.setIgnoreMouseEvents(false);
+  mainWindow.webContents.send(ipcChannel, true);
+}
+
+function restoreOrbBoundsAfterPanel(ipcChannel: string) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.setIgnoreMouseEvents(false);
+  if (savedBoundsBeforePanel) {
+    mainWindow.setBounds(savedBoundsBeforePanel);
+    savedBoundsBeforePanel = null;
+  } else {
+    const b = mainWindow.getBounds();
+    if (currentMode === 'orb' && (b.width !== ORB_BAR_WIDTH || b.height !== ORB_BAR_HEIGHT)) {
+      mainWindow.setBounds(getDefaultOrbBounds(b));
+    }
+  }
+  mainWindow.setIgnoreMouseEvents(false);
+  mainWindow.webContents.send(ipcChannel, false);
+}
 
 function openRemindersPanel() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -309,39 +399,11 @@ function openRemindersPanel() {
     mainWindow.webContents.send('reminders:panel-open', true);
     return;
   }
-
-  const bounds = mainWindow.getBounds();
-  savedBoundsBeforePanel = { ...bounds };
-  const display = screen.getDisplayMatching(bounds);
-  const PANEL_W = 260;
-
-  let newX = bounds.x - PANEL_W;
-  if (newX < display.workArea.x) newX = display.workArea.x;
-
-  mainWindow.setBounds({
-    x: newX,
-    y: bounds.y,
-    width: bounds.width + PANEL_W,
-    height: bounds.height,
-  });
-  mainWindow.setIgnoreMouseEvents(false);
-  mainWindow.webContents.send('reminders:panel-open', true);
+  openOrbSidePanel(360, 'reminders:panel-open');
 }
 
 function closeRemindersPanel() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.setIgnoreMouseEvents(false);
-  if (savedBoundsBeforePanel) {
-    mainWindow.setBounds(savedBoundsBeforePanel);
-    savedBoundsBeforePanel = null;
-  } else {
-    const b = mainWindow.getBounds();
-    if (b.width > ORB_WINDOW) {
-      mainWindow.setSize(ORB_WINDOW, ORB_WINDOW);
-    }
-  }
-  mainWindow.setIgnoreMouseEvents(false);
-  mainWindow.webContents.send('reminders:panel-open', false);
+  restoreOrbBoundsAfterPanel('reminders:panel-open');
 }
 
 function openNotesPanel() {
@@ -358,39 +420,11 @@ function openNotesPanel() {
     mainWindow.webContents.send('notes:panel-open', true);
     return;
   }
-
-  const bounds = mainWindow.getBounds();
-  savedBoundsBeforePanel = { ...bounds };
-  const display = screen.getDisplayMatching(bounds);
-  const PANEL_W = 380; // maior que reminders (260)
-
-  let newX = bounds.x - PANEL_W;
-  if (newX < display.workArea.x) newX = display.workArea.x;
-
-  mainWindow.setBounds({
-    x: newX,
-    y: bounds.y,
-    width: bounds.width + PANEL_W,
-    height: bounds.height,
-  });
-  mainWindow.setIgnoreMouseEvents(false);
-  mainWindow.webContents.send('notes:panel-open', true);
+  openOrbSidePanel(380, 'notes:panel-open');
 }
 
 function closeNotesPanel() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.setIgnoreMouseEvents(false);
-  if (savedBoundsBeforePanel) {
-    mainWindow.setBounds(savedBoundsBeforePanel);
-    savedBoundsBeforePanel = null;
-  } else {
-    const b = mainWindow.getBounds();
-    if (b.width > ORB_WINDOW) {
-      mainWindow.setSize(ORB_WINDOW, ORB_WINDOW);
-    }
-  }
-  mainWindow.setIgnoreMouseEvents(false);
-  mainWindow.webContents.send('notes:panel-open', false);
+  restoreOrbBoundsAfterPanel('notes:panel-open');
 }
 
 function openImagePanel() {
@@ -407,47 +441,24 @@ function openImagePanel() {
     mainWindow.webContents.send('images:panel-open', true);
     return;
   }
-
-  const bounds = mainWindow.getBounds();
-  savedBoundsBeforePanel = { ...bounds };
-  const display = screen.getDisplayMatching(bounds);
-  const PANEL_W = 520;
-
-  let newX = bounds.x - PANEL_W;
-  if (newX < display.workArea.x) newX = display.workArea.x;
-
-  mainWindow.setBounds({
-    x: newX,
-    y: bounds.y,
-    width: bounds.width + PANEL_W,
-    height: bounds.height,
-  });
-  mainWindow.setIgnoreMouseEvents(false);
-  mainWindow.webContents.send('images:panel-open', true);
+  openOrbSidePanel(520, 'images:panel-open');
 }
 
 function closeImagePanel() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.setIgnoreMouseEvents(false);
-  if (savedBoundsBeforePanel) {
-    mainWindow.setBounds(savedBoundsBeforePanel);
-    savedBoundsBeforePanel = null;
-  } else {
-    const b = mainWindow.getBounds();
-    if (b.width > ORB_WINDOW) {
-      mainWindow.setSize(ORB_WINDOW, ORB_WINDOW);
-    }
-  }
-  mainWindow.setIgnoreMouseEvents(false);
-  mainWindow.webContents.send('images:panel-open', false);
+  restoreOrbBoundsAfterPanel('images:panel-open');
 }
 
-function applyWindowMode(mode: 'hud' | 'orb') {
+function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (currentMode === 'hud' && mode !== 'hud') {
+    configureHudWindow(mainWindow, false);
+  }
   closeRemindersPanel();
   closeNotesPanel();
   closeImagePanel();
-  const isChangingMode = currentMode !== mode;
+  const prevMode = currentMode;
+  const isChangingMode = prevMode !== mode;
   currentMode = mode;
 
   if (orbHitTestInterval) {
@@ -455,26 +466,51 @@ function applyWindowMode(mode: 'hud' | 'orb') {
     orbHitTestInterval = null;
   }
 
-  if (mode === 'orb') {
-    mainWindow.setSkipTaskbar(true);
-    mainWindow.setSize(ORB_WINDOW, ORB_WINDOW);
-    if (isChangingMode) {
-      mainWindow.center();
+  if (mode === 'stage') {
+    if (prevMode !== 'stage') {
+      savedOrbBoundsBeforeStage = { ...mainWindow.getBounds() };
     }
-    // Conforme AGENTS.md Regra 4: manter setIgnoreMouseEvents(false) ativo
+    const refBounds = savedOrbBoundsBeforeStage || mainWindow.getBounds();
+    const display = screen.getDisplayMatching(refBounds);
+    mainWindow.setSkipTaskbar(true);
+    mainWindow.setBounds({
+      x: display.workArea.x,
+      y: display.workArea.y,
+      width: display.workArea.width,
+      height: display.workArea.height,
+    });
+    // Etapa 15 (Parte A): Click-through total no modo Palco Fullscreen para o Senhor usar janelas por baixo
+    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  } else if (mode === 'orb') {
+    mainWindow.setSkipTaskbar(true);
+    if (prevMode === 'stage' && savedOrbBoundsBeforeStage) {
+      mainWindow.setBounds({
+        x: savedOrbBoundsBeforeStage.x,
+        y: savedOrbBoundsBeforeStage.y,
+        width: ORB_BAR_WIDTH,
+        height: ORB_BAR_HEIGHT,
+      });
+      savedOrbBoundsBeforeStage = null;
+      hasInitializedOrbPosition = true;
+    } else if (!hasInitializedOrbPosition || isChangingMode) {
+      mainWindow.setBounds(getDefaultOrbBounds(mainWindow.getBounds()));
+      hasInitializedOrbPosition = true;
+    } else {
+      mainWindow.setSize(ORB_BAR_WIDTH, ORB_BAR_HEIGHT);
+    }
+    // Conforme AGENTS.md Regra 4: manter setIgnoreMouseEvents(false) ativo no modo Orbe (sem polling)
     mainWindow.setIgnoreMouseEvents(false);
   } else {
+    savedOrbBoundsBeforeStage = null;
     mainWindow.setSkipTaskbar(false);
-    mainWindow.setSize(780, 530);
-    if (isChangingMode) {
-      mainWindow.center();
-    }
+    if (isChangingMode) configureHudWindow(mainWindow, true);
     mainWindow.setIgnoreMouseEvents(false);
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.setAlwaysOnTop(true);
   mainWindow.show();
-  mainWindow.focus();
+  if (mode !== 'stage') {
+    mainWindow.focus();
+  }
   try {
     mainWindow.webContents.send('set-mode', mode);
   } catch {}
@@ -485,7 +521,7 @@ function registerShortcuts() {
   const textShortcut = 'CommandOrControl+Shift+Space';
   globalShortcut.register(textShortcut, () => {
     if (!mainWindow) return;
-    if (mainWindow.isVisible() && currentMode === 'hud') {
+    if (mainWindow.isVisible() && !mainWindow.isMinimized() && currentMode === 'hud') {
       mainWindow.hide();
     } else {
       applyWindowMode('hud');
@@ -526,15 +562,33 @@ function registerShortcuts() {
     });
   } catch {}
 
+  // 3. Visão de Texto Selecionado ("Marca-Texto" — Etapa 14.8): Ctrl+Shift+L
+  try {
+    globalShortcut.register('CommandOrControl+Shift+L', async () => {
+      if (!mainWindow) return;
+      // Captura ANTES de focar o HUD para que Ctrl+C seja enviado à janela ativa do usuário
+      const captured = await readSelectedText();
+      applyWindowMode('hud');
+      mainWindow.show();
+      mainWindow.focus();
+      mainWindow.webContents.send('set-mode', 'hud');
+      if (captured?.data) {
+        mainWindow.webContents.send('selection:captured', captured.data);
+      }
+    });
+  } catch {}
+
   console.log('[JARVIS] Atalhos globais registrados:');
   console.log(' - Ctrl+Shift+Espaço: Abrir Modo Texto (HUD Completo)');
   console.log(' - Ctrl+Shift+V ou Alt+Espaço: Abrir Orbe de Partículas (Modo Voz)');
+  console.log(' - Ctrl+Shift+L: Capturar Texto Selecionado com o Mouse ("Marca-Texto")');
 }
 
 let cloudflareSttCooldownUntil = 0;
 let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
+  registerLocalDesktop(() => mainWindow);
   registerToolsIPC(ipcMain);
   registerSpotifyIPC(ipcMain);
   registerRemindersIPC(ipcMain, () => mainWindow);
@@ -549,6 +603,7 @@ function setupIPC() {
     return logger.getSummary();
   });
 
+  let lastWhisperResult = 'Sem transcrição local nesta sessão.';
   ipcMain.handle('logs:diagnose', () => {
     return logger.diagnoseLastFailure();
   });
@@ -570,6 +625,7 @@ function setupIPC() {
     } catch {}
 
     const llmProviders = {
+      nvidia: Boolean(process.env.NVIDIA_API_KEY?.trim()),
       gemini: Boolean(process.env.GEMINI_API_KEY?.trim()),
       apinex: Boolean(process.env.APINEX_API_KEY?.trim()),
       cloudflare: Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim() && process.env.CLOUDFLARE_ACCOUNT_ID?.trim()),
@@ -579,6 +635,10 @@ function setupIPC() {
 
     const groqStt = Boolean(process.env.GROQ_API_KEY?.trim());
     const cfStt = Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim() && process.env.CLOUDFLARE_ACCOUNT_ID?.trim());
+    const whisperLocalStatus = localStt.getStatus();
+    const openRouterTtsStatus = openRouterTts.getStatus();
+    const pocketTtsActive = false;
+    const ramGuardStatus = getPassiveListeningGuardStatus();
     const cooldownRemainingMs = Math.max(0, cloudflareSttCooldownUntil - Date.now());
 
     const summary = logger.getSummary();
@@ -598,13 +658,20 @@ function setupIPC() {
           configured: activeLlm.length > 0,
         },
         tts: {
-          provider: 'elevenlabs',
-          configured: Boolean(process.env.ELEVENLABS_API_KEY?.trim()),
+          provider:
+            process.env.PREFER_LOCAL_POCKET_TTS === 'true'
+              ? (pocketTtsActive ? 'pocket_tts' : openRouterTtsStatus.configured ? 'openrouter_s2_pro' : 'none')
+              : (openRouterTtsStatus.configured ? 'openrouter_s2_pro' : pocketTtsActive ? 'pocket_tts' : 'none'),
+          configured: pocketTtsActive || openRouterTtsStatus.configured,
+          pocketTtsActive,
+          openRouter: openRouterTtsStatus,
         },
         stt: {
           groq: groqStt,
           cloudflare: cfStt,
-          configured: groqStt || cfStt,
+          whisperLocal: {...whisperLocalStatus,enabled:process.env.LOCAL_STT_PRIORITY !== 'false'},
+          ramGuard: ramGuardStatus,
+          configured: whisperLocalStatus.modelReady || groqStt || cfStt,
           inCooldown: cooldownRemainingMs > 0,
           cooldownRemainingMs,
           ambientLastResult: lastAmbientSttResult,
@@ -668,8 +735,16 @@ function setupIPC() {
     }
   });
 
-  ipcMain.handle('window:set-mode', (_event, mode: 'hud' | 'orb') => {
+  ipcMain.handle('window:set-mode', (_event, mode: 'hud' | 'orb' | 'stage') => {
     applyWindowMode(mode);
+  });
+
+  ipcMain.handle('desktop:invoke-button', (event,label:string,title:string) => {
+    if (!mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame) return 'Janela inválida.';
+    // The generic click route must never bypass native-only sending, close or commit.
+    if (title !== 'Calculadora' || !/^(?:[0-9]|zero|um|dois|três|quatro|cinco|seis|sete|oito|nove)$/i.test(label))
+      return 'Esse controle exige ação direta na janela, senhor.';
+    return invokeButton(mainWindow,label,title);
   });
 
   ipcMain.handle('window:open-reminders-panel', () => {
@@ -709,15 +784,16 @@ function setupIPC() {
   });
 
   ipcMain.handle('window:get-config', () => {
-    // Auditoria Etapa 4.4 - D9 e Etapa 8: Cloudflare e Apinex rodam 100% no Main Process
-    // via streaming IPC (cloudflare:stream-start e apinex:stream-start). Não expõe tokens crus em produção.
+    // Auditoria Etapa 4.4 - D9, Etapa 8 e Etapa 14.5:
+    // LLM e TTS (OpenRouter + Kyutai Pocket TTS) rodam 100% no Main Process sem expor tokens crus ao renderer.
     const isTest = process.env.NODE_ENV === 'test';
     return {
       geminiApiKey: process.env.GEMINI_API_KEY || '',
-      elevenLabsApiKey: process.env.ELEVENLABS_API_KEY || '',
-      elevenLabsVoiceId: process.env.ELEVENLABS_VOICE_ID || '',
-      fishAudioApiKey: process.env.FISH_AUDIO_API_KEY || '',
-      fishAudioVoiceId: process.env.FISH_AUDIO_VOICE_ID || '',
+      elevenLabsApiKey: '',
+      elevenLabsVoiceId: '',
+      fishAudioApiKey: '',
+      fishAudioVoiceId: '',
+      forceLocalTts: false,
       huggingFaceApiKey: process.env.HUGGINGFACE_API_KEY || '',
       huggingFaceModel: process.env.HUGGINGFACE_MODEL || 'Qwen/Qwen2.5-72B-Instruct',
       openaiApiKey: process.env.OPENAI_API_KEY || '',
@@ -731,6 +807,15 @@ function setupIPC() {
       apinexCodeModel: process.env.APINEX_CODE_MODEL || 'free/qwen-3.8-max',
       apinexClaimUrl: process.env.APINEX_CLAIM_URL?.trim() || '',
       hasApinex: !!process.env.APINEX_API_KEY,
+      hasNvidia: Boolean(process.env.NVIDIA_API_KEY?.trim()),
+      nvidiaDefaultModel: process.env.NVIDIA_DEFAULT_MODEL?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      nvidiaFastModel: process.env.NVIDIA_FAST_MODEL?.trim() || 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      nvidiaHeavyModel: process.env.NVIDIA_HEAVY_MODEL?.trim() || 'moonshotai/kimi-k3.1-pro',
+      nvidiaStructuredModel: process.env.NVIDIA_STRUCTURED_MODEL?.trim() || 'mistralai/mistral-large-4',
+      localLlmEnabled: ENABLE_LOCAL_LLM,
+      hasOpenRouterChat: Boolean(process.env.OPENROUTER_API_KEY?.trim()),
+      hasOpenRouterTts: openRouterTts.getStatus().configured || jarvisTts.hasActiveConfiguredVoice(),
+      preferLocalPocketTts: false,
     };
   });
 
@@ -830,8 +915,9 @@ function setupIPC() {
   const apinexModelQuarantine = new Map<string, number>();
 
   const APINEX_FREE_MODELS = [
-    'free/qwen-3.8-max',
+    'free/gemini-4-hydrogen',
     'free/gemini-3.8-flash',
+    'free/qwen-3.8-max',
     'free/deepseek-v4.1-flash',
     'free/glm-5.3-flash',
     'free/gpt-6-luna',
@@ -1012,7 +1098,12 @@ function setupIPC() {
                 }
                 try {
                   const parsed = JSON.parse(dataStr);
-                  const text = parsed.choices?.[0]?.delta?.content || '';
+                  const deltaObj = parsed.choices?.[0]?.delta;
+                  const reasoning = deltaObj?.reasoning_content || deltaObj?.reasoning || '';
+                  if (reasoning) {
+                    event.sender.send(channel, { reasoning });
+                  }
+                  const text = deltaObj?.content || '';
                   if (text) {
                     receivedAnyText = true;
                     event.sender.send(channel, { text });
@@ -1062,6 +1153,248 @@ function setupIPC() {
     }
   });
 
+  // =========================================================================
+  // MOTOR PRINCIPAL NVIDIA NIM FREE ENDPOINTS MoE (Etapa 12)
+  // Chave mantida estritamente no Main Process (nunca enviada ao renderer)
+  // =========================================================================
+  const activeNvidiaControllers = new Map<string, AbortController>();
+  const nvidiaModelQuarantine = new Map<string, number>();
+
+  const NVIDIA_NIM_MODELS = [
+    SUPER_VL,
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
+    'moonshotai/kimi-k3.1-pro',
+    'mistralai/mistral-large-4',
+  ];
+
+  ipcMain.on(
+    'nvidia:stream-start',
+    async (
+      event,
+      {
+        streamId,
+        messages,
+        model,
+        maxTokens,
+        temperature,
+      }: { streamId: string; messages: any[]; model?: string; maxTokens?: number; temperature?: number }
+    ) => {
+      const controller = new AbortController();
+      activeNvidiaControllers.set(streamId, controller);
+      const channel = `nvidia:stream-chunk:${streamId}`;
+
+      const nvidiaApiKey = process.env.NVIDIA_API_KEY?.trim() || '';
+      if (!nvidiaApiKey) {
+        console.warn('[NVIDIA NIM] Chave NVIDIA_API_KEY ausente no .env.');
+        event.reply(channel, { error: 'Chave da NVIDIA NIM não configurada no .env (NVIDIA_API_KEY).' });
+        activeNvidiaControllers.delete(streamId);
+        return;
+      }
+
+      const baseUrl = (process.env.NVIDIA_BASE_URL?.trim() || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, '');
+
+      const hasVisionContent = Array.isArray(messages) && messages.some(
+        (m) => Array.isArray(m?.content) && m.content.some((p: any) => p?.type === 'image_url')
+      );
+
+      let initialCandidates: string[] = [];
+      if (hasVisionContent) {
+        const visionDecision = systemOne.selectVisionModel();
+        initialCandidates = Array.from(
+          new Set([
+            ...(model ? [model] : []),
+            visionDecision.primaryModel,
+            ...visionDecision.fallbackModels,
+            ...NVIDIA_NIM_MODELS,
+          ])
+        );
+      } else if (model) {
+        initialCandidates = Array.from(new Set([model, ...NVIDIA_NIM_MODELS]));
+      } else {
+        const lastUserMsg = Array.isArray(messages)
+          ? [...messages].reverse().find((m) => m?.role === 'user')?.content || ''
+          : '';
+        let optimalDecision: any = null;
+        try {
+          optimalDecision = await systemOne.selectOptimalModel(
+            typeof lastUserMsg === 'string' ? lastUserMsg : JSON.stringify(lastUserMsg)
+          );
+        } catch {}
+        initialCandidates = optimalDecision
+          ? Array.from(new Set([optimalDecision.primaryModel, ...optimalDecision.fallbackModels, ...NVIDIA_NIM_MODELS]))
+          : [...NVIDIA_NIM_MODELS];
+      }
+
+      const now = Date.now();
+      const notQuarantined = initialCandidates.filter((m) => {
+        const qUntil = nvidiaModelQuarantine.get(m);
+        return !qUntil || now > qUntil;
+      });
+      const modelCandidates = notQuarantined.length > 0 ? notQuarantined : initialCandidates;
+
+      let success = false;
+      let lastError = 'Nenhum modelo NVIDIA NIM respondeu.';
+
+      for (const targetModel of modelCandidates) {
+        if (success || controller.signal.aborted) break;
+
+        // Se retornar HTTP 404 para um slug com prefixo (nvidia/, moonshotai/, mistralai/), tenta automaticamente sem prefixo
+        const unprefixed = targetModel.replace(/^(?:nvidia|moonshotai|mistralai)\//i, '');
+        const slugVariants = unprefixed !== targetModel ? [targetModel, unprefixed] : [targetModel];
+
+        for (let vIdx = 0; vIdx < slugVariants.length; vIdx++) {
+          const attemptModel = slugVariants[vIdx];
+          if (controller.signal.aborted) break;
+
+          const modelController = new AbortController();
+          const onParentAbort = () => modelController.abort();
+          controller.signal.addEventListener('abort', onParentAbort);
+
+          let inactivityTimer: NodeJS.Timeout | null = null;
+          let timedOut = false;
+          const resetInactivityTimer = (ms = 15000) => {
+            if (inactivityTimer) clearTimeout(inactivityTimer);
+            inactivityTimer = setTimeout(() => {
+              timedOut = true;
+              console.warn(`[NVIDIA NIM] Timeout de inatividade (${ms}ms) no modelo ${attemptModel}.`);
+              modelController.abort();
+            }, ms);
+          };
+
+          try {
+            console.log(`[NVIDIA NIM] Tentando modelo: ${attemptModel} (vision=${hasVisionContent})...`);
+            resetInactivityTimer(15000);
+
+            let res: Response;
+            try {
+              res = await fetch(`${baseUrl}/chat/completions`, {
+                method: 'POST',
+                signal: modelController.signal,
+                headers: {
+                  'Authorization': `Bearer ${nvidiaApiKey}`,
+                  'Content-Type': 'application/json',
+                  'Accept': 'text/event-stream',
+                },
+                body: JSON.stringify({
+                  model: attemptModel,
+                  messages,
+                  stream: true,
+                  max_tokens: typeof maxTokens === 'number' ? maxTokens : 1024,
+                  temperature: typeof temperature === 'number' ? temperature : 0.5,
+                }),
+              });
+            } catch (fetchErr: any) {
+              if (timedOut && !controller.signal.aborted) {
+                lastError = `NVIDIA NIM ${attemptModel} atingiu timeout de 15s.`;
+                nvidiaModelQuarantine.set(targetModel, Date.now() + 10 * 60 * 1000);
+                break;
+              }
+              throw fetchErr;
+            }
+
+            if (!res.ok) {
+              const errText = await res.text().catch(() => '');
+              console.warn(`[NVIDIA NIM] Modelo ${attemptModel} retornou status ${res.status}: ${errText.slice(0, 120)}`);
+              lastError = `NVIDIA NIM ${attemptModel} HTTP ${res.status}: ${errText.slice(0, 120)}`;
+
+              if (res.status === 404 && vIdx === 0 && slugVariants.length > 1) {
+                console.warn(`[NVIDIA NIM] HTTP 404 em ${attemptModel}. Tentando fallback automático sem prefixo (${slugVariants[1]})...`);
+                continue;
+              }
+
+              if (res.status === 404 || res.status >= 500 || res.status === 429) {
+                nvidiaModelQuarantine.set(targetModel, Date.now() + 10 * 60 * 1000);
+              }
+              break;
+            }
+
+            if (!res.body) {
+              lastError = `NVIDIA NIM ${attemptModel} retornou corpo nulo.`;
+              break;
+            }
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder('utf-8');
+            let buffer = '';
+            let receivedAnyText = false;
+
+            while (true) {
+              const { done, value } = await reader.read();
+              resetInactivityTimer(15000);
+              if (done) break;
+
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() || '';
+
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || !trimmed.startsWith('data:')) continue;
+                const dataStr = trimmed.slice(5).trim();
+                if (dataStr === '[DONE]') {
+                  event.sender.send(channel, { done: true });
+                  success = true;
+                  return;
+                }
+                try {
+                  const parsed = JSON.parse(dataStr);
+                  const deltaObj = parsed.choices?.[0]?.delta;
+                  const reasoning = deltaObj?.reasoning_content || deltaObj?.reasoning || '';
+                  if (reasoning) {
+                    // Renova timer para raciocínios longos (Kimi/Nemotron) sem jamais vazar como texto falado
+                    resetInactivityTimer(15000);
+                    event.sender.send(channel, { reasoning });
+                  }
+                  const text = deltaObj?.content || '';
+                  if (text) {
+                    receivedAnyText = true;
+                    resetInactivityTimer(15000);
+                    event.sender.send(channel, { text });
+                  }
+                } catch {}
+              }
+            }
+
+            if (receivedAnyText) {
+              event.sender.send(channel, { done: true });
+              success = true;
+              return;
+            }
+            break;
+          } catch (err: any) {
+            if (err?.name === 'AbortError') {
+              if (timedOut && !controller.signal.aborted) {
+                lastError = `NVIDIA NIM ${attemptModel} timeout de leitura SSE.`;
+                nvidiaModelQuarantine.set(targetModel, Date.now() + 10 * 60 * 1000);
+                break;
+              }
+              return;
+            }
+            console.warn(`[NVIDIA NIM] Exceção com modelo ${attemptModel}:`, err?.message || err);
+            lastError = err?.message || String(err);
+            break;
+          } finally {
+            if (inactivityTimer) clearTimeout(inactivityTimer);
+            controller.signal.removeEventListener('abort', onParentAbort);
+          }
+        }
+      }
+
+      if (!success && !controller.signal.aborted) {
+        event.sender.send(channel, { error: lastError });
+      }
+      activeNvidiaControllers.delete(streamId);
+    }
+  );
+
+  ipcMain.on('nvidia:stream-abort', (_event, { streamId }) => {
+    const controller = activeNvidiaControllers.get(streamId);
+    if (controller) {
+      controller.abort();
+      activeNvidiaControllers.delete(streamId);
+    }
+  });
+
   async function tryGroqStt(arrayBuffer: ArrayBuffer): Promise<SttResult> {
     const tStart = Date.now();
     const groqKey = process.env.GROQ_API_KEY?.trim();
@@ -1082,7 +1415,7 @@ function setupIPC() {
       formData.append('prompt', promptContext);
 
       const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
+        method: 'POST', signal: AbortSignal.timeout(6000),
         headers: {
           'Authorization': `Bearer ${groqKey}`,
         },
@@ -1126,7 +1459,7 @@ function setupIPC() {
       const base64Audio = Buffer.from(arrayBuffer).toString('base64');
       const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/openai/whisper-large-v3-turbo`;
       const cfRes = await fetch(cfUrl, {
-        method: 'POST',
+        method: 'POST', signal: AbortSignal.timeout(6000),
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
@@ -1173,74 +1506,139 @@ function setupIPC() {
     }
   }
 
-  ipcMain.handle('cloudflare:transcribe', async (_event, arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active') => {
+
+  ipcMain.on('orb:cancel-stt', () => localStt.cancelOrb());
+  ipcMain.handle('orb:preview', async (_event, buffer: ArrayBuffer) => {
+    if (process.env.LOCAL_STT_PRIORITY === 'false' || !(buffer instanceof ArrayBuffer) || buffer.byteLength > 32_000 * 5) return '';
+    const result = await localStt.transcribeBuffer(buffer, { orb: true, partial: true });
+    return result.success ? result.text || '' : '';
+  });
+  ipcMain.handle('cloudflare:transcribe', async (_event, arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active', hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }) => {
     const tTotalStart = Date.now();
     try {
       if (!arrayBuffer || arrayBuffer.byteLength < 500) {
-        return { success: true, text: '' };
+        return { success: true, text: '', provider: 'none', latencyMs: 0 };
       }
 
-      // Armazena o último buffer de áudio capturado e executa verificação biométrica vocal (Etapa 5.5 - Sub-tarefa 5.5.4)
-      speakerAuth.setLastAudioBuffer(arrayBuffer);
+      // Guarda Automático de RAM (Etapa 14 — Parte B.2): pausa transcrição passiva se RAM >= 88%
+      if (mode === 'ambient' && shouldPausePassiveListening()) {
+        return {
+          success: true,
+          text: '',
+          provider: 'ram-guard-paused',
+          pausedByRam: true,
+          latencyMs: Date.now() - tTotalStart,
+        };
+      }
+
+      const isLocalOnlySession = Boolean(hints?.localOnly);
+      const skipSpeakerAuth = Boolean(hints?.skipSpeakerAuth);
+      const passiveSpeakerCheck = Boolean(hints?.passiveSpeakerCheck);
+
+      // Armazena o último buffer de áudio capturado; em sessão manual contínua faz apenas checagem passiva sem criar clusters nem pedir identificação
+      if (!skipSpeakerAuth) speakerAuth.setLastAudioBuffer(arrayBuffer);
       let speakerVerification: any = null;
-      try {
-        speakerVerification = await speakerAuth.verifySpeaker(arrayBuffer);
-      } catch (authErr) {
-        console.warn('[SpeakerAuth] Exceção na verificação biométrica vocal:', authErr);
-      }
-
-      let sttRes: SttResult = { ok: false, text: '', reason: 'sem_chave' };
-      let respondingProvider: 'cloudflare' | 'groq' | 'none' = 'none';
-
-      if (mode === 'ambient') {
-        // MODO SENTINELA 2º PLANO: 1º Cloudflare -> 2º Groq (fallback automático com nova chance se CF vazio)
-        const ambientRes = await dispatchAmbientStt(arrayBuffer, tryCloudflareStt, tryGroqStt);
-        sttRes = ambientRes.sttRes;
-        respondingProvider = ambientRes.respondingProvider;
-      } else {
-        // MODO ESCUTA ATIVA (ORBE / HUD): 1º Groq -> 2º Cloudflare (fallback)
-        const groqRes = await tryGroqStt(arrayBuffer);
-        if (groqRes.ok) {
-          sttRes = groqRes;
-          respondingProvider = 'groq';
-          console.log('[STT Active] Provedor Groq respondeu com sucesso.');
-        } else {
-          console.warn(`[STT Active] Provedor Groq falhou (${groqRes.reason}).`);
-          const cfRes = await tryCloudflareStt(arrayBuffer);
-          if (cfRes.ok) {
-            sttRes = cfRes;
-            respondingProvider = 'cloudflare';
-            console.log('[STT Active] Provedor Cloudflare respondeu com sucesso.');
+      if (!skipSpeakerAuth) {
+        try {
+          speakerVerification = await speakerAuth.verifySpeaker(arrayBuffer);
+        } catch (authErr) {
+          console.warn('[SpeakerAuth] Exceção na verificação biométrica vocal:', authErr);
+        }
+      } else if (passiveSpeakerCheck) {
+        try {
+          const authStatus = speakerAuth.getVoiceStatus();
+          if (authStatus.ownerEnrolled) {
+            speakerVerification = await speakerAuth.verifySpeaker(arrayBuffer, {
+              skipClusterRegistration: true,
+            });
           } else {
-            console.warn(`[STT Active] Provedor Cloudflare falhou (${cfRes.reason}).`);
-            sttRes = cfRes.reason !== 'sem_chave' ? cfRes : groqRes;
+            speakerVerification = {
+              verified: false,
+              speaker: 'Não cadastrado',
+              role: 'unknown',
+              score: 0,
+              ownerEnrolled: false,
+            };
           }
+        } catch (authErr) {
+          console.warn('[SpeakerAuth] Exceção na verificação passiva:', authErr);
         }
       }
 
-      // Se qualquer provedor respondeu com sucesso (mesmo com texto vazio / silêncio)
-      if (sttRes.ok) {
-        if (mode === 'ambient') {
-          lastAmbientSttResult = updateAmbientSttStatus(lastAmbientSttResult, sttRes, respondingProvider);
-          logger.setAmbientSttStatus(lastAmbientSttResult);
-        }
+      const formatSpeakerPayload = (sv: any) =>
+        sv
+          ? {
+              verified: sv.verified,
+              vault_id: sv.vault_id,
+              speaker: sv.speaker,
+              role: sv.role,
+              relation: sv.relation,
+              voiceHint: sv.voiceHint,
+              score: sv.score,
+              threshold: speakerAuth.getVoiceStatus().verifyThreshold,
+              ownerEnrolled: sv.ownerEnrolled,
+              isRecurringHouseholdVoice: sv.isRecurringHouseholdVoice,
+              householdVoiceSummary: sv.householdVoiceSummary,
+            }
+          : undefined;
 
-        let cleanText = (sttRes.text || '').trim();
+      const routingOutcome = await executeModeAwareStt(arrayBuffer, {
+        mode,
+        localOnly: isLocalOnlySession,
+        preferCloud: !isLocalOnlySession && process.env.STT_PRIMARY === 'groq',
+        whisperLocalReady: process.env.LOCAL_STT_PRIORITY !== 'false' && localStt.isWhisperLocalReady(isLocalOnlySession && skipSpeakerAuth),
+        // Sem fallback automático para Groq: exige opt-in explícito === 'true'
+        allowCloudSttFallback: !isLocalOnlySession && process.env.ALLOW_CLOUD_STT_FALLBACK === 'true',
+        allowAmbientCloudFallback: process.env.AMBIENT_ALLOW_CLOUD_FALLBACK === 'true',
+        hasGroqKey: Boolean(process.env.GROQ_API_KEY?.trim()),
+        tryWhisperLocal: async buffer => {
+          const vocabAllowed =
+            mode === 'active' &&
+            Array.isArray(hints?.words) &&
+            (skipSpeakerAuth
+              ? hints?.id === 'owner' || Boolean(hints?.id)
+              : Boolean(hints?.id && hints.id === speakerVerification?.vault_id));
+          const result = await localStt.transcribeBuffer(buffer, {
+            orb: isLocalOnlySession && skipSpeakerAuth,
+            vocabulary: vocabAllowed
+              ? hints!.words.filter(w => typeof w === 'string' && /^[\p{L}-]{3,24}$/u.test(w)).slice(0, 16).join(', ')
+              : undefined,
+          });
+          lastWhisperResult = 'Última transcrição local: ' + (result.success ? (result.text?.trim() ? 'sucesso' : 'sem texto') : result.reason) + ' (' + (result.durationMs ?? 0) + ' ms).';
+          if (!result.success) console.warn('[STT] Whisper:', result.reason, result.error);
+          return result;
+        },
+        tryGroq: tryGroqStt,
+        tryCloudflare: !isLocalOnlySession && process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID ? tryCloudflareStt : undefined,
+      });
+      const { sttRes, respondingProvider } = routingOutcome;
+      console.info('[STT]', mode, respondingProvider, sttRes.ok ? 'ok' : sttRes.reason);
+      if (!sttRes.ok) {
+        if (isLocalOnlySession || routingOutcome.skippedCloudByPolicy) {
+          const detail = routingOutcome.localFailureDetail || 'Whisper local indisponível.';
+          return {
+            success: false,
+            error: `Whisper local indisponível (${detail}). Nenhum áudio foi enviado à nuvem; continue usando o campo de texto.`,
+            provider: 'none',
+            skippedCloudByPolicy: true,
+            localWhisperUnavailable: true,
+            latencyMs: Date.now() - tTotalStart,
+          };
+        }
+        throw new Error('Falha na transcrição: ' + sttRes.reason + (sttRes.httpStatus ? ' HTTP ' + sttRes.httpStatus : ''));
+      }
+      let cleanText = sttRes.text.trim();
         // Filtros anti-alucinação de silêncio e ruído do Whisper
-        // 1. Rejeita textos contendo scripts não-latinos
         if (/[\uac00-\ud7a3\u4e00-\u9fff\u3040-\u30ff\u0400-\u04ff\u0600-\u06ff]/.test(cleanText)) {
           cleanText = '';
         }
-        // 2. Rejeita repetições patológicas em loop
         const repetitionRegex = /(.{2,30}?)(?:,\s*|\s+)\1(?:(?:,\s*|\s+)\1)+/i;
         if (cleanText && repetitionRegex.test(cleanText)) {
           cleanText = '';
         }
-        // 3. Rejeita strings formadas apenas por números ou pontuação sem letras
         if (cleanText && !/[a-zA-ZÀ-ÿ]/.test(cleanText)) {
           cleanText = '';
         }
-        // 4. Rejeita alucinações clássicas de ruído/silêncio em inglês do Whisper
         const noiseHallucinations = [
           /^(?:i don't|i'm sure|it's kind of sad|thank you for watching|thanks for watching|subtitles by|legendas por|transcrito por|amara\.org|mbc|you|bye|silence|watching|here is|characters)/i,
           /^(?:i'm sorry|thank you|thanks|goodbye|see you|please subscribe|welcome back)/i,
@@ -1251,72 +1649,30 @@ function setupIPC() {
             break;
           }
         }
-        // 5. Normalização fonética comum (ex: 'Jervis' -> 'Jarvis')
-        if (cleanText) {
-          cleanText = cleanText.replace(/\b(?:jervis|jarve|jarviz|iarvis|yarvis)\b/gi, 'Jarvis');
-        }
 
+        if (mode === 'ambient') {
+          lastAmbientSttResult = updateAmbientSttStatus(lastAmbientSttResult,{ok:true},respondingProvider);
+          logger.setAmbientSttStatus(lastAmbientSttResult);
+        }
+        if (isLocalOnlySession && skipSpeakerAuth && sttRes.text && !cleanText) {
+          console.info('[Orb][STT] ipc_filtered');
+        }
         const totalElapsed = Date.now() - tTotalStart;
-        if (cleanText) {
-          console.log(`[Whisper STT | ${mode}] Transcrição final: ${cleanText.length} chars em ${totalElapsed}ms`);
-        } else {
-          console.log(`[Whisper STT | ${mode}] Transcrição final: 0 chars (silêncio/vazio) em ${totalElapsed}ms`);
-        }
-
-        // Auto-calibração vocal direta do Senhor na primeira fala ativa válida (Hotfix 5.6.1)
-        if (mode === 'active' && cleanText.length >= 3 && arrayBuffer.byteLength >= 4000 && !speakerVerification?.ownerEnrolled) {
-          try {
-            const enrollRes = await speakerAuth.enrollVoiceSample(arrayBuffer, 'Senhor', 'owner');
-            if (enrollRes.success) {
-              console.log('[SpeakerAuth] Auto-calibração vocal do proprietário concluída com sucesso via fala ativa.');
-              speakerVerification = {
-                verified: true,
-                speaker: 'Senhor',
-                score: 1.0,
-                ownerEnrolled: true,
-              };
-            }
-          } catch (enrollErr) {
-            console.warn('[SpeakerAuth] Falha na auto-calibração vocal:', enrollErr);
-          }
-        }
 
         return {
           success: true,
           text: cleanText,
-          speakerVerification: speakerVerification
-            ? {
-                verified: speakerVerification.verified,
-                speaker: speakerVerification.speaker,
-                score: speakerVerification.score,
-                ownerEnrolled: speakerVerification.ownerEnrolled,
-              }
-            : undefined,
+          provider: normalizeSttTelemetryLabel(respondingProvider),
+          latencyMs: totalElapsed,
+          speakerVerification: formatSpeakerPayload(speakerVerification),
         };
-      }
-
-      // Ambos os provedores falharam
-      console.warn(`[Whisper STT | ${mode}] ambos os provedores falharam: reason=${sttRes.reason}`);
+    } catch (err: any) {
       if (mode === 'ambient') {
-        lastAmbientSttResult = updateAmbientSttStatus(lastAmbientSttResult, sttRes);
+        lastAmbientSttResult = updateAmbientSttStatus(lastAmbientSttResult,{ok:false,reason:err?.message});
         logger.setAmbientSttStatus(lastAmbientSttResult);
       }
-      return {
-        success: false,
-        error: sttRes.reason,
-        text: '',
-        speakerVerification: speakerVerification
-          ? {
-              verified: speakerVerification.verified,
-              speaker: speakerVerification.speaker,
-              score: speakerVerification.score,
-              ownerEnrolled: speakerVerification.ownerEnrolled,
-            }
-          : undefined,
-      };
-    } catch (err: any) {
-      console.error('[Whisper STT] Exceção na transcrição:', err);
-      return { success: false, error: err?.message || String(err) };
+      console.error('[STT] Exceção na transcrição:', err);
+      return { success: false, error: err?.message || String(err), provider: 'none' };
     }
   });
 
@@ -1369,13 +1725,65 @@ function setupIPC() {
     return saveMemoryToDisk(data, app.getPath('userData'));
   });
 
-  // Biometria Vocal (Etapa 5.5 - Sub-tarefa 5.5.1)
-  ipcMain.handle('voice:enroll', async (_e, wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'guest') => {
-    return speakerAuth.enrollVoiceSample(wavBuffer, profileName, role);
+  // Biometria Vocal (Etapa 5.5 / Etapa 14)
+  ipcMain.handle(
+    'voice:enroll',
+    async (_e, wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'family' | 'guest', relation?: string) => {
+      return speakerAuth.enrollVoiceSample(wavBuffer, profileName, role, relation);
+    }
+  );
+
+  ipcMain.handle(
+    'voice:enroll-multiple',
+    async (
+      _e,
+      wavBuffers: ArrayBuffer[],
+      profileName: string,
+      role?: 'owner' | 'family' | 'guest',
+      relation?: string
+    ) => {
+      return speakerAuth.enrollMultipleSamples(wavBuffers, profileName, role || 'guest', relation);
+    }
+  );
+
+  ipcMain.handle('voice:household-summary', () => {
+    return speakerAuth.getRecurringHouseholdSummary();
   });
 
   ipcMain.handle('voice:verify', async (_e, wavBuffer: ArrayBuffer) => {
     return speakerAuth.verifySpeaker(wavBuffer);
+  });
+
+  ipcMain.handle('voice:vault', async (_e, id: string, name: string, buffers: ArrayBuffer[]) => {
+    if (!/^(owner|[0-9a-f-]{36}|(?:guest|family)_\w+)$/.test(id) || !name.trim() || buffers.length !== 3 ||
+        buffers.some(b => !(b instanceof ArrayBuffer) || b.byteLength < 32044 || b.byteLength > 960044))
+      return {success:false,error:'Grave três amostras de pelo menos um segundo.'};
+    const role = speakerAuth.getVoiceStatus().profiles.find(p=>p.id === id)?.role || (id === 'owner' ? 'owner' : 'guest');
+    try {
+      const result = await speakerAuth.enrollMultipleSamples(buffers,name,role,undefined,id);
+      if (!result.success) return {success:false,error:result.error};
+      const loaded = speakerAuth.loadFromDisk();
+      const status = speakerAuth.getVoiceStatus();
+      const profile = status.profiles.find(p=>p.id===id);
+      if (!loaded || !profile || profile.samplesCount!==result.profile?.samplesCount || profile.samplesCount<3)
+        return {success:false,error:'Falha ao reler a assinatura em disco.'};
+      return {success:true,samplesCount:profile.samplesCount,engine:status.engine};
+    } finally {
+      for (const wav of buffers) new Uint8Array(wav).fill(0);
+    }
+  });
+
+  ipcMain.handle('voice:check-whisper', async () => {
+    const primary = process.env.STT_PRIMARY === 'groq' ? 'Groq' : 'Whisper local';
+    if (process.env.LOCAL_STT_PRIORITY === 'false') return 'Whisper desativado. Preferência: '+primary;
+    const check = await localStt.ensureServerRunning(true);
+    const d = localStt.getDiagnostics();
+    const diagStr =
+      ` [Orb STT: parciais=${d.partialsDelivered}/${d.partialsEntered}` +
+      ` (puladas=${d.partialsBusySkipped}, >2.5s=${d.partialsSoftTimedOut}),` +
+      ` finais=${d.finalsDelivered}/${d.finalsEntered},` +
+      ` reinícios=${Math.max(0, d.serverStarts - 1)}, RAM=${d.freeRamMb}MB]`;
+    return 'Preferência: '+primary+' · Whisper local: '+(check.ok ? 'pronto' : check.error || check.reason)+'. '+lastWhisperResult + diagStr;
   });
 
   ipcMain.handle('voice:status', () => {
@@ -1388,6 +1796,10 @@ function setupIPC() {
       return { success: false, error: perm.reason || 'Redefinição de biometria vocal bloqueada.' };
     }
     return speakerAuth.resetVoiceprints(profileId);
+  });
+
+  ipcMain.handle('voice:remove-profile', (_e, nameOrId: string) => {
+    return speakerAuth.removeVoiceProfile(nameOrId);
   });
 
   // Motor Sistema 1 (Etapa 5.5 - Sub-tarefa 5.5.2)
@@ -1413,6 +1825,10 @@ function setupIPC() {
 
   ipcMain.handle('systemone:select-model', async (_e, query: string, contextHint?: string) => {
     return systemOne.selectOptimalModel(query, contextHint);
+  });
+
+  ipcMain.handle('systemone:select-vision-model', () => {
+    return systemOne.selectVisionModel();
   });
 
   ipcMain.handle('systemone:evaluate-ambient-intervention', (_e, transcript: string) => {
@@ -1444,6 +1860,240 @@ function setupIPC() {
 
   ipcMain.handle('projects:next-intervention', () => {
     return projectAuditor.getNextIntervention();
+  });
+
+  // Monitor de Hardware & Sobrevivência Offline (Etapa 10 / Etapa 14)
+  ipcMain.handle('hardware:get-status', async () => {
+    return getHardwareStatus();
+  });
+
+  ipcMain.handle('hardware:should-pause-passive', () => {
+    return getPassiveListeningGuardStatus();
+  });
+
+  ipcMain.handle('hardware:notify-offline', async () => {
+    return checkConnectivityAndNotify(mainWindow);
+  });
+
+  // Telemetria Unificada de Turno (Etapa 14 — Parte A.2)
+  ipcMain.handle('logs:turn-telemetry', (_e, telemetry: TurnTelemetry) => {
+    const line = logger.recordTurnTelemetry(telemetry);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('jarvis:turn-telemetry', telemetry);
+    }
+    return { success: true, line };
+  });
+
+  // Síntese de Voz Primária Local: Kyutai Pocket TTS v2.0 C++/ONNX (Etapa 14 — Parte A.1)
+  ipcMain.on('tts:cancel-local', () => cancelPocketTts());
+  ipcMain.handle('tts:speak-pocket', async (_e, text: string, options?: any) => {
+    return {success:false,error:'Síntese local desativada.'};
+  });
+
+  // Síntese de Voz Local em Cascata (Pocket TTS -> Piper ONNX -> Windows SAPI) (Etapa 10 / Etapa 14)
+  ipcMain.handle('tts:speak-local', async (_e, text: string, options?: any) => {
+    return {success:false,error:'Síntese local desativada.'};
+  });
+
+  // Síntese de Voz Primária OpenRouter Fish Audio S2.1 Pro Free (Etapa 13)
+  ipcMain.handle('tts:speak-openrouter', async (_e, text: string, options?: any) => {
+    return openRouterTts.speak(text, options);
+  });
+
+  // Gerenciamento de Perfis e Síntese Unificada da Voz do Jarvis (Cofre DPAPI no Main Process)
+  ipcMain.handle('tts:get-state', () => {
+    return jarvisTts.getPublicState();
+  });
+
+  ipcMain.handle('tts:save-profile', (_e, payload: any) => {
+    return jarvisTts.saveProfile(payload);
+  });
+
+  ipcMain.handle('tts:delete-profile', (_e, profileId: string) => {
+    return jarvisTts.deleteProfile(profileId);
+  });
+
+  ipcMain.handle('tts:clear-profile-key', (_e, profileId: string) => {
+    return jarvisTts.clearSavedKey(profileId);
+  });
+
+  ipcMain.handle('tts:save-routing', (_e, payload: any) => {
+    return jarvisTts.saveRouting(payload);
+  });
+
+  ipcMain.handle('tts:speak', async (_e, text: string, options?: any) => {
+    return jarvisTts.speak(text, options);
+  });
+
+  ipcMain.handle('tts:test-profile', async (_e, payload: any) => {
+    return jarvisTts.testProfile(payload);
+  });
+
+  const voiceStreams = new Map<string, AbortController>();
+  ipcMain.on('orb:cancel-llm', (event, id: string) => voiceStreams.get(event.sender.id + ':' + id)?.abort());
+  ipcMain.handle('llm:complete', async (_event, request: {
+    voiceId?: string;
+    route: 'vision' | 'chat' | 'vision-fallback';
+    model?: string; role?: 'router' | 'fast' | 'heavy' | 'consolidator';
+    messages: ChatCompletionMessageParam[];
+    maxTokens: number;
+  }) => {
+    const vision = request.route === 'vision';
+    const chat = request.route === 'chat';
+    const role = chat ? request.role : undefined;
+    const selected = chat ? request.model?.trim() : '';
+    const nim = chat && (selected?.startsWith('nim:') || (!selected && Boolean(process.env.NVIDIA_API_KEY?.trim())));
+    const apiKey = (vision ? process.env.CHEAPER_INFERENCE_API_KEY : nim ? process.env.NVIDIA_API_KEY : process.env.OPENROUTER_API_KEY)?.trim();
+    const light = role && role !== 'heavy';
+    const model = vision ? 'muse-ember-1.1' : request.route === 'vision-fallback' ? process.env.OPENROUTER_VISION_MODEL
+      : selected?.replace(/^(nim|openrouter):/, '') || (nim ? NVIDIA_NIM_MODELS[light ? 1 : 0]
+        : light ? process.env.OPENROUTER_FAST_MODEL || NVIDIA_NIM_MODELS[1] : process.env.OPENROUTER_CHAT_MODEL);
+    if (!apiKey || !model) return { fallback: true, error: 'Provedor sem configuração.' };
+
+    const timeoutMs = role === 'router' ? 2500 : 15000;
+    const client = new OpenAI({
+      apiKey,
+      baseURL: vision ? 'https://api.cheaperinference.com/v1' : nim ? process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1' : 'https://openrouter.ai/api/v1',
+      maxRetries: 0, timeout: timeoutMs,
+    });
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const visionKey = request.voiceId && !chat ? _event.sender.id + ':' + request.voiceId : undefined;
+    const visionController = new AbortController();
+    if (visionKey) voiceStreams.set(visionKey, visionController);
+    const signal = visionKey ? AbortSignal.any([timeoutSignal, visionController.signal]) : timeoutSignal;
+    try {
+      if (request.voiceId && chat && (role === 'fast' || role === 'heavy')) {
+        const key = _event.sender.id + ':' + request.voiceId;
+        const controller = new AbortController();
+        voiceStreams.set(key, controller);
+        let text = '';
+        try {
+          const stream = await client.chat.completions.create({
+            model, messages: request.messages, max_tokens: request.maxTokens, stream: true,
+            // Só o perfil de conversa rápida medido. Roteador e raciocínio pesado permanecem intactos.
+            ...(nim && role === 'fast' && model === 'nvidia/nemotron-3.5-lightning-30b-a3b'
+              ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+          }, { signal: AbortSignal.any([signal, controller.signal]) });
+          for await (const chunk of stream) {
+            const delta = chunk.choices[0]?.delta.content;
+            if (!delta) continue;
+            text += delta;
+            _event.sender.send('orb:token:' + request.voiceId, delta);
+          }
+          if (text.trim()) return { text: text.trim(), model, provider: nim ? 'nvidia' : 'openrouter' };
+        } catch (error) {
+          if (controller.signal.aborted || text) return { interrupted: true };
+          throw error;
+        } finally {
+          voiceStreams.delete(key);
+        }
+        return { fallback: true, error: 'Resposta vazia do provedor.' };
+      }
+      const result = await client.chat.completions.create({
+        model, messages: request.messages, max_tokens: request.maxTokens,
+        ...(role === 'router' || role === 'consolidator' ? { temperature: 0, response_format: { type: 'json_object' as const } } : {}),
+      }, { signal });
+      const text = result.choices[0]?.message.content?.trim();
+      return text ? { text, model, provider: nim ? 'nvidia' : vision ? 'cheaper-inference' : 'openrouter' } : { fallback: !vision, error: 'Resposta vazia do provedor.' };
+    } catch (error: unknown) {
+      if (visionController.signal.aborted) return { interrupted: true };
+      const status = error instanceof OpenAI.APIError ? error.status : undefined;
+      const timeout = signal.aborted || error instanceof OpenAI.APIConnectionTimeoutError;
+      return {
+        fallback: !vision || status === 429 || status === 503 || timeout,
+        error: timeout ? 'Tempo limite de 15 segundos excedido.' : 'Falha no provedor (HTTP ' + (status ?? 'indisponível') + ').',
+      };
+    } finally {
+      if (visionKey) voiceStreams.delete(visionKey);
+    }
+  });
+
+  // Cérebro Local Offline: Ollama gemma4:e2b (Etapa 10)
+  ipcMain.handle('ollama:generate', async (_e, prompt: string, options?: { model?: string; system?: string; maxTokens?: number }) => {
+    if (!ENABLE_LOCAL_LLM) return { success: false, error: 'LLM local desativado.' };
+    const model = options?.model || process.env.OLLAMA_MODEL || 'gemma4:e2b';
+    const baseUrl = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
+    try {
+      const res = await fetch(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          prompt,
+          system: options?.system,
+          stream: false,
+          options: {
+            num_predict: options?.maxTokens || 1024,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        return { success: false, error: `Ollama HTTP ${res.status}: ${errText}` };
+      }
+      const data: any = await res.json();
+      return { success: true, text: data?.response || '', model: data?.model };
+    } catch (err: any) {
+      return { success: false, error: `Falha ao conectar no Ollama (${baseUrl}): ${err?.message || err}` };
+    }
+  });
+
+  ipcMain.handle('ollama:stream-start', async (event, streamId: string, prompt: string, options?: { model?: string; system?: string; maxTokens?: number }) => {
+    if (!ENABLE_LOCAL_LLM) return { success: false, error: 'LLM local desativado.' };
+    const model = options?.model || process.env.OLLAMA_MODEL || 'gemma4:e2b';
+    const baseUrl = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
+    try {
+      const res = await fetch(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          prompt,
+          system: options?.system,
+          stream: true,
+          options: {
+            num_predict: options?.maxTokens || 1024,
+          },
+        }),
+      });
+
+      if (!res.ok || !res.body) {
+        const errText = await res.text().catch(() => '');
+        event.sender.send(`ollama:stream-error:${streamId}`, `Ollama HTTP ${res.status}: ${errText}`);
+        return { success: false, error: `Ollama HTTP ${res.status}: ${errText}` };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed.response) {
+              event.sender.send(`ollama:stream-chunk:${streamId}`, parsed.response);
+            }
+            if (parsed.done) {
+              event.sender.send(`ollama:stream-done:${streamId}`, parsed.response || '');
+            }
+          } catch {}
+        }
+      }
+      event.sender.send(`ollama:stream-done:${streamId}`, '');
+      return { success: true };
+    } catch (err: any) {
+      event.sender.send(`ollama:stream-error:${streamId}`, err?.message || String(err));
+      return { success: false, error: err?.message };
+    }
   });
 }
 
@@ -1493,15 +2143,31 @@ function check30DayMemoryLifecycle() {
 
 app.whenReady().then(() => {
   speakerAuth.setUserDataDir(app.getPath('userData'));
+  jarvisTts.configureRuntime({
+    userDataDir: app.getPath('userData'),
+    protector: {
+      isAvailable: () => safeStorage.isEncryptionAvailable(),
+      encrypt: (plainText: string) => safeStorage.encryptString(plainText),
+      decrypt: (cipher: Buffer) => safeStorage.decryptString(cipher),
+    },
+    registerSecretForRedaction: (secret: string) => logger.registerSecret(secret),
+  });
   setupIPC();
+  registerWindowGuide(() => mainWindow);
+  registerUiTasks(() => mainWindow);
 
   // Wake word 24/7: evita que o sistema suspenda o renderer em background
   powerSaveBlocker.start('prevent-app-suspension');
 
   mainWindow = createMainWindow();
+  if (process.env.LOCAL_STT_PRIORITY !== 'false') {
+    void localStt.warmup(true).then(ok => console.log('[STT] Whisper na inicialização:',ok ? 'pronto' : 'indisponível')).catch(console.warn);
+  }
   startReminderLoop(() => mainWindow, () => applyWindowMode('orb')); // Inicia o loop autônomo com transição para modo Orbe
   createTray();
   registerShortcuts();
+
+
 
   // Executa checagem de 30 dias na inicialização e a cada 4 horas em segundo plano
   check30DayMemoryLifecycle();
@@ -1552,7 +2218,20 @@ app.on('child-process-gone', (_event, details) => {
   console.warn(`[CRASH] Child process gone (type: ${details.type}, name: ${details.name || 'unnamed'}, reason: ${details.reason}, exitCode: ${details.exitCode})`);
 });
 
+app.on('before-quit', () => {
+  console.info('[Process] before-quit');
+  isQuitting = true;
+  localStt.stopServer();
+});
+
+app.on('quit', (_event, code) => {
+  console.info('[Process] quit', code);
+  logger.flushSync();
+});
+
 app.on('will-quit', () => {
+  stopPocketTts();
+  localStt.stopServer();
   globalShortcut.unregisterAll();
 });
 

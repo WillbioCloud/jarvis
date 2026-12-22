@@ -14,44 +14,45 @@ console.log('=== TESTES UNITÁRIOS: Memória Autônoma, Grafo Hierárquico e Rot
 async function runTests() {
   const engine = new SystemOneEngine();
 
-  // --- 1. Roteamento Dinâmico de Modelos via Sistema 1 (Pilar 1) ---
+  // --- 1. Roteamento Dinâmico MoE de Modelos via Sistema 1 (Etapa 12 — NVIDIA NIM) ---
   console.log('--- 1. Roteador de Modelos por Perfil de Tarefa (selectOptimalModel) ---');
 
-  // 1.1 Código e Arquitetura
+  // 1.1 Código e Arquitetura Pesada
   const codeDecision = await engine.selectOptimalModel('Refatore a arquitetura de classes TypeScript e adicione decorators');
   assert.equal(codeDecision.taskProfile, 'code_architecture');
-  assert.equal(codeDecision.primaryModel, 'free/qwen-3.8-max');
+  assert.equal(codeDecision.primaryModel, 'moonshotai/kimi-k3.1-pro');
   assert.equal(codeDecision.recommendedMaxTokens, 4096);
   assert.equal(codeDecision.recommendedTemperature, 0.3);
-  console.log('  ✅ [PASS] Perfil code_architecture roteado para free/qwen-3.8-max (temp=0.3)');
+  console.log('  ✅ [PASS] Perfil code_architecture roteado para moonshotai/kimi-k3.1-pro (temp=0.3)');
 
   // 1.2 Reflexão Cognitiva e Raciocínio
   const cogDecision = await engine.selectOptimalModel('Reflita criticamente sobre o dilema ético da inteligência artificial geral');
   assert.equal(cogDecision.taskProfile, 'cognitive_reflection');
-  assert.equal(cogDecision.primaryModel, 'free/deepseek-v4.1-flash');
-  assert.equal(codeDecision.recommendedMaxTokens > 1000, true);
-  console.log('  ✅ [PASS] Perfil cognitive_reflection roteado para free/deepseek-v4.1-flash');
+  assert.equal(cogDecision.primaryModel, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  assert.equal(cogDecision.recommendedMaxTokens, 2560);
+  console.log('  ✅ [PASS] Perfil cognitive_reflection roteado para nvidia/nemotron-3.5-super-vl-120b-a12b');
 
   // 1.3 Redação Criativa, Artes e Literatura
   const artDecision = await engine.selectOptimalModel('Explique as técnicas de pintura renascentista e iluminação');
   assert.equal(artDecision.taskProfile, 'creative_writing');
-  assert.equal(artDecision.primaryModel, 'free/glm-5.3');
-  assert.equal(artDecision.recommendedMaxTokens, 3072);
-  console.log('  ✅ [PASS] Perfil creative_writing roteado para free/glm-5.3');
+  assert.equal(artDecision.primaryModel, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  assert.equal(artDecision.recommendedMaxTokens, 2560);
+  console.log('  ✅ [PASS] Perfil creative_writing roteado para nvidia/nemotron-3.5-super-vl-120b-a12b');
 
   // 1.4 Classificação Rápida
   const quickDecision = await engine.selectOptimalModel('Ok, confirmo.');
   assert.equal(quickDecision.taskProfile, 'quick_classification');
-  assert.equal(quickDecision.primaryModel, 'free/jev-1.13');
-  assert.equal(quickDecision.recommendedMaxTokens, 512);
-  console.log('  ✅ [PASS] Perfil quick_classification roteado para free/jev-1.13');
+  assert.equal(quickDecision.primaryModel, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+  assert.equal(quickDecision.recommendedMaxTokens, 1024);
+  console.log('  ✅ [PASS] Perfil quick_classification roteado para nvidia/nemotron-3.5-lightning-30b-a3b');
 
-  // 1.5 Conversa Rápida de Voz (Default)
+  // 1.5 Conversa Rápida de Voz (Default — Etapa 12: nvidia/nemotron-3.5-lightning-30b-a3b)
   const voiceDecision = await engine.selectOptimalModel('Jarvis, qual é a previsão do tempo para amanhã?');
   assert.equal(voiceDecision.taskProfile, 'fast_voice_chat');
-  assert.equal(voiceDecision.primaryModel, 'free/gemini-3.8-flash');
+  assert.equal(voiceDecision.primaryModel, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+  assert.equal(voiceDecision.fallbackModels.includes('nvidia/nemotron-3.5-super-vl-120b-a12b'), true);
   assert.equal(voiceDecision.recommendedMaxTokens, 1024);
-  console.log('  ✅ [PASS] Perfil fast_voice_chat roteado para free/gemini-3.8-flash');
+  console.log('  ✅ [PASS] Perfil fast_voice_chat roteado para nvidia/nemotron-3.5-lightning-30b-a3b (fallback 120B VL)');
 
   // --- 2. Espelhamento da Biometria Vocal no Grafo Cognitivo (Pilar 2) ---
   console.log('\n--- 2. Espelhamento Automático da Biometria Vocal no Grafo ---');

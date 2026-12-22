@@ -1,4 +1,25 @@
 import { dialog, BrowserWindow } from 'electron';
+import {
+  SpeakerRole,
+  ShellCommandPolicyResult,
+  FAMILY_ALLOWED_TOOLS,
+  FAMILY_EXPLICITLY_BLOCKED_TOOLS,
+  GUEST_ALLOWED_TOOLS,
+  resolveSpeakerRole,
+  evaluateSpeakerToolPermission,
+  evaluateShellCommandPolicy,
+} from './speakerPermissions';
+
+export {
+  SpeakerRole,
+  ShellCommandPolicyResult,
+  FAMILY_ALLOWED_TOOLS,
+  FAMILY_EXPLICITLY_BLOCKED_TOOLS,
+  GUEST_ALLOWED_TOOLS,
+  resolveSpeakerRole,
+  evaluateSpeakerToolPermission,
+  evaluateShellCommandPolicy,
+};
 
 export const DESTRUCTIVE_TOOLS = new Set([
   'write_file',
@@ -6,6 +27,8 @@ export const DESTRUCTIVE_TOOLS = new Set([
   'delete_note',
   'delete_reminder',
   'reset_voiceprint',
+  'delete_file_or_folder',
+  'run_shell_command',
 ]);
 
 export interface VoiceAuthorization {

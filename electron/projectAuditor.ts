@@ -412,7 +412,7 @@ export class ProjectAuditor {
       fileNames.has('main.py') ||
       fileNames.has('app.tsx') ||
       fileNames.has('docker-compose.yml') ||
-      fileNames.has('.env.example') ||
+      fileNames.has('.env') ||
       Array.from(fileNames).some((f) => f.endsWith('.sln') || f.endsWith('.csproj'))
     );
   }

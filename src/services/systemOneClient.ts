@@ -70,6 +70,10 @@ class SystemOneClient {
     return this.localFallback.selectOptimalModel(query, contextHint);
   }
 
+  public selectVisionModel() {
+    return this.localFallback.selectVisionModel();
+  }
+
   public async evaluateAmbientIntervention(transcript: string): Promise<AmbientInterventionDecision> {
     if (typeof window !== 'undefined' && (window as any).electronAPI?.evaluateAmbientIntervention) {
       try {

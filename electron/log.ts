@@ -36,6 +36,66 @@ export interface LoggerOptions {
   maxEntries?: number;
 }
 
+export interface TurnTelemetry {
+  turnNumber: number;
+  sttProvider: string;
+  sttMs: number;
+  llmProvider: string;
+  llmModel: string;
+  llmFirstTokenMs: number;
+  ttsProvider: string;
+  ttsMs: number;
+  firstSpeechMs: number;
+  speaker: string;
+  speakerRole: string;
+}
+
+export function normalizeSttTelemetryLabel(provider?: string): string {
+  const raw = (provider || 'none').trim();
+  const map: Record<string, string> = {
+    groq: 'groq-whisper',
+    'groq-whisper': 'groq-whisper',
+    cloudflare: 'cloudflare-whisper',
+    'whisper-local': 'whisper-local',
+    local_whisper_cpp: 'whisper-local',
+    'whisper-cpp-http': 'whisper-local',
+    'whisper-cpp': 'whisper-local',
+  };
+  return map[raw] || raw;
+}
+
+export function normalizeTtsTelemetryLabel(provider?: string): string {
+  const raw = (provider || 'none').trim();
+  const map: Record<string, string> = {
+    pocket_tts: 'pocket-tts',
+    'pocket-tts': 'pocket-tts',
+    openrouter_s2_pro: 'openrouter-s2',
+    openrouter: 'openrouter',
+    fish_audio: 'fish-audio',
+    elevenlabs: 'elevenlabs',
+    cheaperinference: 'cheaper-inference',
+  };
+  return map[raw] || raw;
+}
+
+/**
+ * Formata a telemetria unificada em uma única linha limpa por turno (Etapa 14):
+ * [TURN #14] STT: groq-whisper (390ms) → LLM: nvidia/nemotron-3.5-super-vl-120b-a12b (640ms) → TTS: pocket-tts (95ms) | 1ª fala: 1.12s | Locutor: Ricardo (owner)
+ */
+export function formatTurnTelemetryLine(t: TurnTelemetry): string {
+  const sttLabel = normalizeSttTelemetryLabel(t.sttProvider);
+  const sttMs = Math.max(0, Math.round(t.sttMs || 0));
+  const llmLabel = (t.llmModel || t.llmProvider || 'local-intent').trim();
+  const llmMs = Math.max(0, Math.round(t.llmFirstTokenMs || 0));
+  const ttsLabel = normalizeTtsTelemetryLabel(t.ttsProvider);
+  const ttsMs = Math.max(0, Math.round(t.ttsMs || 0));
+  const firstSpeechSec = (Math.max(0, t.firstSpeechMs || 0) / 1000).toFixed(2);
+  const speaker = (t.speaker || 'Senhor').trim();
+  const role = (t.speakerRole || 'owner').trim();
+
+  return `[TURN #${t.turnNumber}] STT: ${sttLabel} (${sttMs}ms) → LLM: ${llmLabel} (${llmMs}ms) → TTS: ${ttsLabel} (${ttsMs}ms) | 1ª fala: ${firstSpeechSec}s | Locutor: ${speaker} (${role})`;
+}
+
 export class LoggerService {
   private static instance: LoggerService | null = null;
   private ringBuffer: LogEntry[] = [];
@@ -90,6 +150,9 @@ export class LoggerService {
       'SERPER_API_KEY',
       'SPOTIFY_CLIENT_SECRET',
       'GROQ_API_KEY',
+      'NVIDIA_API_KEY',
+      'OPENROUTER_API_KEY',
+      'CHEAPER_INFERENCE_API_KEY',
     ];
 
     for (const k of sensitiveKeys) {
@@ -97,6 +160,16 @@ export class LoggerService {
       if (val && val.length >= 6) {
         this.secretsToRedact.add(val);
       }
+    }
+  }
+
+  /**
+   * Registra dinamicamente uma chave salva pelo usuário para redação imediata nos logs
+   */
+  public registerSecret(secret?: string) {
+    const val = (secret || '').trim();
+    if (val.length >= 6) {
+      this.secretsToRedact.add(val);
     }
   }
 
@@ -159,6 +232,7 @@ export class LoggerService {
 
     // 2. Redação por regex de padrões de tokens e chaves conhecidas
     sanitized = sanitized.replace(/(?:Bearer\s+)[a-zA-Z0-9_\-\.]{15,}/gi, 'Bearer [REDACTED_TOKEN]');
+    sanitized = sanitized.replace(/\bsk-or-v1-[A-Za-z0-9_-]+/gi, 'sk-or-v1-[REDACTED]');
     sanitized = sanitized.replace(/(?:sk-[a-zA-Z0-9_\-]{15,})/gi, 'sk-[REDACTED]');
     sanitized = sanitized.replace(/\bsk_[a-zA-Z0-9_\-]{15,}\b/gi, 'sk_[REDACTED]');
     sanitized = sanitized.replace(/(?:cfut_[a-zA-Z0-9_\-]{15,})/gi, 'cfut_[REDACTED]');
@@ -166,6 +240,7 @@ export class LoggerService {
     sanitized = sanitized.replace(/\bgsk_[a-zA-Z0-9_\-]{15,}\b/gi, 'gsk_[REDACTED]');
     sanitized = sanitized.replace(/\btvly-[a-zA-Z0-9_\-]{15,}\b/gi, 'tvly-[REDACTED]');
     sanitized = sanitized.replace(/\bhf_[a-zA-Z0-9_\-]{15,}\b/gi, 'hf_[REDACTED]');
+    sanitized = sanitized.replace(/\bnvapi-[A-Za-z0-9_-]+/g, 'nvapi-[REDACTED]');
     sanitized = sanitized.replace(/([?&]key=)[^&\s"'>]+/gi, '$1[REDACTED]');
     sanitized = sanitized.replace(/((?:x-api-key|xi-api-key)["']?\s*[:=]\s*["']?)[a-zA-Z0-9_\-\.]{8,}(["']?)/gi, '$1[REDACTED]$2');
     sanitized = sanitized.replace(/(?:api[_-]?key[:=]\s*["']?)[a-zA-Z0-9_\-\.]{12,}["']?/gi, 'api_key="[REDACTED]"');
@@ -421,9 +496,24 @@ export class LoggerService {
   }
 
   private ambientStatus?: { ok: boolean; consecutiveFailures: number; reason?: string; timestamp?: string; provider?: string };
+  private lastTurnTelemetry: TurnTelemetry | null = null;
 
   public setAmbientSttStatus(status: { ok: boolean; consecutiveFailures: number; reason?: string; timestamp?: string; provider?: string }) {
     this.ambientStatus = status;
+  }
+
+  public recordTurnTelemetry(telemetry: TurnTelemetry): string {
+    this.lastTurnTelemetry = telemetry;
+    const line = formatTurnTelemetryLine(telemetry);
+    try {
+      this.originalConsole.log(line);
+    } catch {}
+    this.appendEntry('info', 'TURN', line);
+    return line;
+  }
+
+  public getLastTurnTelemetry(): TurnTelemetry | null {
+    return this.lastTurnTelemetry;
   }
 
   /**
@@ -554,7 +644,21 @@ export class LoggerService {
       };
     }
 
-    // 3. Provedor Apinex (HTTP 4xx / 5xx ou nenhum modelo respondeu)
+    // 3. Provedor NVIDIA NIM (HTTP 4xx / 5xx ou timeout)
+    if (
+      (msg.includes('nvidia') || msg.includes('integrate.api.nvidia.com')) &&
+      (/\b(4\d\d|5\d\d)\b/.test(msg) || msg.includes('status') || msg.includes('nenhum modelo') || msg.includes('timeout'))
+    ) {
+      return {
+        hasFailure: true,
+        error: lastEntry.message,
+        level: lastEntry.level as any,
+        probableCause: 'Instabilidade ou erro HTTP na API NVIDIA NIM.',
+        suggestion: 'Verifique a chave NVIDIA_API_KEY ou deixe o Jarvis rotacionar para os fallbacks MoE e Ollama local, senhor.',
+      };
+    }
+
+    // 3.1 Provedor Apinex (HTTP 4xx / 5xx ou nenhum modelo respondeu)
     if (
       msg.includes('apinex') &&
       (/\b(4\d\d|5\d\d)\b/.test(msg) || msg.includes('status') || msg.includes('nenhum modelo respondeu') || msg.includes('corpo nulo') || msg.includes('exceção com modelo'))

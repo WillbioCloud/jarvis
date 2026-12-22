@@ -26,6 +26,16 @@ export interface ElectronAPIConfig {
   apinexCodeModel?: string;
   apinexClaimUrl?: string;
   hasApinex?: boolean;
+  hasNvidia?: boolean;
+  nvidiaDefaultModel?: string;
+  nvidiaFastModel?: string;
+  nvidiaHeavyModel?: string;
+  nvidiaStructuredModel?: string;
+  localLlmEnabled?: boolean;
+  hasOpenRouterChat?: boolean;
+  hasOpenRouterTts?: boolean;
+  preferLocalPocketTts?: boolean;
+  forceLocalTts?: boolean;
   deepinfraApiKey?: string;
   tavilyApiKey?: string;
   serperApiKey?: string;
@@ -49,6 +59,26 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:write_file', filePath, content);
   },
 
+  createFolder: (folderPath: string): Promise<ToolResult<{ path: string }>> => {
+    return ipcRenderer.invoke('tools:create_folder', folderPath);
+  },
+
+  moveOrRenameItem: (sourcePath: string, destinationPath: string): Promise<ToolResult<{ source: string; destination: string }>> => {
+    return ipcRenderer.invoke('tools:move_or_rename_item', sourcePath, destinationPath);
+  },
+
+  copyItem: (sourcePath: string, destinationPath: string): Promise<ToolResult<{ source: string; destination: string }>> => {
+    return ipcRenderer.invoke('tools:copy_item', sourcePath, destinationPath);
+  },
+
+  editFile: (filePath: string, options: { mode: 'replace' | 'append' | 'prepend'; search?: string; content: string }): Promise<ToolResult<{ filePath: string; mode: string }>> => {
+    return ipcRenderer.invoke('tools:edit_file', filePath, options);
+  },
+
+  deleteFileOrFolder: (targetPath: string): Promise<ToolResult<{ path: string; trashed: boolean }>> => {
+    return ipcRenderer.invoke('tools:delete_file_or_folder', targetPath);
+  },
+
   launchApp: (appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult> => {
     return ipcRenderer.invoke('tools:launch_app', appName, origin);
   },
@@ -63,6 +93,21 @@ const electronAPI = {
 
   listDirectory: (dirPath: string): Promise<ToolResult> => {
     return ipcRenderer.invoke('tools:list_directory', dirPath);
+  },
+
+  searchFiles: (rootPath: string, pattern: string, maxResults?: number): Promise<ToolResult> => {
+    return ipcRenderer.invoke('tools:search_files', rootPath, pattern, maxResults);
+  },
+
+  runShellCommand: (options: {
+    command: string;
+    cwd?: string;
+    shell?: 'powershell' | 'cmd' | 'bash';
+    timeoutMs?: number;
+    role?: 'owner' | 'family' | 'guest' | 'unknown';
+    confirmed?: boolean;
+  }): Promise<ToolResult> => {
+    return ipcRenderer.invoke('tools:run-shell', options);
   },
 
   searchWeb: (query: string): Promise<ToolResult> => {
@@ -85,6 +130,19 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:get_system_time');
   },
 
+  completeModel: async (request: { voiceId?: string }, onToken?: (token: string) => void) => {
+    if (!request.voiceId || !onToken) return ipcRenderer.invoke('llm:complete', request);
+    const channel = 'orb:token:' + request.voiceId;
+    const listener = (_: Electron.IpcRendererEvent, token: string) => onToken(token);
+    ipcRenderer.on(channel, listener);
+    try {
+      return await ipcRenderer.invoke('llm:complete', request);
+    } finally {
+      ipcRenderer.removeListener(channel, listener);
+    }
+  },
+  cancelVoiceModel: (id: string) => ipcRenderer.send('orb:cancel-llm', id),
+  cancelLocalTts: () => ipcRenderer.send('tts:cancel-local'),
   captureScreen: (): Promise<ToolResult<{ base64Image: string; width: number; height: number }>> => {
     return ipcRenderer.invoke('tools:capture_screen');
   },
@@ -93,8 +151,45 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:get_active_window');
   },
 
+  readSelectedText: (): Promise<ToolResult<{ text: string; windowTitle: string; processName?: string; charCount: number; note?: string }>> => {
+    return ipcRenderer.invoke('tools:read-selected-text');
+  },
+
+  onSelectionCaptured: (
+    callback: (data: { text: string; windowTitle: string; processName?: string; charCount: number; note?: string }) => void
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
+    ipcRenderer.on('selection:captured', handler);
+    return () => {
+      ipcRenderer.removeListener('selection:captured', handler);
+    };
+  },
+
   executeTool: (toolName: string, args: Record<string, unknown>): Promise<ToolResult> => {
     return ipcRenderer.invoke('tools:execute', toolName, args);
+  },
+
+  beginUiTask: (query:string) => ipcRenderer.invoke('ui:begin',query),
+  executeUiTask: (id:string,plan:unknown) => ipcRenderer.invoke('ui:execute',id,plan),
+  stopUiTask: () => ipcRenderer.send('ui:stop'),
+  openWindowGuide: () => ipcRenderer.send('guide:open'),
+  getWindowGuideModel: (): Promise<{ provider: string; model: string } | null> =>
+    ipcRenderer.invoke('guide:get-model'),
+  onWindowGuideModelChange: (callback: (info: { provider: string; model: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, info: { provider: string; model: string }) =>
+      callback(info);
+    ipcRenderer.on('guide:model-changed', handler);
+    return () => {
+      ipcRenderer.removeListener('guide:model-changed', handler);
+    };
+  },
+  hudWindow: (action: 'status' | 'minimize' | 'toggle-maximize'): Promise<void> =>
+    ipcRenderer.invoke('hud:window', action),
+
+  onHudWindowChange: (callback: (state: { visible: boolean; maximized: boolean }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: Parameters<typeof callback>[0]) => callback(state);
+    ipcRenderer.on('hud:window-state', handler);
+    return () => { ipcRenderer.removeListener('hud:window-state', handler); };
   },
 
   hideWindow: (): Promise<void> => {
@@ -105,7 +200,7 @@ const electronAPI = {
     return ipcRenderer.invoke('window:show');
   },
 
-  setWindowMode: (mode: 'hud' | 'orb'): Promise<void> => {
+  setWindowMode: (mode: 'hud' | 'orb' | 'stage'): Promise<void> => {
     return ipcRenderer.invoke('window:set-mode', mode);
   },
 
@@ -133,8 +228,8 @@ const electronAPI = {
     };
   },
 
-  onSetMode: (callback: (mode: 'hud' | 'orb') => void): (() => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, mode: 'hud' | 'orb') => callback(mode);
+  onSetMode: (callback: (mode: 'hud' | 'orb' | 'stage') => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, mode: 'hud' | 'orb' | 'stage') => callback(mode);
     ipcRenderer.on('set-mode', handler);
     return () => {
       ipcRenderer.removeListener('set-mode', handler);
@@ -163,7 +258,7 @@ const electronAPI = {
 
   streamApinex: (
     payload: { messages: any[]; model?: string; maxTokens?: number },
-    onChunk: (chunk: { text?: string; done?: boolean; error?: string }) => void
+    onChunk: (chunk: { text?: string; reasoning?: string; done?: boolean; error?: string }) => void
   ): (() => void) => {
     const streamId = `apx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const channel = `apinex:stream-chunk:${streamId}`;
@@ -181,8 +276,44 @@ const electronAPI = {
     };
   },
 
-  transcribeAudio: (buffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active'): Promise<{ success: boolean; text?: string; error?: string }> => {
-    return ipcRenderer.invoke('cloudflare:transcribe', buffer, mode);
+  streamNvidia: (
+    payload: { messages: any[]; model?: string; maxTokens?: number; temperature?: number },
+    onChunk: (chunk: { text?: string; reasoning?: string; done?: boolean; error?: string }) => void
+  ): (() => void) => {
+    const streamId = `nv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const channel = `nvidia:stream-chunk:${streamId}`;
+
+    const listener = (_event: any, chunk: any) => {
+      onChunk(chunk);
+    };
+
+    ipcRenderer.on(channel, listener);
+    ipcRenderer.send('nvidia:stream-start', { streamId, ...payload });
+
+    return () => {
+      ipcRenderer.removeListener(channel, listener);
+      ipcRenderer.send('nvidia:stream-abort', { streamId });
+    };
+  },
+
+  previewOrbSpeech: (buffer: ArrayBuffer) => ipcRenderer.invoke('orb:preview', buffer),
+  cancelOrbStt: () => ipcRenderer.send('orb:cancel-stt'),
+  transcribeAudio: (
+    buffer: ArrayBuffer,
+    mode: 'active' | 'ambient' = 'active',
+    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }
+  ): Promise<{
+    success: boolean;
+    text?: string;
+    provider?: string;
+    latencyMs?: number;
+    pausedByRam?: boolean;
+    skippedCloudByPolicy?: boolean;
+    localWhisperUnavailable?: boolean;
+    error?: string;
+    speakerVerification?: any;
+  }> => {
+    return ipcRenderer.invoke('cloudflare:transcribe', buffer, mode, hints);
   },
 
   moveWindowBy: (dx: number, dy: number): void => {
@@ -225,43 +356,50 @@ const electronAPI = {
     delayOrMsg?: any,
     delayOrTitle?: any,
     explicitType?: 'reminder' | 'appointment',
-    explicitDueAt?: number
+    explicitDueAt?: unknown
   ): Promise<any> => {
     let title: string;
     let message: string;
     let delayMs: number;
+    let finalType: 'reminder' | 'appointment' | undefined = explicitType;
+    let finalDueAt: unknown = explicitDueAt;
 
     if (typeof titleOrObj === 'object' && titleOrObj !== null) {
       title = titleOrObj.title || titleOrObj.message || 'Lembrete';
       message = titleOrObj.message || titleOrObj.content || title;
-      delayMs = Number(titleOrObj.delayMs) || 60000;
+      delayMs = Number(titleOrObj.delayMs);
+      if (titleOrObj.type === 'reminder' || titleOrObj.type === 'appointment') {
+        finalType = titleOrObj.type;
+      }
+      if (titleOrObj.dueAt !== undefined) {
+        finalDueAt = titleOrObj.dueAt;
+      }
     } else {
       // Formatos possíveis: (title, message, delayMs), (message, delayMs, title) ou (message, delayMs)
       if (typeof delayOrTitle === 'number') {
         // (title, message, delayMs) — 3 args numéricos
         title = String(titleOrObj || 'Lembrete');
         message = String(delayOrMsg || title);
-        delayMs = Number(delayOrTitle) || 60000;
+        delayMs = Number(delayOrTitle);
       } else if (typeof delayOrMsg === 'number') {
         // (message, delayMs) ou (message, delayMs, title?)
         message = String(titleOrObj || 'Lembrete');
-        delayMs = Number(delayOrMsg) || 60000;
+        delayMs = Number(delayOrMsg);
         title = typeof delayOrTitle === 'string' ? delayOrTitle : message;
       } else {
         // fallback
         message = String(titleOrObj || 'Lembrete');
-        delayMs = Number(delayOrMsg) || 60000;
+        delayMs = Number(delayOrMsg);
         title = message;
       }
     }
 
-    console.log(`[Preload] setReminder: title="${title}", message="${message}", delayMs=${delayMs}, type=${explicitType}, dueAt=${explicitDueAt}`);
     return ipcRenderer.invoke('reminders:set', {
       title,
       message,
       delayMs,
-      type: explicitType,
-      dueAt: explicitDueAt,
+      type: finalType,
+      dueAt: finalDueAt,
     });
   },
   listReminders: (): Promise<any[]> => ipcRenderer.invoke('reminders:list'),
@@ -331,15 +469,36 @@ const electronAPI = {
   memoryLoad: (): Promise<any> => ipcRenderer.invoke('memory:load'),
   memorySave: (data: any): Promise<any> => ipcRenderer.invoke('memory:save', data),
 
-  // Biometria Vocal (Etapa 5.5 - Sub-tarefa 5.5.1)
-  voiceEnroll: (wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'guest'): Promise<any> =>
-    ipcRenderer.invoke('voice:enroll', wavBuffer, profileName, role),
+  // Biometria Vocal (Etapa 5.5 / Etapa 14)
+  voiceEnroll: (
+    wavBuffer: ArrayBuffer,
+    profileName?: string,
+    role?: 'owner' | 'family' | 'guest',
+    relation?: string
+  ): Promise<any> =>
+    ipcRenderer.invoke('voice:enroll', wavBuffer, profileName, role, relation),
+  voiceEnrollMultiple: (
+    wavBuffers: ArrayBuffer[],
+    profileName: string,
+    role?: 'owner' | 'family' | 'guest',
+    relation?: string
+  ): Promise<any> =>
+    ipcRenderer.invoke('voice:enroll-multiple', wavBuffers, profileName, role, relation),
+  getHouseholdVoiceSummary: (): Promise<any> =>
+    ipcRenderer.invoke('voice:household-summary'),
   voiceVerify: (wavBuffer: ArrayBuffer): Promise<any> =>
     ipcRenderer.invoke('voice:verify', wavBuffer),
+  localAction: (action: unknown) => ipcRenderer.invoke('local:action',action),
+  dismissLocal: () => ipcRenderer.send('local:dismiss'),
+  invokeButton: (label:string,title:string) => ipcRenderer.invoke('desktop:invoke-button',label,title),
+  checkWhisper: () => ipcRenderer.invoke('voice:check-whisper'),
+  enrollVault: (id: string, name: string, buffers: ArrayBuffer[]) => ipcRenderer.invoke('voice:vault',id,name,buffers),
   voiceStatus: (): Promise<any> =>
     ipcRenderer.invoke('voice:status'),
   voiceReset: (profileId?: string): Promise<any> =>
     ipcRenderer.invoke('voice:reset', profileId),
+  voiceRemoveProfile: (nameOrId: string): Promise<{ success: boolean; removed: string[] }> =>
+    ipcRenderer.invoke('voice:remove-profile', nameOrId),
 
   // Motor Sistema 1 (Etapa 5.5 - Sub-tarefa 5.5.2)
   systemOneDecide: (query: string, context?: any): Promise<any> =>
@@ -354,6 +513,8 @@ const electronAPI = {
     ipcRenderer.invoke('systemone:status'),
   selectOptimalModel: (query: string, contextHint?: string): Promise<any> =>
     ipcRenderer.invoke('systemone:select-model', query, contextHint),
+  selectVisionModel: (): Promise<any> =>
+    ipcRenderer.invoke('systemone:select-vision-model'),
   evaluateAmbientIntervention: (transcript: string): Promise<any> =>
     ipcRenderer.invoke('systemone:evaluate-ambient-intervention', transcript),
 
@@ -366,6 +527,84 @@ const electronAPI = {
     ipcRenderer.invoke('projects:update-status', idOrName, status, details),
   getNextProjectIntervention: (): Promise<any> =>
     ipcRenderer.invoke('projects:next-intervention'),
+
+  // Monitor de Hardware & Sobrevivência Offline (Etapa 10 / Etapa 14)
+  getHardwareStatus: (): Promise<any> =>
+    ipcRenderer.invoke('hardware:get-status'),
+  shouldPausePassiveListening: (): Promise<any> =>
+    ipcRenderer.invoke('hardware:should-pause-passive'),
+  notifyOfflineMode: (): Promise<any> =>
+    ipcRenderer.invoke('hardware:notify-offline'),
+  reportTurnTelemetry: (telemetry: any): Promise<any> =>
+    ipcRenderer.invoke('logs:turn-telemetry', telemetry),
+  onTurnTelemetry: (callback: (telemetry: any) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
+    ipcRenderer.on('jarvis:turn-telemetry', handler);
+    return () => {
+      ipcRenderer.removeListener('jarvis:turn-telemetry', handler);
+    };
+  },
+  speakPocketTts: (text: string, options?: any): Promise<any> =>
+    ipcRenderer.invoke('tts:speak-pocket', text, options),
+  speakLocalTts: (text: string, options?: any): Promise<any> =>
+    ipcRenderer.invoke('tts:speak-local', text, options),
+  speakOpenRouterTts: (text: string, options?: any): Promise<any> =>
+    ipcRenderer.invoke('tts:speak-openrouter', text, options),
+  ttsGetState: (): Promise<any> =>
+    ipcRenderer.invoke('tts:get-state'),
+  ttsSaveProfile: (payload: any): Promise<any> =>
+    ipcRenderer.invoke('tts:save-profile', payload),
+  ttsDeleteProfile: (profileId: string): Promise<any> =>
+    ipcRenderer.invoke('tts:delete-profile', profileId),
+  ttsClearProfileKey: (profileId: string): Promise<any> =>
+    ipcRenderer.invoke('tts:clear-profile-key', profileId),
+  ttsSaveRouting: (payload: any): Promise<any> =>
+    ipcRenderer.invoke('tts:save-routing', payload),
+  ttsSpeak: (text: string, options?: any): Promise<any> =>
+    ipcRenderer.invoke('tts:speak', text, options),
+  ttsTestProfile: (payload: any): Promise<any> =>
+    ipcRenderer.invoke('tts:test-profile', payload),
+  generateOllama: (prompt: string, options?: any): Promise<any> =>
+    ipcRenderer.invoke('ollama:generate', prompt, options),
+  streamOllama: async (prompt: string, options?: any, onChunk?: (chunk: string) => void): Promise<any> => {
+    const streamId = `ollama_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let fullText = '';
+    return new Promise((resolve) => {
+      const chunkHandler = (_event: Electron.IpcRendererEvent, chunk: string) => {
+        fullText += chunk;
+        if (onChunk) onChunk(chunk);
+      };
+      const doneHandler = (_event: Electron.IpcRendererEvent) => {
+        cleanup();
+        resolve({ success: true, text: fullText });
+      };
+      const errorHandler = (_event: Electron.IpcRendererEvent, err: string) => {
+        cleanup();
+        resolve({ success: false, error: err, text: fullText });
+      };
+      const cleanup = () => {
+        ipcRenderer.removeListener(`ollama:stream-chunk:${streamId}`, chunkHandler);
+        ipcRenderer.removeListener(`ollama:stream-done:${streamId}`, doneHandler);
+        ipcRenderer.removeListener(`ollama:stream-error:${streamId}`, errorHandler);
+      };
+
+      ipcRenderer.on(`ollama:stream-chunk:${streamId}`, chunkHandler);
+      ipcRenderer.on(`ollama:stream-done:${streamId}`, doneHandler);
+      ipcRenderer.on(`ollama:stream-error:${streamId}`, errorHandler);
+
+      ipcRenderer.invoke('ollama:stream-start', streamId, prompt, options).catch((invokeErr) => {
+        cleanup();
+        resolve({ success: false, error: invokeErr?.message || String(invokeErr) });
+      });
+    });
+  },
+  onOfflineSurvivalMode: (callback: (data: any) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: any) => callback(data);
+    ipcRenderer.on('network:offline-survival-mode', handler);
+    return () => {
+      ipcRenderer.removeListener('network:offline-survival-mode', handler);
+    };
+  },
 };
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);

@@ -11,6 +11,8 @@ export interface PromptModule {
 }
 
 export interface PersonaOptions {
+  textOnly?: boolean;
+  continuing?: boolean;
   userText?: string;
   isSessionStart?: boolean;
   currentTimeStr?: string;
@@ -24,6 +26,8 @@ export interface PersonaOptions {
   interruptionBlock?: string;
   customCapabilities?: string;
   memoryBlock?: string;
+  knowledgeContext?: string;
+  checkpointBlock?: string;
 }
 
 export interface PromptBudgetReport {
