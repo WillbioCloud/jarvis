@@ -32,17 +32,19 @@ function windowName(raw:string) {
 }
 function simple(raw:string):UiStep|null {
   const s = norm(raw);
+  const edit = raw.match(/digit\w*\s+["“]?(.+?)["”]?\s+no campo\s+(.+?)(?:\s+na janela.*)?$/i);
+  if (edit) return {op:'type',text:edit[1],label:edit[2]};
   if (ops.minimize.test(s) && !/botao/.test(s)) return {op:'minimize'};
   if (ops.close.test(s) && /\bjanela\b/.test(s) && !/aba|botao/.test(s)) return {op:'close'};
   if (ops.activate.test(s) && /janela/.test(s)) return {op:'activate'};
   if (ops.scroll.test(s) && /cima|baixo|suba|desca/.test(s)) return {op:'scroll',direction:/cima|suba/.test(s)?'up':'down'};
   const m = raw.match(/(?:bot[aã]o|controle|aba|menu)\s+(?:de\s+)?["“]?([^"”]+?)["”]?(?:\s+na janela.*)?$/i);
   if (m && (ops.click.test(s)||ops.locate.test(s))) return {op:ops.click.test(s)?'click':'locate',label:m[1]};
-  const edit = raw.match(/digit\w*\s+["“]?(.+?)["”]?\s+no campo\s+(.+?)(?:\s+na janela.*)?$/i);
-  if (edit) return {op:'type',text:edit[1],label:edit[2]};
   return null;
 }
 function clean(raw:string) {
+  // Do not remove words such as "visão" or "revisão" from dictated text.
+  if (ops.type.test(norm(raw))) return raw.trim();
   return raw.replace(/(?:pela |usando (?:a )?|com (?:a )?|via |por )?(?:vis[aã]o|rota visual|modo visual|captura da janela|print da janela)/ig,'').replace(/[, ]+$/,'').trim();
 }
 export function literalPlan(raw:string) {

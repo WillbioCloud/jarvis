@@ -36,7 +36,7 @@ foreach ($name in @('Geral','Detalhes')) {
   $tabs.Items.Add($tab)|Out-Null
 }
 $panel.Children.Add($tabs)|Out-Null
-$t.Add_TextChanged({if ($t.Text -eq 'teste') {[Console]::WriteLine('typed')}})
+$t.Add_TextChanged({[Console]::WriteLine('value='+$t.Text)})
 $tabs.Add_SelectionChanged({if($tabs.SelectedIndex -eq 1){[Console]::WriteLine('selected')}})
 $f.Add_StateChanged({if ($f.WindowState -eq 'Minimized') {[Console]::WriteLine('minimized')}})
 $timer=New-Object Windows.Threading.DispatcherTimer
@@ -75,10 +75,6 @@ async function run(){
   assert(output.includes('ready'));
   await wait(500);
   const js=code=>main.webContents.executeJavaScript(code);
-  const check=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',
-    'Add-Type -AssemblyName UIAutomationClient; $p=Get-Process -Id '+fixture.pid+'; $w=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle); if ($w.Current.Name -eq "'+title+'"){foreach($c in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){[Console]::WriteLine($c.Current.ControlType.ProgrammaticName+" "+$c.Current.Name)}}'],{windowsHide:true});
-  check.stdout.pipe(process.stdout);
-  await once(check,'exit');
   const request=async(q)=>{
     const plan=validatePlan(q,literalPlan(q));
     assert(plan && plan.window===title);
@@ -90,7 +86,7 @@ async function run(){
   };
   const q='Digite teste no campo Pesquisa na janela '+title+' e selecione a aba Detalhes e minimize a janela';
   assert.match(await request(q),/verifiquei 3/);
-  assert.match(output,/typed\s+selected\s+minimized/);
+  assert.deepEqual(output.trim().split(/\r?\n/),['ready','value=t','value=te','value=tes','value=test','value=teste','selected','minimized']);
 }
 app.whenReady().then(async()=>{
   let exit=0;

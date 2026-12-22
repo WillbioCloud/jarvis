@@ -83,6 +83,8 @@ try {
           $i.Name -notmatch '^(Minimize|Minimizar)$' -or $i.AutomationId -notmatch '^(Minimize|MinimizeButton|MinButton|2)$') {continue}
     } elseif ($i.Name -ine $request.label) {continue}
     if ($op -eq 'type' -and $i.ControlType -ne [System.Windows.Automation.ControlType]::Edit) {continue}
+    # A tab and its nested text can share a name. Count only actionable controls.
+    if ($op -eq 'click' -and $i.ControlType.ProgrammaticName -notmatch '\.(Button|TreeItem|ComboBox|MenuItem|TabItem)$') {continue}
     $e
   })
   if ($found.Count -ne 1) { Emit @{missing=$true}; exit }
@@ -125,6 +127,7 @@ try {
   if ($op -eq 'locate') {Emit @{verified=$true};exit}
   if ($method -eq 'select' -and $select.Current.IsSelected -or
       $method -eq 'expand' -and $expand.Current.ExpandCollapseState -eq 'Expanded') {Emit @{verified=$true};exit}
+  $applied=$false
   $verified=$false
   switch ($method) {
     'type' {
@@ -132,13 +135,21 @@ try {
       $prefix=''
       while ($iter.MoveNext()) {
         AssertTarget
-        if ($value.Current.IsReadOnly -or $value.Current.Value -cne $prefix) { throw 'changed' }
-        $prefix+=$iter.GetTextElement()
-        $value.SetValue($prefix)
+        $current=$value.Current
+        if ($current.IsReadOnly -or ![string]::Equals($current.Value,$prefix,[StringComparison]::Ordinal)) { throw 'changed' }
+        $next=$prefix+$iter.GetTextElement()
+        $value.SetValue($next)
         if (!$applied) { $applied=$true; Emit @{applied=$true} }
-        Start-Sleep -Milliseconds 35
+        # Some providers expose the old value briefly. Poll only the read side.
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do {
+          Start-Sleep -Milliseconds 35
+          $actual=$value.Current.Value
+          if ([string]::Equals($actual,$next,[StringComparison]::Ordinal)) { break }
+          if (![string]::Equals($actual,$prefix,[StringComparison]::Ordinal) -or $clock.ElapsedMilliseconds -gt 400) { throw 'changed' }
+        } while ($true)
+        $prefix=$next
       }
-      $verified=$value.Current.Value -ceq $request.text
     }
     'scroll' {
       if ($before -ne $scroller.Current.VerticalScrollPercent) { throw 'changed' }
@@ -158,7 +169,10 @@ try {
       $after=$scroller.Current.VerticalScrollPercent
       $verified=$after -ge 0 -and (($down -and $after -gt $before) -or (!$down -and $after -lt $before))
     }
-    'type' {$verified=$value.Current.Value -ceq $request.text}
+    'type' {
+      AssertTarget
+      $verified=[string]::Equals($value.Current.Value,$request.text,[StringComparison]::Ordinal)
+    }
     'invoke' {if ($op -eq 'minimize') {
       $wp=Pattern $win ([System.Windows.Automation.WindowPattern]::Pattern)
       $verified=$wp.Current.WindowVisualState -eq 'Minimized'
