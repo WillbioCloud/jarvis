@@ -19,6 +19,59 @@ async function windows(script: string, env: Record<string, string> = {}, signal?
   return stdout.trim();
 }
 
+// A successful spawn or ShellExecute is not evidence that a window appeared.
+const openedWindow = String.raw`
+Add-Type -Namespace Jarvis -Name Opened -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr context);
+'@
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+[void][Jarvis.Opened]::SetThreadDpiAwarenessContext([IntPtr](-4))
+$folder=$env:JARVIS_KIND -eq 'folder'
+if ($folder) { $shell=New-Object -ComObject Shell.Application }
+$watch=[Diagnostics.Stopwatch]::StartNew()
+do {
+  Start-Sleep -Milliseconds 90
+  $h=[Jarvis.Opened]::GetForegroundWindow()
+  if (!$h.ToInt64()) { continue }
+  try {
+    $ui=[System.Windows.Automation.AutomationElement]::FromHandle($h)
+    if ($folder) {
+      if ($ui.Current.ClassName -ne 'CabinetWClass') {continue}
+      $paths=@(foreach ($view in $shell.Windows()) {
+        if ($view.HWND -eq $h.ToInt64()) { $view.Document.Folder.Self.Path }
+      })
+      if ($paths.Count -ne 1 -or $paths[0] -ine $env:JARVIS_EXPECTED) {continue}
+    } else {
+      if ($ui.Current.ClassName -ne 'Chrome_WidgetWin_1') {continue}
+      [uint32]$ownerId=0
+      [void][Jarvis.Opened]::GetWindowThreadProcessId($h,[ref]$ownerId)
+      if ((Get-Process -Id $ownerId).Path -ine $env:JARVIS_EXPECTED) {continue}
+    }
+    $r=$ui.Current.BoundingRectangle
+    if ($ui.Current.IsOffscreen -or $r.Width -lt 100 -or $r.Height -lt 100 -or $h -ne [Jarvis.Opened]::GetForegroundWindow()) {continue}
+    @{x=[int]($r.Left+$r.Width/2);y=[int]($r.Top+45)} | ConvertTo-Json -Compress
+    break
+  } catch { continue }
+} while ($watch.ElapsedMilliseconds -lt 5500)
+`;
+
+export async function confirmOpened(kind:'folder'|'chrome', expected:string) {
+  const controller = new AbortController();
+  try {
+    const raw = await windows(openedWindow, {JARVIS_KIND:kind, JARVIS_EXPECTED:expected});
+    if (!raw) return false;
+    const point = JSON.parse(raw);
+    const {prepareArrow} = await import('./windowGuide');
+    const cursor = await prepareArrow(point, controller.signal);
+    await cursor.approach();
+    await new Promise(resolve => setTimeout(resolve, 550));
+    return true;
+  } catch { return false; }
+  finally { controller.abort(); }
+}
+
 const enumerate = String.raw`
 $folder = (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder')
 $apps = @(foreach ($i in $folder.Items()) {
@@ -76,7 +129,10 @@ public static class JarvisActivation {
 `;
 
 export async function startCatalogApp(app: CatalogApp, prompt = false) {
-  if (app.args || [app.name, app.id, path.basename(app.target)].some(x => forbidden.test(normalizeName(x)))) throw Error();
+  // Chrome registra a origem do atalho. Descartamos esse marcador e iniciamos sem argumentos.
+  const chrome = /^chrome\.exe$/i.test(path.basename(app.target));
+  const shortcutMarker = chrome && app.id === 'Chrome' && app.args === '--source-shortcut-location=start-menu';
+  if ((app.args && !shortcutMarker) || [app.name, app.id, path.basename(app.target)].some(x => forbidden.test(normalizeName(x)))) throw Error();
   if (!app.target && !prompt && /^[\w.-]+_[a-z0-9]{13}![\w.-]+$/i.test(app.id)) {
     if (!(Number(await windows(activate, { JARVIS_APPID: app.id })) > 0)) throw Error();
     return;
@@ -89,7 +145,7 @@ export async function startCatalogApp(app: CatalogApp, prompt = false) {
       !realDirectory(path.dirname(target)) || !fs.lstatSync(target).isFile() ||
       path.relative(target, fs.realpathSync.native(target))) throw Error();
   const publisher = await windows(validateSignature, { JARVIS_EXE: target });
-  if (!publisher || (prompt && (!/^CN=Google LLC,/i.test(publisher) ||
+  if (!publisher || (chrome && !/^CN=Google LLC,/i.test(publisher)) || (prompt && (!/^CN=Google LLC,/i.test(publisher) ||
       app.id !== 'electron.app.Antigravity' || !/^antigravity\.exe$/i.test(path.basename(target))))) throw Error();
   await new Promise<void>((resolve, reject) => {
     const child = spawn(target, [], { shell: false, stdio: 'ignore', detached: true,
@@ -113,6 +169,11 @@ export async function openInstalled(name: string, prompt = false, list = catalog
   try {
     const app = matches[0];
     await start(app, prompt);
+    if (!prompt && start === startCatalogApp && /^chrome\.exe$/i.test(path.basename(app.target))) {
+      if (!await confirmOpened('chrome', app.target))
+        return rejected('Solicitei a abertura, mas não consegui confirmar a janela do Chrome em primeiro plano, senhor.');
+      return {ok:true, message:'O Chrome está aberto em primeiro plano, senhor.'};
+    }
     return { ok: true, message: 'O Windows iniciou o aplicativo, senhor.', target: prompt ? app.target : undefined };
   } catch { return rejected('O Windows não confirmou uma inicialização segura desse aplicativo, senhor.'); }
 }

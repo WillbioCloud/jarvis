@@ -7,10 +7,10 @@ import { LocalSttService } from '../../electron/localStt';
 import { executeModeAwareStt } from '../../electron/ambientSttTracker';
 import type { StreamCallbacks } from '../../src/services/geminiStream';
 
-function makeSpeechFloat48k(samplesCount: number, amplitude: number): Float32Array {
+function makeSpeechFloat48k(samplesCount: number, amplitude: number, offset = 0): Float32Array {
   const out = new Float32Array(samplesCount);
   for (let i = 0; i < samplesCount; i++) {
-    const t = i / 48000;
+    const t = (offset + i) / 48000;
     const env = 0.55 + 0.45 * Math.sin(2 * Math.PI * 4.5 * t);
     out[i] =
       amplitude *
@@ -205,13 +205,14 @@ async function run() {
     globals.setInterval = (fn: () => void) => { tickFn = fn; return 101; };
     globals.clearInterval = () => { tickFn = null; };
 
+    let stationary = false;
     const advance = async (ticks: number, amp: number, vocal = amp > 0, deliverPcm = true) => {
       currentAmp = amp;
       vocalSpectrum = vocal;
       for (let i = 0; i < ticks; i++) {
         simNow += 40;
         if (deliverPcm && i % 2 === 0 && scriptNode?.onaudioprocess) {
-          const pcm = amp > 0 ? makeSpeechFloat48k(4096, amp) : new Float32Array(4096);
+          const pcm = stationary ? Float32Array.from({length:4096}, (_,n) => amp*Math.sin(2*Math.PI*n/120)) : amp > 0 ? makeSpeechFloat48k(4096, amp, i * 2048) : new Float32Array(4096);
           scriptNode.onaudioprocess({ inputBuffer: { getChannelData: () => pcm } });
         }
         tickFn?.();
@@ -231,7 +232,27 @@ async function run() {
 
     // 2. Frase curta -> silêncio -> nova frase
     await advance(20, 0);
+    let seed = 21;
+    const noise = Float32Array.from({length:48000}, (_,i) => {
+      seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
+      return (seed/2147483648 - 1) * (i % 9600 < 4800 ? .014 : .028);
+    });
+    const noisy = computePcmSegmentMetrics([noise],48000,{quietFloorDb:-80,ambientSourceDb:-70,
+      speechMs:1000,startedAtEpochMs:0,endedAtEpochMs:1000,startedDuringTts:false});
+    assert.equal(gate.evaluatePreStt(noisy,false).acceptForStt,false);
+    stationary = true;
+    await advance(34, .011, true);
+    assert.equal(ctrl.getSnapshot().transcript, '');
+    await advance(32, 0);
+    await advance(28, .08, true, false);
+    await advance(30, 0);
+    assert.equal(completedQueries.length, 0);
+    assert.equal(ctrl.getDiagnosticSummary().whisperFinalEntered, 0);
+    assert.equal(interruptedCount, 0);
+    stationary = false;
+    console.log('PASS silêncio, tom contínuo e leitura sem PCM não iniciam turno');
     await advance(26, 0.08); // ~1.04s de fala normal sem AGC
+    assert.equal(ctrl.getSnapshot().transcript, '', 'Uma hipótese parcial não é uma legenda confirmada');
     await advance(28, 0);    // pausa finaliza turno 1
     assert.equal(completedQueries.length, 1, 'Turno 1 curto deve ser aceito');
     assert.equal(ctrl.phase, 'speaking');
@@ -244,7 +265,7 @@ async function run() {
 
     // 3. Fala imediata após resposta de voz (voz suave em sala silenciosa, sem esperar 5s!)
     await advance(5, 0);
-    await advance(28, 0.045, true); // fala suave pós-TTS
+    await advance(28, 0.021, true); // fala suave pós-TTS
     await advance(28, 0);
     assert.equal(completedQueries.length, 2, 'Fala logo após resposta de voz NÃO pode sumir por piso envenenado');
     console.log('  ✅ [PASS] Fala após silêncio e logo após resposta de voz transcreve sem espera de 5s');
@@ -252,6 +273,12 @@ async function run() {
     // 4. Barge-in durante TTS mesmo com getOutputLevel() = 0.88!
     assert.equal(ctrl.phase, 'speaking');
     visualizerOutputLevel = 0.88;
+    stationary = true;
+    await advance(26, .10, true);
+    await advance(32, 0);
+    assert.equal(interruptedCount, 0);
+    assert.equal(ctrl.phase, 'speaking');
+    stationary = false;
     await advance(14, 0.14, true); // 560ms de fala de primeiro plano interrompendo TTS
     assert.equal(interruptedCount, 1, 'Barge-in deve interromper TTS mesmo com getOutputLevel() alto');
     assert.equal(ctrl.phase, 'capturing_speech');

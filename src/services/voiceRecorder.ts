@@ -1,4 +1,4 @@
-import { computePcmSegmentMetrics, type VoiceSegmentMetrics } from './orbAudioGate';
+import { backgroundReason, computePcmSegmentMetrics, type VoiceSegmentMetrics } from './orbAudioGate';
 
 export interface VoiceRecorderCallbacks {
   onVolume?: (volume: number, frequencyBands: number[]) => void;
@@ -25,7 +25,6 @@ export interface ContinuousSessionCallbacks {
     metrics?: VoiceSegmentMetrics
   ) => void;
   preview?: (buffer: ArrayBuffer) => Promise<string>;
-  onPreview?: (text: string, latencyMs: number) => void;
   onDiscard?: () => void;
   onBargeInConfirmed?: () => void;
   onBargeInRejected?: (activeDb: number, snrOverAmbientDb: number) => void;
@@ -358,6 +357,14 @@ export class VoiceRecorder {
       // Limite rígido de segurança: 30s por trecho (~350 buffers) — nunca acumula indefinidamente
       const maxUtteranceBuffers = Math.ceil((30 * sampleRate) / bufferSize);
 
+      const input = stream.getAudioTracks()[0];
+      const settings = input?.getSettings?.();
+      const loopback = /stereo mix|mixagem est[eé]reo|what u hear|loopback/i.test(input?.label || '');
+      console.info('[Orb] Entrada efetiva', { loopback, defaultInput: settings?.deviceId === 'default',
+        sampleRate: settings?.sampleRate, channels: settings?.channelCount, agc: settings?.autoGainControl });
+      if (loopback) throw Error('A entrada selecionada é de reprodução. Selecione um microfone no Windows.');
+
+      let lastPcmAt = performance.now();
       this.preRollBuffers = [];
       this.pcmBuffers = [];
       let inUtterance = false;
@@ -391,6 +398,7 @@ export class VoiceRecorder {
         if (!this.isContinuousMode || myEpoch !== this.continuousEpoch) return;
         const copy = new Float32Array(e.inputBuffer.getChannelData(0));
         receivedBlocks++;
+        lastPcmAt = performance.now();
         if (inUtterance) {
           if (this.pcmBuffers.length < maxUtteranceBuffers) {
             this.pcmBuffers.push(copy);
@@ -463,6 +471,12 @@ export class VoiceRecorder {
         this.pcmBuffers = [];
       };
 
+      const foreground = () => !backgroundReason(computePcmSegmentMetrics(
+        this.pcmBuffers.slice(-Math.ceil(sampleRate / bufferSize)), sampleRate, {
+          quietFloorDb: lastQuietFloorDb, ambientSourceDb: lastAmbientSourceDb,
+          speechMs: utteranceSpeechMs, startedAtEpochMs: utteranceStartEpochMs,
+          endedAtEpochMs: Date.now(), startedDuringTts: startedDuringSpeaking,
+        }));
       const flushUtterance = () => {
         const speechEnd = lastSpeechAt;
         const endedAtEpochMs = Date.now();
@@ -475,9 +489,6 @@ export class VoiceRecorder {
           blockMs: bufferSize * 1000 / sampleRate, speechMs: Math.round(utteranceSpeechMs),
         });
         const capturedBuffers = trim ? this.pcmBuffers.slice(0, Math.max(1, this.pcmBuffers.length - trim)) : this.pcmBuffers;
-        const silentTailForNextPreRoll = trim > 0
-          ? this.pcmBuffers.slice(Math.max(0, this.pcmBuffers.length - Math.min(trim, maxPreRollBuffers)))
-          : [];
         const capturedSpeechMs = utteranceSpeechMs;
         const wasBargeIn = bargeInTriggeredForUtterance;
         const wasSpeaking = startedDuringSpeaking;
@@ -496,9 +507,7 @@ export class VoiceRecorder {
         });
         const segmentId = utteranceId;
         resetUtteranceBuffers();
-        if (silentTailForNextPreRoll.length > 0) {
-          this.preRollBuffers = silentTailForNextPreRoll;
-        }
+        this.preRollBuffers = [];
 
         if (capturedSpeechMs < minReqMs || capturedBuffers.length === 0 || !this.audioContext) {
           trace('vad_rejected', { utteranceId: segmentId });
@@ -564,6 +573,13 @@ export class VoiceRecorder {
           } else {
             consecutiveNoPcmChecks = 0;
           }
+        }
+        if (liveTrack?.muted || now - lastPcmAt > Math.max(250, 2000 * bufferSize / sampleRate)) {
+          if (inUtterance) callbacks.onDiscard?.();
+          resetUtteranceBuffers();
+          this.preRollBuffers = [];
+          lastTickAt = now;
+          return;
         }
         const dt = Math.min(100, Math.max(10, now - lastTickAt));
         lastTickAt = now;
@@ -719,7 +735,7 @@ export class VoiceRecorder {
               : MIN_SPEECH_THINKING_BARGE_MS;
             if (utteranceSpeechMs >= bargeThresholdMs) {
               const meetsSpeakingGuard = !busy.speaking || (db >= Math.max(bargeBaseDb, ttsGuardDb));
-              if (meetsSpeakingGuard) {
+              if (meetsSpeakingGuard && foreground()) {
                 bargeInTriggeredForUtterance = true;
                 callbacks.onBargeInConfirmed?.();
                 callbacks.onSpeechStart?.();
@@ -730,7 +746,7 @@ export class VoiceRecorder {
           }
         } else {
           aboveFrames = 0;
-          if (!inUtterance && utteranceSpeechMs > 0 && now - lastSpeechAt > 240) {
+          if (!inUtterance && utteranceSpeechMs > 0) {
             utteranceSpeechMs = 0;
             speechMsAfterSpeaking = 0;
           }
@@ -742,19 +758,18 @@ export class VoiceRecorder {
           const maxSilenceForPreview = preview ? 320 : 650;
           if (callbacks.preview && !previewBusy && totalElapsed >= nextPreviewMs && silenceElapsed < maxSilenceForPreview &&
               utteranceSpeechMs >= MIN_SPEECH_NORMAL_MS && (!startedDuringSpeaking || bargeInTriggeredForUtterance)) {
-            // Janela móvel substitui a legenda inteira. Nenhum backlog de áudio ou texto.
+            // A prévia orienta apenas o tempo de pausa desta frase.
             const windowMs = Math.min(3200, totalElapsed + 80);
             const buffers = this.pcmBuffers.slice(-Math.ceil(windowMs * sampleRate / (1000 * bufferSize)));
             const id = utteranceId;
-            previewBusy = true;
             nextPreviewMs = totalElapsed + 850;
-            void callbacks.preview(downsampleAndEncodeWav(buffers, sampleRate)).then(text => {
-              if (myEpoch !== this.continuousEpoch || id !== utteranceId || !text.trim()) return;
-              const latency = Math.round(performance.now() - utteranceStartAt);
-              if (!preview) console.info('[Orb] Primeira parcial (ms)', latency);
-              preview = text.trim();
-              callbacks.onPreview?.(preview, latency);
-            }).catch(() => { /* A confirmação usa o WAV completo. */ }).finally(() => { previewBusy = false; });
+            if (foreground()) {
+              previewBusy = true;
+              void callbacks.preview(downsampleAndEncodeWav(buffers, sampleRate)).then(text => {
+                if (myEpoch !== this.continuousEpoch || id !== utteranceId || !text.trim()) return;
+                preview = text.trim();
+              }).catch(() => { /* A confirmação usa o WAV completo. */ }).finally(() => { previewBusy = false; });
+            }
           }
           if (this.pcmBuffers.length >= maxUtteranceBuffers || silenceElapsed >= turnSilenceMs(preview, utteranceSpeechMs) || totalElapsed >= MAX_SEGMENT_MS) {
             flushUtterance();

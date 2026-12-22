@@ -6,7 +6,7 @@ import net from 'net';
 import dns from 'dns';
 import { exec, spawn } from 'child_process';
 import { DEFAULT_REGISTERED_APPS, launchRegisteredApp, findAppByAlias } from './appRegistry';
-import { openInstalled } from './windowsApps';
+import { confirmOpened, openInstalled } from './windowsApps';
 import { localFiles } from './localFiles';
 import { checkDestructiveToolPermission, evaluateShellCommandPolicy, SpeakerRole } from './toolPolicy';
 
@@ -438,7 +438,11 @@ export function desktopFiles() {
     const root = getAppPathSafe(key);
     if (root && root !== os.homedir()) roots[key] = root;
   }
-  return localFiles(roots, isPathAllowed, dir => shell.openPath(dir));
+  return localFiles(roots, isPathAllowed, async dir => {
+    const error = await shell.openPath(dir);
+    if (error) return 'O Explorador não conseguiu abrir a pasta, senhor.';
+    return await confirmOpened('folder', dir) ? '' : 'Não consegui confirmar a pasta solicitada no Explorador, senhor.';
+  });
 }
 
 export async function create_folder(folderPath: string): Promise<ToolResult<{ path: string }>> {

@@ -135,6 +135,7 @@ pub(super) unsafe fn serve() -> ResultGuide {
     });
     let mut selected: Option<(&Choice, Frame)> = None;
     let mut armed = false;
+    let mut selecting_tab = false;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(120) {
         let input = rx.recv_timeout(Duration::from_millis(25));
@@ -147,7 +148,10 @@ pub(super) unsafe fn serve() -> ResultGuide {
         }
         if let Some((c, f)) = selected {
             let h = c.hwnd as HWND;
-            if identify(h).as_ref() != Some(c) || geometry(h) != Some(f) {
+            // A tab selection may change the caption, never the window or its owner.
+            let now = identify(h).ok_or("changed")?;
+            if now.pid != c.pid || now.tid != c.tid || (!selecting_tab && now.title != c.title)
+                || geometry(h) != Some(f) {
                 return Err("changed");
             }
         }
@@ -197,7 +201,14 @@ pub(super) unsafe fn serve() -> ResultGuide {
             continue;
         };
         let h = choice.hwnd as HWND;
+        if selecting_tab {
+            return Err("input");
+        }
         match cmd.op.as_str() {
+            "selectTab" if !armed => {
+                selecting_tab = true;
+                reply(json!({"valid":true}))?;
+            }
             "check" => {
                 if cmd.point.is_some_and(|p| !owns(h, p)) {
                     return Err("covered");

@@ -116,7 +116,8 @@ export function localFiles(configured: Record<string, string>, allowed: (p: stri
         fs.mkdirSync(dest, { recursive: false });
         return { ok: true, message: 'Criei a pasta, senhor.', items: [item(dest)] };
       }
-      if (await open(dir)) return invalid('O Explorador não conseguiu abrir a pasta, senhor.');
+      const error = await open(dir);
+      if (error) return invalid(error);
       return { ok: true, message: 'Abri a pasta, senhor.', items: [item(dir)] };
     } catch (error: any) {
       return invalid(error.code === 'EEXIST' ? 'Esse nome já existe, senhor. Mantive tudo como estava.' :

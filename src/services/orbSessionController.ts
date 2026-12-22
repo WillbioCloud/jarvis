@@ -103,7 +103,6 @@ export class OrbSessionController {
   private startInFlightPromise: Promise<boolean> | null = null;
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
   private isOrbModeActive = true;
-  private previewConfirmedInUtterance = false;
 
   private readonly recorder: NonNullable<OrbSessionControllerDeps['recorder']>;
   private readonly wakeWord: NonNullable<OrbSessionControllerDeps['wakeWord']>;
@@ -231,7 +230,6 @@ export class OrbSessionController {
     if (this.startInFlightPromise) return this.startInFlightPromise;
 
     const myGen = this.snapshot.sessionGeneration + 1;
-    this.previewConfirmedInUtterance = false;
     this.audioGate.startDiagnosticSession(myGen);
     this.updateSnapshot({
       sessionGeneration: myGen,
@@ -283,7 +281,6 @@ export class OrbSessionController {
         },
         onSpeechStart: () => {
           if (!this.isGenValid(myGen)) return;
-          this.previewConfirmedInUtterance = false;
           this.audioGate.recordDiagnostic('speech_start', { outcome: 'capturing' });
           if (
             this.snapshot.phase === 'awaiting_speech' ||
@@ -334,15 +331,9 @@ export class OrbSessionController {
           }
           return txt;
         },
-        onPreview: transcript => {
-          if (this.isGenValid(myGen)) {
-            if (transcript.trim()) this.previewConfirmedInUtterance = true;
-            if (this.phase === 'capturing_speech') this.updateSnapshot({ transcript });
-          }
-        },
+        // A prévia só auxilia a detecção do fim da frase. A legenda aguarda o filtro pós-STT.
         onDiscard: () => {
           if (this.isGenValid(myGen)) {
-            this.previewConfirmedInUtterance = false;
             this.audioGate.recordDiagnostic('vad_discard', { outcome: 'discarded' });
             if (this.phase === 'capturing_speech') {
               this.updateSnapshot({ phase: 'awaiting_speech', transcript: '' });
@@ -351,15 +342,13 @@ export class OrbSessionController {
         },
         onSegmentReady: (wavBlob, durationMs, isBargeIn, speechEnd, metrics) => {
           if (!this.isGenValid(myGen)) return;
-          const hadPreview = this.previewConfirmedInUtterance;
-          this.previewConfirmedInUtterance = false;
           this.audioGate.recordDiagnostic('segment_ready', {
             speechMs: durationMs,
             audioMs: Math.max(0, Math.round((wavBlob.size - 44) / 32)),
             activeDb: metrics?.activeDb,
             snrOverAmbientDb: metrics?.snrOverAmbientDb,
           });
-          void this.handleCapturedVoiceSegment(wavBlob, isBargeIn, myGen, speechEnd, metrics, hadPreview);
+          void this.handleCapturedVoiceSegment(wavBlob, isBargeIn, myGen, speechEnd, metrics);
         },
         onError: (err) => {
           if (this.snapshot.sessionGeneration !== myGen) return;
@@ -420,7 +409,6 @@ export class OrbSessionController {
       this.hintTimer = null;
     }
     this.startInFlightPromise = null;
-    this.previewConfirmedInUtterance = false;
     if (this.snapshot.sessionActive) {
       this.audioGate.recordDiagnostic('session_stop', { outcome: 'stopped' });
     }
@@ -610,12 +598,11 @@ export class OrbSessionController {
     myGen: number,
     speechEnd?: number,
     metrics?: VoiceSegmentMetrics,
-    previewConfirmed = false
   ): Promise<void> {
     if (!this.isGenValid(myGen)) return;
 
     // Separa detecção de som/fala de aceitação como pedido: descarta fundo/TV e eco antes de iniciar turno ou STT
-    const preGate = this.audioGate.evaluatePreStt(metrics, wasBargeIn, { previewConfirmed });
+    const preGate = this.audioGate.evaluatePreStt(metrics, wasBargeIn);
     if (!preGate.acceptForStt) {
       if (this.snapshot.phase === 'capturing_speech') {
         this.updateSnapshot({ phase: 'awaiting_speech', transcript: '' });

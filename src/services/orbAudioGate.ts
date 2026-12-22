@@ -8,6 +8,9 @@ export interface VoiceSegmentMetrics {
   snrOverAmbientDb: number;
   directPresenceRatio: number;
   crestDb: number;
+  activeMs?: number;
+  modulationDb?: number;
+  voicedFrames?: number;
   speechMs: number;
   startedAtEpochMs: number;
   endedAtEpochMs: number;
@@ -149,6 +152,24 @@ function goertzelBandPower(samples: Float32Array, sampleRate: number, start: num
   return total;
 }
 
+// Correlação normalizada em períodos de voz (80–400 Hz). A amplitude sozinha
+// não distingue fala baixa de ruído intermitente amplificado pelo microfone.
+function hasPitch(pcm: Float32Array, start: number, size: number, rate: number) {
+  const stride = Math.max(1, Math.floor(rate / 8000));
+  const last = Math.min(size / 2, rate / 80);
+  for (let lag = Math.ceil(rate / 400); lag <= last; lag += stride) {
+    let cross = 0, left = 0, right = 0;
+    for (let i = start; i < start + size - lag; i += stride) {
+      const a = pcm[i], b = pcm[i + lag];
+      cross += a * b;
+      left += a * a;
+      right += b * b;
+    }
+    if (cross > .48 * Math.sqrt(left * right)) return true;
+  }
+  return false;
+}
+
 const LOW_MID_FREQS = [180, 260, 360, 480, 620, 780];
 const PRESENCE_FREQS = [1900, 2350, 2850, 3400, 4100, 4900];
 
@@ -217,8 +238,10 @@ export function computePcmSegmentMetrics(
   }
 
   // Seleciona apenas quadros ativos (>= 30% do RMS máximo ou >= piso mínimo) para evitar diluição por pausas
-  const activeThreshold = Math.max(0.0025, maxFrameRms * 0.30);
+  const activeThreshold = Math.max(0.0015, maxFrameRms * 0.30);
   const activeFrames = frameRmsList.filter((fr) => fr.rms >= activeThreshold);
+  const levels = activeFrames.map(frame => frame.rms).sort((a,b) => a-b);
+  const p = (q: number) => levels[Math.floor(levels.length * q)] || 1;
   const framesToUse = activeFrames.length > 0 ? activeFrames : frameRmsList;
 
   let activePowerSum = 0;
@@ -235,14 +258,19 @@ export function computePcmSegmentMetrics(
   const stride = Math.max(1, Math.floor(framesToUse.length / 20));
   let lowMidSum = 0;
   let presenceSum = 0;
+  let voicedFrames = 0;
   for (let i = 0; i < framesToUse.length; i += stride) {
     const start = framesToUse[i].start;
+    if (start + frameSize <= merged.length && hasPitch(merged,start,frameSize,safeRate)) voicedFrames++;
     lowMidSum += goertzelBandPower(merged, safeRate, start, frameSize, LOW_MID_FREQS);
     presenceSum += goertzelBandPower(merged, safeRate, start, frameSize, PRESENCE_FREQS);
   }
   const directPresenceRatio = lowMidSum > 1e-12 ? presenceSum / lowMidSum : 0;
 
   return {
+    voicedFrames,
+    activeMs: activeFrames.length * frameSize * 1000 / safeRate,
+    modulationDb: 20 * Math.log10(p(.9) / p(.1)),
     rawPeak: Math.round(rawPeak * 10000) / 10000,
     activeRms: Math.round(activeRms * 100000) / 100000,
     activeDb: Math.round(activeDb * 10) / 10,
@@ -268,6 +296,22 @@ export function computePcmSegmentMetrics(
  *   3) pedido aceito (acceptedRequestCount)
  * Nunca armazena áudio ambiente nem texto de conversa nos eventos ou contadores.
  */
+export function backgroundReason(m: VoiceSegmentMetrics) {
+  // A duração estimada pelo VAD não substitui a energia sustentada no PCM.
+  if (!Number.isFinite(m.activeDb) || m.speechMs >= 200 &&
+      ((m.activeMs ?? Infinity) < 125 || (m.modulationDb ?? Infinity) < 1.5 || (m.voicedFrames ?? 2) < 2))
+    return 'rejected_stationary_or_transient';
+  const softSpeech = m.activeDb >= -51 && m.snrOverQuietDb >= 12 &&
+    m.snrOverAmbientDb >= 8 && (m.modulationDb ?? 0) >= 4 && m.crestDb >= 7;
+  if (!softSpeech && (m.activeDb < -46 || m.rawPeak < .010 ||
+      ((m.activeDb < -42 || m.rawPeak < .015) && m.snrOverQuietDb < 12)))
+    return 'rejected_background_low_level';
+  const ambient = m.ambientSourceDb > m.quietFloorDb + 5.5 && m.ambientSourceDb > -53;
+  if (m.snrOverAmbientDb < (ambient ? 5.5 : 4)) return 'rejected_background_ambient_snr';
+  if (!softSpeech && ((m.activeDb < -35 && m.directPresenceRatio < .11 && (ambient || m.crestDb < 8)) ||
+      (m.activeDb < -36 && m.crestDb < 6.8))) return 'rejected_background_far_field';
+}
+
 export class OrbAudioGate {
   private stats: OrbGateStats = {
     soundDetectedCount: 0,
@@ -487,8 +531,7 @@ export class OrbAudioGate {
 
   public evaluatePreStt(
     metrics: VoiceSegmentMetrics | undefined,
-    wasBargeIn: boolean,
-    options?: { previewConfirmed?: boolean }
+    wasBargeIn: boolean
   ): { acceptForStt: boolean; reason: OrbGateReason } {
     this.stats.speechDetectedCount += 1;
     const now = Date.now();
@@ -518,70 +561,12 @@ export class OrbAudioGate {
       return { acceptForStt: false, reason: 'rejected_tts_echo' };
     }
 
-    const previewConfirmed = Boolean(options?.previewConfirmed);
-    const tooQuietAbsolute = metrics.activeDb < -46 || metrics.rawPeak < 0.010;
-    const tooQuietWithoutForegroundSnr =
-      (metrics.activeDb < -42 || metrics.rawPeak < 0.015) &&
-      !previewConfirmed &&
-      metrics.snrOverQuietDb < 12;
-
-    if (tooQuietAbsolute || tooQuietWithoutForegroundSnr) {
+    const reason = backgroundReason(metrics);
+    if (reason) {
       this.stats.rejectedBackgroundCount += 1;
       this.recordDiagnostic('filter_pre_stt', {
         outcome: 'rejected',
-        reason: 'rejected_background_low_level',
-        activeDb: metrics.activeDb,
-        quietFloorDb: metrics.quietFloorDb,
-        ambientSourceDb: metrics.ambientSourceDb,
-        snrOverAmbientDb: metrics.snrOverAmbientDb,
-        speechMs: metrics.speechMs,
-      });
-      this.emit({
-        stage: 'pre_stt',
-        outcome: 'rejected',
-        reason: 'rejected_background',
-        activeDb: metrics.activeDb,
-        snrOverAmbientDb: metrics.snrOverAmbientDb,
-        timestamp: now,
-      });
-      return { acceptForStt: false, reason: 'rejected_background' };
-    }
-
-    const hasContinuousAmbientSource =
-      metrics.ambientSourceDb > metrics.quietFloorDb + 5.5 && metrics.ambientSourceDb > -53;
-    if (hasContinuousAmbientSource && metrics.snrOverAmbientDb < 5.5) {
-      this.stats.rejectedBackgroundCount += 1;
-      this.recordDiagnostic('filter_pre_stt', {
-        outcome: 'rejected',
-        reason: 'rejected_background_ambient_snr',
-        activeDb: metrics.activeDb,
-        quietFloorDb: metrics.quietFloorDb,
-        ambientSourceDb: metrics.ambientSourceDb,
-        snrOverAmbientDb: metrics.snrOverAmbientDb,
-        speechMs: metrics.speechMs,
-      });
-      this.emit({
-        stage: 'pre_stt',
-        outcome: 'rejected',
-        reason: 'rejected_background',
-        activeDb: metrics.activeDb,
-        snrOverAmbientDb: metrics.snrOverAmbientDb,
-        timestamp: now,
-      });
-      return { acceptForStt: false, reason: 'rejected_background' };
-    }
-
-    const isFarFieldProfile =
-      (metrics.activeDb < -35.0 &&
-        metrics.directPresenceRatio < 0.11 &&
-        !previewConfirmed &&
-        (hasContinuousAmbientSource || metrics.crestDb < 8.0)) ||
-      (metrics.activeDb < -36.0 && metrics.crestDb < 6.8 && !previewConfirmed);
-    if (isFarFieldProfile) {
-      this.stats.rejectedBackgroundCount += 1;
-      this.recordDiagnostic('filter_pre_stt', {
-        outcome: 'rejected',
-        reason: 'rejected_background_far_field',
+        reason,
         activeDb: metrics.activeDb,
         quietFloorDb: metrics.quietFloorDb,
         ambientSourceDb: metrics.ambientSourceDb,

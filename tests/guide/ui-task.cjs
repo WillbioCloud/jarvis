@@ -84,6 +84,7 @@ async function run(){
   });
   require(path.join(out,'uiTask.js')).registerUiTasks(()=>main);
   const {literalPlan,validatePlan}=require(path.join(out,'uiPlan.js'));
+  if(process.argv.includes('--chrome')) return chromeSequence(main,arrows);
   fixture=spawn('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:true,env:{...process.env,TEST_NAME:title}});
   let output='';
   fixture.stdout.on('data',chunk=>output+=chunk);
@@ -114,6 +115,78 @@ async function run(){
   assert.match(await request(q),/verifiquei as 3/);
   assert.deepEqual(output.trim().split(/\r?\n/),['ready','value=t','value=te','value=tes','value=test','value=teste','selected','minimized']);
 }
+async function chromeSequence(main,arrows) {
+  const fs=require('node:fs');
+  const cp=require('node:child_process');
+  const {pathToFileURL}=require('node:url');
+  const {directDesktop}=require(path.join(root,'node_modules/.cache/jarvis-internal/src/services/localIntent.js'));
+  const {literalPlan,validatePlan}=require(path.join(out,'uiPlan.js'));
+  const temp=fs.mkdtempSync(path.join(root,'JarvisTeste-'));
+  const profile=path.join(temp,'Chrome');
+  const folder=path.join(temp,'Pasta');
+  fs.mkdirSync(folder);
+  const pages=['Inicio','Detalhes'].map(name=>{
+    const page=path.join(temp,name+'.html');
+    fs.writeFileSync(page,'<title>'+title+' '+name+'</title><h1>'+name+'</h1>');
+    return pathToFileURL(page).href;
+  });
+  const ps=source=>cp.execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',source],{
+    windowsHide:true,timeout:6000,encoding:'utf8',env:{...process.env,TEST_FOLDER:folder}
+  }).trim();
+  const previous=ps('foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { $w.HWND }');
+  let chrome;
+  const spawnOriginal=cp.spawn;
+  // Only the test harness adds the disposable profile and two local documents.
+  cp.spawn=(exe,args,options)=>{
+    if(path.basename(exe).toLowerCase()!=='chrome.exe')return spawnOriginal(exe,args,options);
+    assert(!chrome && args.length===0);
+    return chrome=spawnOriginal(exe,['--user-data-dir='+profile,'--no-first-run','--no-default-browser-check',
+      '--disable-background-networking','--disable-sync','--disable-component-update','--disable-extensions',
+      '--host-resolver-rules=MAP * ~NOTFOUND','--new-window',...pages],options);
+  };
+  try{
+    require(path.join(out,'localDesktop.js')).registerLocalDesktop(()=>main);
+    const js=code=>main.webContents.executeJavaScript(code);
+    const local=async text=>{
+      const request=directDesktop(text);
+      assert(request);
+      const r=await js('window.electronAPI.localAction('+JSON.stringify(request)+')');
+      console.log(r.message);
+      assert(r.ok);
+    };
+    await local('Abre a pasta '+folder);
+    await local('Abre o Chrome');
+    assert(chrome?.pid);
+    const activeTitle=()=>ps('(Get-Process -Id '+chrome.pid+').MainWindowTitle');
+    const before=activeTitle();
+    assert(before.includes(title), 'Chrome de teste não está pronto');
+    const other=before.includes('Inicio')?'Detalhes':'Inicio';
+    const q='Selecione a aba '+other+' na janela '+title;
+    const plan=validatePlan(q,literalPlan(q));
+    assert(plan?.steps[0].tab && plan.window===title);
+    const id=await js('window.electronAPI.beginUiTask('+JSON.stringify(q)+')');
+    assert(id);
+    const result=await js('window.electronAPI.executeUiTask('+JSON.stringify(id)+','+JSON.stringify(plan)+')');
+    console.log(result);
+    assert.match(result,/verifiquei a ação/);
+    assert(activeTitle().includes(title+' '+other));
+    assert.deepEqual(arrows.map(a=>a.pulses),[0,0,1]);
+    assert(arrows.every(a=>a.shown && new Set(a.positions).size>1));
+    console.log('PASS pasta, Chrome, troca de aba e três movimentos com um pulso');
+  } finally {
+    cp.spawn=spawnOriginal;
+    if(chrome?.pid && chrome.exitCode===null) {
+      ps('$p=Get-Process -Id '+chrome.pid+' -ErrorAction SilentlyContinue; if($p){[void]$p.CloseMainWindow()}');
+      for(let n=0;n<24 && chrome.exitCode===null;n++)await wait(100);
+      if(chrome.exitCode===null)chrome.kill();
+    }
+    ps('$old=@('+ (previous.split(/\s+/).filter(n=>/^\d+$/.test(n)).join(',')) +'); foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { if ($w.HWND -notin $old -and $w.Document.Folder.Self.Path -eq $env:TEST_FOLDER) { $w.Quit() } }');
+    await wait(350);
+    if(path.dirname(fs.realpathSync(temp))===fs.realpathSync(root) && path.basename(temp).startsWith('JarvisTeste-'))
+      fs.rmSync(temp,{recursive:true,maxRetries:4});
+  }
+}
+
 app.whenReady().then(async()=>{
   let exit=0;
   try{await run();}catch(e){console.error(e);exit=1;}

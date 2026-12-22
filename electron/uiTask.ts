@@ -10,6 +10,7 @@ import {isUiRequest,validatePlan,type UiStep,type UiPlan} from './uiPlan';
 import {sequence,outcome,stepName,TaskFault,type Progress,type Receipt} from './uiSequence';
 
 const errors:Record<string,string>={
+  ambiguous:'Encontrei mais de uma aba compatível. Qual é o título completo, senhor?',
   changed:'A janela ou o controle mudou. Interrompi a tarefa, senhor.',
   focus:'Não consegui ativar a janela, senhor.',
   privilege:'Não posso controlar uma janela elevada ou protegida, senhor.',
@@ -200,6 +201,7 @@ class Task {
     show('Executando');
     await check();
     if(step.op==='activate')return true;
+    const tab=step.op==='click' && step.tab;
     const caption=step.op==='minimize'||step.op==='close';
     const arrow=new AbortController(), vision=new AbortController();
     const stop=()=>{arrow.abort();vision.abort();};
@@ -215,18 +217,19 @@ class Task {
       }
       uia?.dispose();
       uia=worker(false,signal);
-      const reply=await uia.read({...step,hwnd:target.hwnd,pid:target.pid,point});
+      const reply=await uia.read({...step,hwnd:target.hwnd,pid:target.pid,point,
+        chrome: /^(?:google )?chrome$/i.test(plan.window)});
       return reply.point;
     };
     try {
-      let coords=plan.visual?undefined:await prepare();
+      let coords=plan.visual && !tab?undefined:await prepare();
       let visualCheck:(()=>Promise<void>)|undefined;
       if(!coords){
         const selection=activeGuide(),route=resolveGuideModel(selection)!;
         await this.view.ask('Posso enviar uma captura desta janela para '+route.provider+' ('+route.model+')?\n'+target.title+' · #'+target.hwnd+'\n'+label,['Autorizar 1 captura']);
         await check();
         show('Localizando pela Visão');
-        const question=step.op==='type'?'Localize o campo '+step.label:step.op==='scroll'?'Localize a área de rolagem vertical':
+        const question=tab?'Localize o centro da aba “'+step.label+'” na barra de abas. Se houver mais de uma, responda ambiguous.':step.op==='type'?'Localize o campo '+step.label:step.op==='scroll'?'Localize a área de rolagem vertical':
           caption?'Localize o botão de '+(step.op==='close'?'fechar':'minimizar')+' da janela':label;
         const found=await locateForAction(target,question,selection,vision);
         visualCheck=found.check;
@@ -250,6 +253,7 @@ class Task {
       vision.abort();
       show('Conferindo');
       const channel=native?this.monitor:uia!;
+      if (tab && !this.progress.next) await this.monitor.read({op:'selectTab'});
       report('dispatching');
       const receipt=await channel.read(native?{op:step.op,point:coords}:'dispatch');
       if(receipt.applied){
