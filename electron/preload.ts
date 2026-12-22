@@ -495,7 +495,6 @@ const electronAPI = {
     ipcRenderer.invoke('voice:verify', wavBuffer),
   localAction: (action: unknown) => ipcRenderer.invoke('local:action',action),
   dismissLocal: () => ipcRenderer.send('local:dismiss'),
-  invokeButton: (label:string,title:string) => ipcRenderer.invoke('desktop:invoke-button',label,title),
   checkWhisper: () => ipcRenderer.invoke('voice:check-whisper'),
   enrollVault: (id: string, name: string, buffers: ArrayBuffer[]) => ipcRenderer.invoke('voice:vault',id,name,buffers),
   voiceStatus: (): Promise<any> =>

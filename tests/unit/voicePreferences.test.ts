@@ -54,9 +54,9 @@ async function run() {
   }}});
   const replies:string[]=[];
   const cb = {onComplete:(text:string)=>replies.push(text), onError:(msg:string|Error)=>{throw Error(String(msg));}};
-  const ask = async(text:string) => {
+  const ask = async(text:string,manualSession=required) => {
     const count = replies.length;
-    await service.streamAudioQuery(null,cb,{manualSession:true,text,auth:{verified:true,role:'owner',speaker:'owner'}});
+    await service.streamAudioQuery(null,cb,{manualSession,text,auth:{verified:true,role:'owner',speaker:'owner'}});
     assert.equal(replies.length,count+1);
     return replies.at(-1)!;
   };
@@ -91,10 +91,15 @@ async function run() {
   assert.equal(dialogs,2);
   assert.deepEqual(launches,['Chrome','Editor']);
   assert.equal(internal.lastSpeakerVerification.verified,false);
+  await ask('Abre o Editor',true);
+  assert.equal(dialogs,2);
+  assert.equal(internal.lastSpeakerVerification.role,'owner');
+  assert.equal(checks,baseline);
+  assert.deepEqual(launches,['Chrome','Editor','Editor']);
   required=true;
   await ask('Abre o Editor');
   assert.equal(dialogs,2);
-  assert.equal(launches.length,3);
+  assert.equal(launches.length,4);
   console.log('OK · preferências persistentes, STT sem troca, voz sem privilégios e sequências verificadas');
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

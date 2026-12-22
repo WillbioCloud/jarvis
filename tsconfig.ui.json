@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.test.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "rootDir": ".",
+    "outDir": "node_modules/.cache/jarvis-ui",
+    "noEmit": false
+  },
+  "include": ["electron/uiTask.ts", "src/types/**/*.d.ts", "tests/unit/desktopCycle.test.ts"]
+}

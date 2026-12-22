@@ -30,7 +30,7 @@ unsafe fn standard(pid: u32) -> bool {
     queried != 0 && elevation.TokenIsElevated == 0
 }
 
-unsafe fn owns(h: HWND, p: [i32; 2]) -> bool {
+pub(super) unsafe fn owns(h: HWND, p: [i32; 2]) -> bool {
     let [x, y] = p;
     let hit = WindowFromPoint(POINT { x, y });
     !hit.is_null() && GetAncestor(hit, GA_ROOT) == h
@@ -98,6 +98,8 @@ struct Command {
     hwnd: Option<usize>,
     point: Option<[i32; 2]>,
     activate: Option<bool>,
+    action: Option<String>,
+    key: Option<String>,
 }
 
 // No raw message IDs or native pointers from the planner. One process owns a
@@ -135,11 +137,22 @@ pub(super) unsafe fn serve() -> ResultGuide {
     });
     let mut selected: Option<(&Choice, Frame)> = None;
     let mut armed = false;
-    let mut selecting_tab = false;
+    let _guard = crate::input::watch()?;
+    let mut dispatched = false;
+    let mut navigating = false;
+    let mut sent = false;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(120) {
         let input = rx.recv_timeout(Duration::from_millis(25));
         pump();
+        crate::input::check()?;
+        if navigating {
+            match input {
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Ok(()),
+                Ok(_) => return Err("input"),
+            }
+        }
         if (armed && DIRTY.get().is_some())
             || DIRTY.get().is_some_and(|e| e.0 == EVENT_SYSTEM_FOREGROUND)
             || GetForegroundWindow() as usize != TARGET.get()
@@ -148,10 +161,13 @@ pub(super) unsafe fn serve() -> ResultGuide {
         }
         if let Some((c, f)) = selected {
             let h = c.hwnd as HWND;
-            // A tab selection may change the caption, never the window or its owner.
+            // An action may change the caption, never the window or its owner.
             let now = identify(h).ok_or("changed")?;
-            if now.pid != c.pid || now.tid != c.tid || (!selecting_tab && now.title != c.title)
-                || geometry(h) != Some(f) {
+            if now.pid != c.pid
+                || now.tid != c.tid
+                || (!dispatched && now.title != c.title)
+                || geometry(h) != Some(f)
+            {
                 return Err("changed");
             }
         }
@@ -161,7 +177,17 @@ pub(super) unsafe fn serve() -> ResultGuide {
             _ => continue,
         };
         let cmd: Command = serde_json::from_str(&line).map_err(|_| "input")?;
+        if matches!(cmd.op.as_str(), "pause" | "resume") {
+            crate::input::pause(cmd.op == "pause");
+            reply(json!({"valid":true}))?;
+            continue;
+        }
         let Some((choice, frame)) = selected else {
+            if cmd.op == "navigate" {
+                navigating = true;
+                reply(json!({"valid":true}))?;
+                continue;
+            }
             if cmd.op != "bind" {
                 return Err("input");
             }
@@ -184,6 +210,8 @@ pub(super) unsafe fn serve() -> ResultGuide {
                 SetForegroundWindow(h);
                 let t = Instant::now();
                 while GetForegroundWindow() != h && t.elapsed() < Duration::from_secs(8) {
+                    pump();
+                    crate::input::check()?;
                     thread::sleep(Duration::from_millis(25));
                 }
                 thread::sleep(Duration::from_millis(120));
@@ -201,12 +229,24 @@ pub(super) unsafe fn serve() -> ResultGuide {
             continue;
         };
         let h = choice.hwnd as HWND;
-        if selecting_tab {
+        if dispatched && cmd.op != "input" {
             return Err("input");
         }
         match cmd.op.as_str() {
-            "selectTab" if !armed => {
-                selecting_tab = true;
+            "input" if dispatched && !armed && !sent => {
+                let p = cmd.point.ok_or("input")?;
+                crate::input::dispatch(
+                    choice,
+                    &frame,
+                    p,
+                    cmd.action.as_deref().ok_or("input")?,
+                    cmd.key.as_deref(),
+                )?;
+                sent = true;
+                reply(json!({"applied":true}))?;
+            }
+            "dispatch" if !armed => {
+                dispatched = true;
                 reply(json!({"valid":true}))?;
             }
             "check" => {
@@ -255,6 +295,8 @@ pub(super) unsafe fn serve() -> ResultGuide {
                 reply(json!({"applied":true}))?;
                 let deadline = Instant::now() + Duration::from_millis(1400);
                 loop {
+                    pump();
+                    crate::input::check()?;
                     let mut pid = 0;
                     let tid = GetWindowThreadProcessId(h, &mut pid);
                     let verified = if closing {

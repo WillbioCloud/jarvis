@@ -6,6 +6,7 @@
  * geração dinâmica de capacidades para o prompt e execução desacoplada.
  */
 
+import { uiTools, parseCall } from '../../electron/uiTools';
 import { workingMemory } from './workingMemory';
 import { memoryCompressor } from './memoryCompressor';
 import { chatHistoryService } from './chatHistoryService';
@@ -131,6 +132,7 @@ export interface ToolArgsSchema {
 export interface ToolExecutionContext {
   origin?: 'model' | 'user';
   currentQuery?: string;
+  uiTaskId?: string;
   confirmed?: boolean;
   electronAPI?: any;
   workingMemory?: typeof workingMemory;
@@ -419,6 +421,7 @@ export class ToolRegistryService {
 
     // Monta contexto completo com fallbacks seguros
     const context: ToolExecutionContext = {
+      uiTaskId: customContext.uiTaskId,
       origin: customContext.origin || 'model',
       currentQuery: customContext.currentQuery || '',
       confirmed: !!customContext.confirmed,
@@ -485,7 +488,7 @@ export class ToolRegistryService {
         normName === 'open_folder' ? {kind:normName,folder:rawArgs.folderPath} : null;
       if (!action) return ToolOutcome.failure('Informe o nome e o destino, senhor.', 'MISSING_PARAM');
       const result = await context.electronAPI.localAction(action);
-      return result?.ok ? ToolOutcome.success(result.message) : ToolOutcome.failure(result?.message || 'Ação interrompida.', 'LOCAL_ERROR');
+      return result?.ok ? ToolOutcome.success(result.message,{verified:result.verified}) : ToolOutcome.failure(result?.message || 'Ação interrompida.', 'LOCAL_ERROR');
     }
 
     if (tool.requiresConfirmation !== false && !context.confirmed) {
@@ -2344,36 +2347,20 @@ export class ToolRegistryService {
     // ----------------------------------------------------
     // 6. SISTEMA E REPRODUÇÃO
     // ----------------------------------------------------
-    this.register({
-      name: 'open_browser',
-      description: 'Abre uma página web no navegador padrão do sistema operacional.',
-      category: 'sistema',
-      risk: 'system',
-      requiresConfirmation: false,
-      argsSchema: {
-        type: 'object',
-        properties: {
-          url: { type: 'string', description: 'URL a ser aberta no navegador' },
+    for (const tool of uiTools) {
+      this.register({
+        ...tool, category:'ui', risk:'ui', requiresConfirmation:false,
+        execute:async (args,ctx)=>{
+          const call=parseCall({name:tool.name,args});
+          if (!call || !ctx.uiTaskId || ctx.origin!=='user' || !ctx.electronAPI?.executeUiTask)
+            return ToolOutcome.failure('Preciso de um pedido direto para controlar a janela, senhor.','BLOCKED');
+          const result=await ctx.electronAPI.executeUiTask(ctx.uiTaskId,call);
+          return new ToolOutcome({ok:result?.ok===true && result.verified===true,
+            message:result?.ok && !result.verified ? 'Não confirmei o resultado, senhor.' :
+              result?.message || 'A tarefa foi interrompida, senhor.',data:result});
         },
-        required: ['url'],
-      },
-      execute: async (args, ctx) => {
-        const rawUrl = (args.url || args.target || '').trim();
-        if (!rawUrl || /^(url|target|https?:\/\/url\/?|https?:\/\/\.\.\.?)$/i.test(rawUrl)) {
-          return ToolOutcome.failure('URL não especificada.', 'MISSING_PARAM');
-        }
-        if (!ctx.electronAPI?.openBrowser) {
-          return ToolOutcome.failure('Ambiente não suporta ferramentas de sistema operacional.', 'NO_ELECTRON');
-        }
-        const res = await ctx.electronAPI.openBrowser(rawUrl);
-        return new ToolOutcome({
-          ok: !!res.success,
-          message: res.success ? (res.message || 'Navegador aberto.') : `Erro: ${res.error}`,
-          errorCode: res.success ? undefined : 'BROWSER_ERROR',
-          data: res.data,
-        });
-      },
-    });
+      });
+    }
 
     this.register({
       name: 'launch_app',

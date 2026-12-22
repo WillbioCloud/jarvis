@@ -90,7 +90,7 @@ export interface ElectronAPI {
   executeTool: (toolName: string, args: Record<string, unknown>) => Promise<ToolResult>;
   hideWindow: () => Promise<void>;
   beginUiTask?: (query:string) => Promise<string|null>;
-  executeUiTask?: (id:string,plan:unknown) => Promise<string>;
+  executeUiTask?: (id:string,call:import('../../electron/uiTools').UiCall) => Promise<import('../../electron/uiTools').UiResult>;
   stopUiTask?: () => void;
   openWindowGuide?: (vaultId: string) => void;
   hudRuntime?: () => Promise<{ stt: string; tts?: string; vision: string; fallback?: string }>;
@@ -215,7 +215,6 @@ export interface ElectronAPI {
   localAction?: (action: import('../../electron/localTypes').LocalAction | {kind:'review'|'cancel'|'send'}) =>
     Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'|'verified'> | null>;
   dismissLocal?: () => void;
-  invokeButton?: (label:string,title:string) => Promise<string>;
   checkWhisper?: () => Promise<string>;
   enrollVault?: (id: string, name: string, buffers: ArrayBuffer[]) => Promise<{success:boolean;error?:string;samplesCount?:number;engine?:string}>;
   voiceStatus?: () => Promise<{ engine: string; modelLoaded: boolean; ownerEnrolled: boolean; profilesCount: number; profiles: any[]; lastSpeaker?: string; lastScore?: number; verifyThreshold: number }>;
@@ -303,6 +302,7 @@ export interface ElectronAPI {
   }>;
   cancelVoiceModel?: (id: string) => void;
   completeModel?: (request: {
+    desktopTools?: boolean;
     voiceId?: string;
     route: 'vision' | 'chat' | 'vision-fallback';
     model?: string; role?: 'router' | 'fast' | 'heavy' | 'consolidator';
@@ -310,7 +310,7 @@ export interface ElectronAPI {
       { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
     > }>;
     maxTokens: number;
-  }, onToken?: (token: string) => void) => Promise<{ text?: string; truncated?: boolean; model?: string; provider?: string; fallback?: boolean; error?: string; interrupted?: boolean }>;
+  }, onToken?: (token: string) => void) => Promise<{ toolCall?:unknown; text?: string; truncated?: boolean; model?: string; provider?: string; fallback?: boolean; error?: string; interrupted?: boolean }>;
   cancelLocalTts?: () => void;
   speakOpenRouterTts?: (text: string, options?: any) => Promise<{
     presetAvailable?: boolean;

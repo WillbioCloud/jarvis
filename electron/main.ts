@@ -2,7 +2,7 @@ import { registerWindowGuide } from './windowGuide';
 import { registerUiTasks } from './uiTask';
 import { SUPER_VL } from './guideCore';
 import { registerLocalDesktop } from './localDesktop';
-import { invokeButton } from './desktopInvoke';
+import { uiTools } from './uiTools';
 import { attachHudWindow, portalPreferences, registerHudShortcut } from './hudWindow';
 import { voicePreferences, speakerChecks, sttLabels } from './voicePreferences';
 import { app, dialog, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
@@ -579,7 +579,7 @@ function setupIPC() {
         /[\r\n\u202a-\u202e\u2066-\u2069]/.test(request)) return false;
     const choice = await dialog.showMessageBox(mainWindow, {
       type: 'question', buttons: ['Cancelar', 'Permitir uma vez'], defaultId: 0, cancelId: 0,
-      message: 'Permitir este pedido local sem identificação vocal?', detail: request,
+      message: 'Pedido da escuta ambiente ou palavra de ativação sem biometria. Permitir somente esta ação local?', detail: request,
     });
     return choice.response === 1 && !voice.read().requireBiometrics;
   });
@@ -737,14 +737,6 @@ function setupIPC() {
 
   ipcMain.handle('window:set-mode', (_event, mode: 'hud' | 'orb' | 'stage') => {
     applyWindowMode(mode);
-  });
-
-  ipcMain.handle('desktop:invoke-button', (event,label:string,title:string) => {
-    if (!mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame) return 'Janela inválida.';
-    // The generic click route must never bypass native-only sending, close or commit.
-    if (title !== 'Calculadora' || !/^(?:[0-9]|zero|um|dois|três|quatro|cinco|seis|sete|oito|nove)$/i.test(label))
-      return 'Esse controle exige ação direta na janela, senhor.';
-    return invokeButton(mainWindow,label,title);
   });
 
   ipcMain.handle('window:open-reminders-panel', () => {
@@ -1946,6 +1938,7 @@ function setupIPC() {
   const voiceStreams = new Map<string, AbortController>();
   ipcMain.on('orb:cancel-llm', (event, id: string) => voiceStreams.get(event.sender.id + ':' + id)?.abort());
   ipcMain.handle('llm:complete', async (_event, request: {
+    desktopTools?: boolean;
     voiceId?: string;
     route: 'vision' | 'chat' | 'vision-fallback';
     model?: string; role?: 'router' | 'fast' | 'heavy' | 'consolidator';
@@ -2004,6 +1997,27 @@ function setupIPC() {
           voiceStreams.delete(key);
         }
         return { fallback: true, error: 'Resposta vazia do provedor.' };
+      }
+      if (role==='router' && request.desktopTools) {
+        try {
+          const response=await client.chat.completions.create({
+            model, messages:request.messages, max_tokens:request.maxTokens, temperature:0,
+            tools:uiTools.map(({name,description,argsSchema})=>({
+              type:'function' as const, function:{name,description,parameters:argsSchema}
+            })),
+          },{signal});
+          const choice=response.choices[0], calls=choice?.message.tool_calls;
+          if (calls?.length) {
+            if (calls.length!==1 || calls[0].type!=='function' || choice.finish_reason==='length')
+              return {error:'Proposta inválida.'};
+            const fn=calls[0].function;
+            return {toolCall:{name:fn.name,args:JSON.parse(fn.arguments)}};
+          }
+          if (choice?.message.content) return {text:choice.message.content,truncated:choice.finish_reason!=='stop'};
+        } catch (err) {
+          // Retry only a rejected tool schema, never an ambiguous dispatch.
+          if (!(err instanceof OpenAI.APIError) || ![400,404,422].includes(err.status??0)) throw err;
+        }
       }
       const result = await client.chat.completions.create({
         model, messages: request.messages, max_tokens: request.maxTokens,

@@ -1,4 +1,25 @@
 import path from 'node:path';
+import {norm,type UiStep} from './uiPlan';
+import type {Control} from './uiTools';
+
+// Evaluate the actual accessible target, including icon identifiers, not just
+// the words used to request it. Never let the model provide the approval.
+export function risky(text:string){
+  const words=norm(text.replace(/([a-z])([A-Z])/g,'$1 $2')).replace(/[^a-z0-9]+/g,' ');
+  return /\b(?:exclu\w*|apag\w*|delet\w*|remov\w*|lixeira|trash|erase|envi\w*|mandar|send\w*|submit\w*|post|postar|public\w*|publish\w*|push\w*|comprar?|compre|buy|purchase|order|pag[au]\w*|pague|pay\w*|checkout|transfer\w*|confirm\w*|execut\w*|run|iniciar trabalho|start task|fechar|close|upload|compartilh\w*|share|instal\w*)\b/.test(words);
+}
+export async function authorizeTarget(step:UiStep,target:Control,approve:(description:string)=>Promise<void>,visual=false){
+  if(step.op!=='click'&&step.op!=='key')return;
+  const name=target.name.trim();
+  const label='label' in step?step.label:step.key;
+  const sensitive=step.op==='key' && ['Enter','Space','Delete','Backspace'].includes(step.key);
+  if(sensitive || risky([label,name,target.id].join(' ')) ||
+      step.op==='click' && (visual || !/[\p{L}\p{N}]/u.test(name))){
+    await approve('Autorizar uma vez? '+label+' · '+target.role+' · '+(name||target.id||'ícone sem nome')+
+      '\nPode enviar, excluir, publicar ou iniciar trabalho.');
+  }
+}
+
 
 // Constant worker; all task data travels as JSON on stdin. The element lives
 // only for the prepare/dispatch pair. No clipboard, SendKeys or global input.
@@ -6,13 +27,11 @@ export const powershell = path.join(process.env.SystemRoot || 'C:\\Windows','Sys
 export const automation = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase')
 Add-Type -Namespace Jarvis -Name Ui -ReferencedAssemblies System.Drawing -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr context);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetDpiForWindow(System.IntPtr h);
-[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ScreenToClient(System.IntPtr h,ref System.Drawing.Point p);
-[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessageTimeout(System.IntPtr h,uint msg,System.IntPtr w,System.IntPtr l,uint flags,uint ms,out System.IntPtr result);
 '@
 if ([Jarvis.Ui]::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Zero) { throw 'dpi' }
 function Emit($data) { [Console]::WriteLine(($data | ConvertTo-Json -Compress -Depth 4)) }
@@ -36,6 +55,7 @@ function Hit($e) {
   $walk=[System.Windows.Automation.TreeWalker]::RawViewWalker
   $current=[System.Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
   for ($n=0;$n -lt 48 -and $current;$n++) {
+    if ($current.Current.IsPassword) {throw 'unsafe'}
     if ([System.Windows.Automation.Automation]::Compare($e,$current)) { return $true }
     if ($current.Current.NativeWindowHandle -eq $request.hwnd) { break }
     $current=$walk.GetParent($current)
@@ -44,33 +64,77 @@ function Hit($e) {
 }
 function AssertTarget {
   AssertWindow
-  if ($request.tab -and $win.Current.Name -cne $caption) {throw 'changed'}
+  if ($op -eq 'key' -and !$target.Current.HasKeyboardFocus) {throw 'changed'}
+  if ($win.Current.Name -cne $caption) {throw 'changed'}
   if (!(Usable $target) -or (Identity $target) -cne $identity -or !(Hit $target)) { throw 'changed' }
 }
-function Candidates {
-  $scope=[System.Windows.Automation.TreeScope]::Descendants
-  $condition=[System.Windows.Automation.Condition]::TrueCondition
-  if ($request.tab -and !$request.point) {
-    $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-      [System.Windows.Automation.ControlType]::TabItem)
-  } elseif ($op -eq 'scroll') {
-    $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty,$true)
-  } elseif ($op -ne 'minimize' -and !$request.point) {
-    $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,
-      [string]$request.label,[System.Windows.Automation.PropertyConditionFlags]::IgnoreCase)
+function Describe($e) {
+  $i=$e.Current
+  return @{name=$i.Name;role=$i.ControlType.ProgrammaticName.Split('.')[-1];id=$i.AutomationId}
+}
+function Snapshot {
+  AssertWindow
+  $all=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Automation]::ControlViewCondition)
+  $nodes=@(foreach($node in $all) {
+    if (!(Usable $node)) {continue}
+    $d=Describe $node
+    if ($d.role -in 'Edit','Document') {$d.name=''}
+    $parent=([System.Windows.Automation.TreeWalker]::ControlViewWalker).GetParent($node)
+    if ($parent) {$d.parent=$parent.GetRuntimeId() -join '.'}
+    $d.y=$node.Current.BoundingRectangle.Top
+    $d.runtime=$node.GetRuntimeId() -join '.'
+    $d.focus=$node.Current.HasKeyboardFocus
+    [pscustomobject]$d
+  })
+  return $nodes
+}
+function Changed($before,$after) {
+  # A move of focus alone is not evidence of an invocation.
+  if ($request.tab) {
+    return $browser -and $caption -cne $win.Current.Name -and $win.Current.Name.IndexOf($request.label,[StringComparison]::OrdinalIgnoreCase) -ge 0
   }
+  $prior=@{}
+  foreach ($b in $before) {$prior[$b.runtime]=$b}
+  if ($op -eq 'scroll') {
+    foreach($a in $after) {
+      $b=$prior[$a.runtime]
+      if (!$a.name -or $b.name -cne $a.name) {continue}
+      if ($b -and (($down -and $a.y -lt $b.y) -or (!$down -and $a.y -gt $b.y))) {return $true}
+    }
+    return $false
+  }
+  if ($op -eq 'key' -and $request.key -eq 'Tab') {
+    return [bool]($after | Where-Object {$_.focus -and $_.runtime -ne $runtime})
+  }
+  if ($win.Current.Name -cne $caption -and $op -ne 'scroll') {return $true}
+  if (!$after.Count) {return $false}
+  $same=$after | Where-Object {$_.runtime -eq $runtime}
+  if ($same -and $same.name -cne $targetName -and $same.role -notin 'Edit','Document') {return $true}
+  $origin=$before | Where-Object {$_.runtime -eq $runtime} | Select-Object -First 1
+  # A changed status or a newly displayed document is an observable effect.
+  foreach ($a in $after) {
+    if ($a.role -notin 'StatusBar','Document','Text') {continue}
+    if ($a.role -eq 'Text' -and (!$origin.parent -or $a.parent -ne $origin.parent)) {continue}
+    $b=$prior[$a.runtime]
+    if ((!$b -and $a.role -eq 'Document') -or ($b -and $a.name -and $a.name -cne $b.name)) {return $true}
+  }
+  return $false
+}
+function Candidates {
+  if ($op -eq 'key') { return [System.Windows.Automation.AutomationElement]::FocusedElement }
   if ($request.point) {
     $walk=[System.Windows.Automation.TreeWalker]::RawViewWalker
     $node=[System.Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
     $path=@()
     while ($node -and $path.Count -lt 48) {
+      if ($node.Current.IsPassword) {throw 'unsafe'}
       $path+=$node
       if ([System.Windows.Automation.Automation]::Compare($node,$win)) { return $path }
       $node=$walk.GetParent($node)
     }
     throw 'changed'
   }
-  return $win.FindAll($scope,$condition)
+  return $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Automation]::ControlViewCondition)
 }
 try {
   $request=[Console]::ReadLine() | ConvertFrom-Json
@@ -81,47 +145,56 @@ try {
   $caption = $win.Current.Name
   $browser = $win.Current.ClassName -eq 'Chrome_WidgetWin_1' -and (Get-Process -Id $request.pid).ProcessName -eq 'chrome'
   if ($request.chrome -and !$browser) {throw 'changed'}
-  $visualTab = $request.tab -and $request.point
+  if ($op -eq 'observe') {
+    $tree=@(Snapshot | Select-Object -First 200 -Property @('name','role','id','runtime','parent','focus'))
+    Emit @{controls=$tree;verified=$true}
+    exit
+  }
   if ($request.point) { $x=$request.point.x; $y=$request.point.y }
+  $fallback=@()
   $found=@(foreach ($e in (Candidates)) {
-    if (!(Usable $e)) { continue }
+    if (!(Usable $e)) {continue}
     $i=$e.Current
+    $role=$i.ControlType.ProgrammaticName.Split('.')[-1]
     if ($request.tab) {
-      if ($i.ControlType -ne [System.Windows.Automation.ControlType]::TabItem) {continue}
-      if (!$visualTab -and $i.Name.IndexOf($request.label,[StringComparison]::OrdinalIgnoreCase) -lt 0) {continue}
+      if ($role -ne 'TabItem') {continue}
       if ($browser -and $i.BoundingRectangle.Top -gt $win.Current.BoundingRectangle.Top+65*[Jarvis.Ui]::GetDpiForWindow($hw)/96) {continue}
     } elseif ($op -eq 'scroll') {
       $scroll=Pattern $e ([System.Windows.Automation.ScrollPattern]::Pattern)
-      if (!$scroll -or !$scroll.Current.VerticallyScrollable) { continue }
+      if (!$scroll -or !$scroll.Current.VerticallyScrollable) {
+        if ($role -in 'Document','List','DataGrid','Tree') {$fallback+=$e}
+        continue
+      }
     } elseif ($op -eq 'minimize') {
-      if ($i.ControlType -ne [System.Windows.Automation.ControlType]::Button -or
-          $i.Name -notmatch '^(Minimize|Minimizar)$' -or $i.AutomationId -notmatch '^(Minimize|MinimizeButton|MinButton|2)$') {continue}
-    } elseif ($i.Name -ine $request.label) {continue}
-    if ($op -eq 'type' -and $i.ControlType -ne [System.Windows.Automation.ControlType]::Edit) {continue}
-    # A tab and its nested text can share a name. Count only actionable controls.
-    if ($op -eq 'click' -and $i.ControlType.ProgrammaticName -notmatch '\.(Button|TreeItem|ComboBox|MenuItem|TabItem)$') {continue}
+      if ($role -ne 'Button' -or $i.Name -notmatch '^(Minimize|Minimizar)$' -or $i.AutomationId -notmatch '^(Minimize|MinimizeButton|MinButton|2)$') {continue}
+    } elseif ($op -eq 'type' -and $role -ne 'Edit') {continue}
+    elseif ($op -eq 'click' -and $role -notin 'Button','Hyperlink','ListItem','TreeItem','ComboBox','MenuItem','TabItem','CheckBox','RadioButton','DataItem','SplitButton','Custom') {continue}
     $e
   })
-  if ($request.tab -and $found.Count -gt 1) {throw 'ambiguous'}
-  # Without an accessible tab object, restrict visual dispatch to the browser's
-  # top strip, away from window buttons, page content and editable controls.
-  $strip = $false
-  if (!$found.Count -and $visualTab -and $browser) {
-    $bounds=$win.Current.BoundingRectangle
-    $scale=[Jarvis.Ui]::GetDpiForWindow($hw)/96
+  if (!$found.Count -and $op -eq 'scroll') {$found=$fallback}
+  if (!$found.Count -and $request.point -and $op -eq 'click') {
     $hit=[System.Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x,$y))
-    if ($x -lt $bounds.Left+40*$scale -or $x -gt $bounds.Right-160*$scale -or
-        $y -lt $bounds.Top+6*$scale -or $y -gt $bounds.Top+38*$scale -or
-        !(Usable $hit) -or $hit.Current.ControlType.ProgrammaticName -notmatch '\.(Pane|Text|Tab|Group|Custom|Window)$') {throw 'unsafe'}
+    if (!(Usable $hit) -or $hit.Current.ControlType.ProgrammaticName -notmatch '\.(Pane|Text|Tab|Group|Image|Document|Window)$') {throw 'unsafe'}
+    if ($request.tab) {
+      $bounds=$win.Current.BoundingRectangle
+      $scale=[Jarvis.Ui]::GetDpiForWindow($hw)/96
+      if (!$browser -or $x -lt $bounds.Left+40*$scale -or $x -gt $bounds.Right-160*$scale -or
+        $y -lt $bounds.Top+6*$scale -or $y -gt $bounds.Top+38*$scale) {throw 'unsafe'}
+    }
     $found=@($hit)
-    $strip=$true
   }
-  if ($found.Count -ne 1) { Emit @{missing=$true}; exit }
-  $target=$found[0]
-  if ($visualTab -and !$strip -and $target.Current.Name -and
-      $target.Current.Name.IndexOf($request.label,[StringComparison]::OrdinalIgnoreCase) -lt 0) {throw 'changed'}
+  if (!$found.Count) {Emit @{missing=$true};exit}
+  $names=@(foreach ($item in $found) {Describe $item})
+  Emit @{candidates=$names}
+  $index=[int][Console]::ReadLine()
+  if ($index -lt 0 -or $index -ge $found.Count) {throw 'changed'}
+  $target=$found[$index]
   $identity=Identity $target
+  $runtime=$target.GetRuntimeId() -join '.'
   $i=$target.Current
+  $targetName=$i.Name
+  if ($targetName -cne $names[$index].name -or $i.AutomationId -cne $names[$index].id -or
+      $i.ControlType.ProgrammaticName.Split('.')[-1] -cne $names[$index].role) {throw 'changed'}
   $r=$i.BoundingRectangle
   if (!$request.point) {
     $x=[int]($r.X+$r.Width/2)
@@ -130,35 +203,42 @@ try {
   AssertTarget
   $method=$op
   if ($op -eq 'type') {
-    if ($i.Name -notmatch '^(Search|Find|Busca|Buscar|Pesquisa|Pesquisar|Localizar|Texto|Text|Editor|Mensagem|Message|Rascunho|Draft)( |$)' -or
-        ($i.Name+' '+$i.AutomationId) -match 'password|senha|pin\b|token|secret|address|url|command|terminal|console|payment|card|cartão') {throw 'unsafe'}
+    if (($i.Name+' '+$i.AutomationId) -match 'password|senha|pin\b|token|secret|address|url|command|terminal|console|payment|card|cartão') {throw 'unsafe'}
     $value=Pattern $target ([System.Windows.Automation.ValuePattern]::Pattern)
     if (!$value -or $value.Current.IsReadOnly -or $value.Current.Value -cne '') {throw 'occupied'}
   } elseif ($op -eq 'scroll') {
-    $scroller=Pattern $target ([System.Windows.Automation.ScrollPattern]::Pattern)
-    $before=$scroller.Current.VerticalScrollPercent
     $down=$request.direction -eq 'down'
-    if ($before -lt 0 -or ($down -and $before -ge 100) -or (!$down -and $before -le 0)) {throw 'edge'}
+    $scroller=Pattern $target ([System.Windows.Automation.ScrollPattern]::Pattern)
+    if (!$scroller -or !$scroller.Current.VerticallyScrollable) {$method='input'}
+    else {
+      $before=$scroller.Current.VerticalScrollPercent
+      if ($before -lt 0 -or ($down -and $before -ge 100) -or (!$down -and $before -le 0)) {throw 'edge'}
+    }
+  } elseif ($op -eq 'key') {
+    if (!$i.HasKeyboardFocus) {throw 'changed'}
+    $method='input'
+    if ($request.key -eq 'Enter' -and $i.ControlType.ProgrammaticName -match '\.(Button|Hyperlink|MenuItem)$') {
+      $invoke=Pattern $target ([System.Windows.Automation.InvokePattern]::Pattern)
+      if ($invoke) {$method='invoke'}
+    } elseif ($request.key -eq 'Space') {
+      $toggle=Pattern $target ([System.Windows.Automation.TogglePattern]::Pattern)
+      if ($toggle) {$method='toggle';$initial=$toggle.Current.ToggleState}
+    }
   } elseif ($op -eq 'click' -or $op -eq 'minimize') {
     $select=Pattern $target ([System.Windows.Automation.SelectionItemPattern]::Pattern)
     $expand=Pattern $target ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $invoke=Pattern $target ([System.Windows.Automation.InvokePattern]::Pattern)
-    if ($select -and $i.ControlType -eq [System.Windows.Automation.ControlType]::TabItem) {
-      $method='select'
-    } elseif ($request.tab -and $invoke -and !$strip) {
-      $method='invokeTab'
-    } elseif ($request.tab) {
-      if (!$visualTab) {Emit @{missing=$true};exit}
-      $method='visualTab'
-    } elseif ($expand -and $i.ControlType.ProgrammaticName -match '\.(TreeItem|ComboBox|MenuItem)$') {
-      $method='expand'
-    } elseif ($invoke -and $i.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-        ($op -eq 'minimize' -or $i.Name -match '^(Voltar|Back|Pesquisar|Search|Ajuda|Help|Exibir|View|Menu|Zoom in|Zoom out|Ampliar|Reduzir|Localizar|Find|Página inicial|Home)$')) {
-      $method='invoke'
-    } else { throw 'unsafe' }
+    $toggle=Pattern $target ([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($select) {$method='select'}
+    elseif ($toggle) {$method='toggle';$initial=$toggle.Current.ToggleState}
+    elseif ($expand -and $expand.Current.ExpandCollapseState -ne 'LeafNode') {$method='expand'}
+    elseif ($invoke) {$method='invoke'}
+    elseif ($op -eq 'click') {$method='input'}
+    else {throw 'unsafe'}
   } elseif ($op -ne 'locate') {throw 'unsafe'}
   Emit @{point=@($x,$y)}
   if ([Console]::ReadLine() -cne 'dispatch') {exit}
+  if ($method -in 'input','invoke') {$baseline=@(Snapshot)}
   AssertTarget
   if ($op -eq 'locate') {Emit @{verified=$true};exit}
   if ($method -eq 'select' -and $select.Current.IsSelected -or
@@ -166,6 +246,15 @@ try {
   $applied=$false
   $verified=$false
   switch ($method) {
+    'input' {
+      Emit @{input=$true}
+      if ([Console]::ReadLine() -cne 'verify') {exit}
+      $applied=$true
+    }
+    'toggle' {
+      if ($toggle.Current.ToggleState -ne $initial) {throw 'changed'}
+      $toggle.Toggle()
+    }
     'type' {
       $iter=[Globalization.StringInfo]::GetTextElementEnumerator([string]$request.text)
       $prefix=''
@@ -193,35 +282,26 @@ try {
       $scroller.Scroll('NoAmount',$amount)
     }
     'select' { $select.Select() }
-    'invokeTab' { $invoke.Invoke() }
-    'visualTab' {
-      $pt=[Drawing.Point]::new([int]$x,[int]$y)
-      if (![Jarvis.Ui]::ScreenToClient($hw,[ref]$pt) -or $pt.X -lt 0 -or $pt.Y -lt 0) {throw 'changed'}
-      $packed=[IntPtr](($pt.Y -shl 16) -bor $pt.X)
-      $result=[IntPtr]::Zero
-      # One client-area click on the bound HWND. Never move the physical cursor.
-      if (![Jarvis.Ui]::SendMessageTimeout($hw,513,[IntPtr]1,$packed,2,500,[ref]$result)) {throw 'dispatch'}
-      if (![Jarvis.Ui]::SendMessageTimeout($hw,514,[IntPtr]0,$packed,2,500,[ref]$result)) {throw 'dispatch'}
-    }
     'expand' { $expand.Expand() }
     'invoke' { $invoke.Invoke() }
   }
   if (!$applied) {Emit @{applied=$true}}
   Start-Sleep -Milliseconds 130
   switch ($method) {
-    {$_ -in 'select','invokeTab','visualTab'} {
+    'select' {$verified=$select.Current.IsSelected}
+    'toggle' {$verified=$toggle.Current.ToggleState -ne $initial}
+    {$_ -in 'invoke','input'} {
       $clock=[Diagnostics.Stopwatch]::StartNew()
       do {
-        AssertWindow
-        if ($select) { $verified=$select.Current.IsSelected }
-        elseif ($browser) {
-          $verified=$win.Current.Name -cne $caption -and $win.Current.Name.IndexOf($request.label,[StringComparison]::OrdinalIgnoreCase) -ge 0
+        if ($op -eq 'minimize') {
+          $wp=Pattern $win ([System.Windows.Automation.WindowPattern]::Pattern)
+          $verified=$wp.Current.WindowVisualState -eq 'Minimized'
         } else {
-          $selected=Pattern $target ([System.Windows.Automation.SelectionItemPattern]::Pattern)
-          $verified=$selected -and $selected.Current.IsSelected
+          $after=@(Snapshot)
+          $verified=Changed $baseline $after
         }
-        if (!$verified) {Start-Sleep -Milliseconds 60}
-      } while (!$verified -and $clock.ElapsedMilliseconds -lt 1200)
+        if (!$verified) {Start-Sleep -Milliseconds 80}
+      } while (!$verified -and $clock.ElapsedMilliseconds -lt 1800)
     }
     'expand' {$verified=$expand.Current.ExpandCollapseState -eq 'Expanded'}
     'scroll' {
@@ -232,10 +312,6 @@ try {
       AssertTarget
       $verified=[string]::Equals($value.Current.Value,$request.text,[StringComparison]::Ordinal)
     }
-    'invoke' {if ($op -eq 'minimize') {
-      $wp=Pattern $win ([System.Windows.Automation.WindowPattern]::Pattern)
-      $verified=$wp.Current.WindowVisualState -eq 'Minimized'
-    }}
   }
   Emit @{verified=[bool]$verified}
 } catch {

@@ -1,4 +1,5 @@
-//! One process per enumeration or request. No desktop DC, files or input synthesis.
+//! One process per enumeration or request. Input is confined to the bound UI task.
+mod input;
 mod actions;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};

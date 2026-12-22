@@ -5,12 +5,14 @@ import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {activeGuide,executable,locateForAction,prepareArrow,type Choice} from './windowGuide';
 import {GuideError,resolveGuideModel,type Point,type Frame} from './guideCore';
-import {automation,powershell} from './uiAutomation';
-import {isUiRequest,validatePlan,type UiStep,type UiPlan} from './uiPlan';
+import {automation,powershell,authorizeTarget,risky} from './uiAutomation';
+import {callPlan,desktopRequest,directUrl,matching,parseCall,requestedChromeProfile,requestedSite,webUrl,type Control,type UiResult} from './uiTools';
+import {readChromeProfiles,navigateBrowser} from './windowsApps';
+import {norm,safeRequest,type UiStep,type UiPlan} from './uiPlan';
 import {sequence,outcome,stepName,TaskFault,type Progress,type Receipt} from './uiSequence';
 
 const errors:Record<string,string>={
-  ambiguous:'Encontrei mais de uma aba compatível. Qual é o título completo, senhor?',
+  stopped:'Tarefa interrompida, senhor.',
   changed:'A janela ou o controle mudou. Interrompi a tarefa, senhor.',
   focus:'Não consegui ativar a janela, senhor.',
   privilege:'Não posso controlar uma janela elevada ou protegida, senhor.',
@@ -117,7 +119,7 @@ class Display {
     };
     this.win.webContents.send('task:view',{title,detail,options,done,id});
     this.win.showInactive();
-    if(done)setTimeout(()=>{if(!this.win.isDestroyed())this.win.destroy();},10000);
+    if(done)setTimeout(()=>{if(!this.win.isDestroyed())this.win.destroy();},10000).unref();
   }
   async ask(detail:string,options:string[]){
     const {signal}=this.controller;
@@ -154,43 +156,112 @@ class Task {
     this.timer=setTimeout(()=>this.cancel.abort(fault('timeout')),110000);
   }
   async begin(){
-    const list=this.monitor.read();
-    await this.view.win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html));
+    const [inventory]=await Promise.all([
+      this.monitor.read(),
+      this.view.win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html)),
+    ]);
     this.cancel.signal.throwIfAborted();
     this.view.show('Executando','Identificando a janela e as etapas…');
-    this.inventory=await list;
+    this.inventory=inventory;
     if(!Array.isArray(this.inventory.choices)) throw fault('worker');
     return this.id;
   }
-  finish(error?:unknown){
+  finish(error?:unknown,receipt?:UiResult){
     clearTimeout(this.timer);
-    const result=outcome(this.progress,error);
-    this.view.show(error?'Interrompido':'Concluído',result+(this.progress.completed && error?
+    const result=receipt?.message??outcome(this.progress,error);
+    const names=receipt?.windows??receipt?.controls?.map(c=>c.name||c.role);
+    this.view.show(error?'Interrompido':'Resultado',result+(names?'\n'+names.join(' · '):'')+(this.progress.completed && error?
       '\nEtapas verificadas: '+this.progress.completed:''),[],true);
     if(!this.cancel.signal.aborted)this.cancel.abort();
     return result;
   }
-  private async select(plan:UiPlan) {
-    const normalize=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
-    const candidates=this.inventory.choices.filter(c=>c.pid!==process.pid &&
-      normalize(c.title).includes(normalize(plan.window)));
+  private async ask(detail:string,options:string[]){
+    // Only pause mouse cancellation for explicit choices on our non-focusable
+    // panel. The keyboard, Escape, foreground and geometry guards stay armed.
+    await this.monitor.read({op:'pause'});
+    const answer=await this.view.ask(detail,options);
+    await this.monitor.read({op:'resume'});
+    return answer;
+  }
+  private async select(window:string) {
+    const available=this.inventory.choices.filter(c=>c.pid!==process.pid);
+    const candidates=window?matching(available,window,c=>c.title):available;
     const current=candidates.find(c=>c.hwnd===this.inventory.active);
     if(!candidates.length)throw new TaskFault('Não encontrei uma janela visível para esse pedido, senhor.');
-    let target=plan.window ? (candidates.length===1?candidates[0]:undefined) : current;
+    let target=window ? (candidates.length===1?candidates[0]:undefined) : current;
     if(!target) {
-      const index=await this.view.ask('Qual janela devo ativar e controlar?',candidates.map(c=>'#'+c.hwnd+' · '+c.title));
+      const index=await this.ask('Qual janela devo ativar e controlar?',candidates.map(c=>'#'+c.hwnd+' · '+c.title));
       target=candidates[index];
     }
     this.chosen=target;
-    this.view.show('Executando',target.title+'\n'+(target===current?'Conferindo a janela…':'Ativando a janela. Se necessário, traga-a para frente.'));
+    this.view.show('Executando',target.title+'\n'+(target===current?'Conferindo a janela…':'Ativando a janela.'));
     const reply=await this.monitor.read({op:'bind',hwnd:target.hwnd,activate:target!==current});
-    return reply.frame as Frame;
+    this.frame=reply.frame as Frame;
+    this.window=window;
   }
-  async run(proposal:unknown){
-    const plan=validatePlan(this.query,proposal);
-    if(!plan)throw new TaskFault('Preciso de uma instrução clara sobre o controle e a janela, senhor.');
-    const frame=await this.select(plan);
-    await sequence(plan,this.cancel.signal,this.progress,(step,report)=>this.perform(step,plan,frame,report));
+  private frame?:Frame;
+  private window='';
+  private calls=0;
+  private selector=false;
+  async run(proposal:unknown):Promise<UiResult>{
+    const call=parseCall(proposal);
+    if(!call||++this.calls>4)throw fault('unsafe');
+    const {name,args}=call;
+    const {signal}=this.cancel;
+    signal.throwIfAborted();
+    if(name==='chrome_profile' && this.calls===1){
+      if(requestedChromeProfile(this.query,true)!==args.label)throw fault('unsafe');
+      const profiles=matching(await readChromeProfiles(),args.label,p=>p.name);
+      if(!profiles.length){
+        this.selector=true;
+        return {ok:false,verified:false,missing:true,message:'Perfil não identificado.'};
+      }
+      const index=profiles.length===1?0:await this.ask('Qual perfil do Chrome, senhor?',
+        profiles.map(p=>p.name+' · '+p.directory));
+      const {directory,name:displayName}=profiles[index];
+      if(args.mode==='activate'){
+        await this.monitor.read({op:'navigate'});
+        this.progress.receipt='dispatching';
+        if(!await navigateBrowser(undefined,directory,signal,true))throw fault('dispatch');
+        this.progress.receipt='verified';
+        return {ok:true,verified:true,profile:directory,message:'Conferi o perfil ativo no Chrome, senhor.'};
+      }
+      return {ok:true,verified:true,profile:directory,message:'Localizei o perfil '+displayName+', senhor.'};
+    }
+    if(name==='open_browser' && this.calls===1){
+      const url=webUrl(args.url),site=requestedSite(this.query);
+      if(!url || !(directUrl(this.query)===url.href ||
+        site && url.protocol==='https:' && url.hostname.replace(/^www\./,'')===site.host && url.pathname!=='/'))throw fault('unsafe');
+      if(risky(decodeURIComponent(url.pathname+url.search+url.hash)))
+        await this.ask('Autorizar a navegação para '+url.href+'?',['Autorizar uma vez']);
+      await this.monitor.read({op:'navigate'});
+      this.progress.receipt='dispatching';
+      if(!await navigateBrowser(url.href,args.profile,signal,args.browser==='chrome'))throw fault('dispatch');
+      signal.throwIfAborted();
+      this.progress.receipt='verified';
+      return {ok:true,verified:true,message:'Conferi o endereço no navegador, senhor.'};
+    }
+    if(name==='ui_list_windows'){
+      const windows=this.inventory.choices.filter(c=>c.pid!==process.pid).map(c=>c.title);
+      return {ok:true,verified:true,windows,message:'Encontrei '+windows.length+' janelas visíveis, senhor.'};
+    }
+    if(name==='ui_observe' && !this.chosen){
+      const title=args.window||'';
+      if(!norm(this.query).includes(norm(title)))throw fault('unsafe');
+      await this.select(title);
+      const reader=worker(false,signal);
+      try {
+        const reply=await reader.read({op:'observe',hwnd:this.chosen!.hwnd,pid:this.chosen!.pid,chrome:this.selector});
+        if(!Array.isArray(reply.controls))throw fault('worker');
+        const controls:Control[]=reply.controls;
+        return {ok:true,verified:true,controls,message:'Encontrei '+controls.length+' controles visíveis, senhor.'};
+      } finally {reader.dispose();}
+    }
+    const plan=callPlan(this.query,call);
+    const frame=this.frame;
+    if(!plan||!frame||plan.window!==this.window)throw fault('unsafe');
+    await sequence(plan,signal,this.progress,(step,report)=>this.perform(step,plan,frame,report));
+    return {ok:true,verified:true,message:outcome(this.progress)};
   }
   private async perform(step:UiStep,plan:UiPlan,frame:Frame,report:(s:Receipt)=>void) {
     const {signal}=this.cancel, target=this.chosen!;
@@ -218,15 +289,41 @@ class Task {
       uia?.dispose();
       uia=worker(false,signal);
       const reply=await uia.read({...step,hwnd:target.hwnd,pid:target.pid,point,
-        chrome: /^(?:google )?chrome$/i.test(plan.window)});
-      return reply.point;
+        chrome:this.selector || /^(?:google )?chrome$/i.test(plan.window)});
+      if(reply.missing)return;
+      const all:Control[]=reply.candidates;
+      if(!Array.isArray(all)||!all.length)throw fault('worker');
+      let matches=all;
+      if('label' in step){
+        matches=matching(all,step.label,c=>c.name);
+        if(!matches.length)matches=matching(all,step.label,c=>c.id);
+        if(!matches.length && step.op==='click'){
+          const noun=step.label.replace(/^(?:meu|minha|meus|minhas|este|esta|esse|essa)\s+/i,'');
+          if(noun!==step.label)matches=matching(all,noun,c=>c.name);
+        }
+        if(!matches.length && !point)return;
+        if(point && !matches.length){
+          if(step.op==='type'||tab && all[0].role==='TabItem')throw fault('changed');
+          matches=[all[0]];
+        }
+      }
+      if(step.op==='key' && matches.length!==1)throw fault('unsafe');
+      const index=matches.length===1?0:await this.ask('Qual controle, senhor?',
+        matches.map(c=>(c.name||c.id||'Sem nome')+' · '+c.role+' #'+(all.indexOf(c)+1)));
+      const selected=matches[index];
+      const ready=await uia.read(all.indexOf(selected));
+      await authorizeTarget(step,selected,async detail=>{
+        await this.ask(detail+'\n'+target.title,['Autorizar uma vez']);
+      },!!point);
+      return ready.point;
     };
     try {
-      let coords=plan.visual && !tab?undefined:await prepare();
+      let coords=await prepare();
+      if(!coords&&step.op==='key')throw fault('unsafe');
       let visualCheck:(()=>Promise<void>)|undefined;
       if(!coords){
         const selection=activeGuide(),route=resolveGuideModel(selection)!;
-        await this.view.ask('Posso enviar uma captura desta janela para '+route.provider+' ('+route.model+')?\n'+target.title+' · #'+target.hwnd+'\n'+label,['Autorizar 1 captura']);
+        await this.ask('Posso enviar uma captura desta janela para '+route.provider+' ('+route.model+')?\n'+target.title+' · #'+target.hwnd+'\n'+label,['Autorizar 1 captura']);
         await check();
         show('Localizando pela Visão');
         const question=tab?'Localize o centro da aba “'+step.label+'” na barra de abas. Se houver mais de uma, responda ambiguous.':step.op==='type'?'Localize o campo '+step.label:step.op==='scroll'?'Localize a área de rolagem vertical':
@@ -245,7 +342,7 @@ class Task {
       await cursor.approach();
       if(step.op==='close'){
         await this.monitor.read({op:'armClose'});
-        await this.view.ask('Fechar esta janela? Alterações não salvas podem ser perdidas.\n'+target.title+' · #'+target.hwnd,['Fechar esta janela']);
+        await this.ask('Fechar esta janela? Alterações não salvas podem ser perdidas.\n'+target.title+' · #'+target.hwnd,['Fechar esta janela']);
       }
       await check(coords);
       await visualCheck?.();
@@ -253,10 +350,19 @@ class Task {
       vision.abort();
       show('Conferindo');
       const channel=native?this.monitor:uia!;
-      if (tab && !this.progress.next) await this.monitor.read({op:'selectTab'});
+
+      if(!native)await this.monitor.read({op:'dispatch'});
       report('dispatching');
       const receipt=await channel.read(native?{op:step.op,point:coords}:'dispatch');
-      if(receipt.applied){
+      if(receipt.input){
+        const action=step.op==='scroll'?step.direction:step.op;
+        const sent=await this.monitor.read({op:'input',point:coords,action,key:step.op==='key'?step.key:undefined});
+        if(!sent.applied)throw fault('dispatch');
+        report('applied');
+        cursor.pulse();
+        const result=await channel.read('verify');
+        if(!result.verified)return false;
+      } else if(receipt.applied){
         report('applied');
         if(step.op!=='type')cursor.pulse();
         const result=await channel.read();
@@ -279,11 +385,11 @@ class Task {
 export function registerUiTasks(main:()=>BrowserWindow|null) {
   let active:Task|undefined,previous:Display|undefined;
   const trusted=(e:Electron.IpcMainEvent|Electron.IpcMainInvokeEvent)=>!!main()&&e.senderFrame===main()?.webContents.mainFrame;
-  function finish(task:Task,error?:unknown){
+  function finish(task:Task,error?:unknown,receipt?:UiResult){
     if(active!==task)return 'Tarefa interrompida, senhor.';
     active=undefined;
     previous=task.view;
-    return task.finish(error);
+    return task.finish(error,receipt);
   }
   function stop(){
     if(active)active.cancel.abort(new TaskFault('Tarefa interrompida, senhor.'));
@@ -291,7 +397,7 @@ export function registerUiTasks(main:()=>BrowserWindow|null) {
   ipcMain.on('ui:stop',e=>{if(trusted(e))stop();});
   app.on('before-quit',stop);
   ipcMain.handle('ui:begin',async(e,query)=>{
-    if(!trusted(e)||typeof query!=='string'||!isUiRequest(query)||query.length>900||process.platform!=='win32')return null;
+    if(!trusted(e)||!safeRequest(query)||!desktopRequest(query)||process.platform!=='win32')return null;
     stop();
     if(previous&&!previous.win.isDestroyed())previous.win.destroy();
     const task=active=new Task(main()!,query);
@@ -299,11 +405,22 @@ export function registerUiTasks(main:()=>BrowserWindow|null) {
     try{return await task.begin();}
     catch(err){finish(task,err);return null;}
   });
-  ipcMain.handle('ui:execute',async(e,id,plan)=>{
+  ipcMain.handle('ui:execute',async(e,id,call):Promise<UiResult>=>{
     const task=active;
-    if(!trusted(e)||!task||id!==task.id||task.running)return 'Tarefa interrompida, senhor.';
+    if(!trusted(e)||!task||id!==task.id||task.running)
+      return {ok:false,verified:false,message:'Tarefa interrompida, senhor.'};
     task.running=true;
-    try{await task.run(plan);return finish(task);}
-    catch(error){return finish(task,error);}
+    try{
+      const result=await task.run(call);
+      task.cancel.signal.throwIfAborted();
+      const read=call.name==='ui_list_windows'||call.name==='ui_observe';
+      const terminalRead=call.name==='ui_list_windows' ? /\bjanelas\b/i.test(task.query) :
+        /^(?:observe|inspecione)/i.test(task.query);
+      if(!result.missing && (!read || terminalRead))
+        finish(task,undefined,result);
+      return result;
+    }catch(error){
+      return {ok:false,verified:false,message:finish(task,error)};
+    }finally{task.running=false;}
   });
 }

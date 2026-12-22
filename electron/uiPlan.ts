@@ -1,26 +1,37 @@
 export type UiStep =
   | { op:'activate'|'minimize'|'close' }
+  | { op:'key'; key:string }
   | { op:'scroll'; direction:'up'|'down' }
   | { op:'click'|'locate'; label:string; tab?:boolean }
   | { op:'type'; label:string; text:string };
-export type UiPlan = { window:string; visual:boolean; steps:UiStep[] };
-export const interrupted = (s:string) => /^(?:jarvis[, ]+)?(?:calma|par[ae]r?|interrompa|aguarde|cancel[ae]r?|espere|espera)\b/i.test(s.trim());
-const norm = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim();
-const visual = /\b(?:pela |usando (?:a )?|com (?:a )?|via |por )?(?:visao|rota visual|modo visual|captura da janela|print da janela)\b/g;
-const control = /\b(?:minimiz\w*|ativ[ae]\w*|foqu\w*|focaliz\w*|traga|trazer|rol[ae]\w*|des[cç]a|suba|cliqu\w*|clic[ao]\w*|aperte|acion\w*|pression\w*|digit\w*|preench\w*|selecion\w*|fech\w*|localiz\w*|aponte|mostre|escrev\w*)\b/;
-const denied = /\b(?:envi\w*|send|compr\w*|buy|apag\w*|delet\w*|exclu\w*|remov\w*|purchase|pag[au]\w*|transfer\w*|instal\w*|public\w*|commit|push|senha|password|token|pin|credencial|cartao|admin\w*|terminal|prompt de comando|powershell|cmd|shell|executar comando)\b/;
+export type UiPlan = { window:string; steps:UiStep[] };
+export const norm = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim();
+const control = /\b(?:minimiz\w*|ativ[ae]\w*|foqu\w*|focaliz\w*|traga|trazer|rol[ae]\w*|des[cç]a|suba|cliqu\w*|clic[ao]\w*|toqu\w*|escolh\w*|aperte|acion\w*|pression\w*|tecl\w*|digit\w*|preench\w*|selecion\w*|fech\w*|localiz\w*|aponte|mostre|escrev\w*)\b/;
+const denied = /\b(?:senha|password|token|pin|credencial|cartao|terminal|prompt de comando|powershell|cmd|shell|executar comando)\b/;
+export const keys = ['Enter','Tab','Space','Delete','Backspace','Home','End','PageUp','PageDown','Up','Down','Left','Right'];
+export const stopRequest = /^(?:jarvis[, ]+)?(?:par[ae]r?|interrompa|cancel[ae]r?)(?: a tarefa)?[.!? ]*$/i;
+export const navigation = /^(?:jarvis[, ]+)?(?:pode(?:ria)? )?(?:va|vai|ir|entr[ae]r?|acesse?|naveg\w*|visit\w*)\s+/;
+export function safeRequest(raw:string) {
+  return typeof raw==='string' && raw.length<=900 && !denied.test(norm(raw)) &&
+    !/\b(nao|nunca|talvez|caso|se|ou|exceto|sem)\b/.test(norm(raw)) &&
+    !/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(raw);
+}
 const tabVerb = /\b(?:abr[ae]|abrir|ativ[ae]|va para|mude? para|muda para|troque para|troca para)\s+(?:a )?(?:aba|guia)\b/;
 export function isUiRequest(raw:string) {
   const s = norm(raw);
-  if ((!control.test(s) && !tabVerb.test(s)) || /^(como|por que|explique|o que|sera que|se |quando |nao |nunca )/.test(s)) return false;
-  return /\b(?:janela|botao|controle|campo|aba|guia|barra de pesquisa|barra de busca|menu|rota visual|modo visual)\b/.test(s) ||
-    /^(?:jarvis[, ]+)?(?:minimiz\w*|rol[ae]\w* (?:para |pra )?(?:cima|baixo)|cliqu\w*|clic[ao]\w*)\b/.test(s);
+  if (/^(como|por que|explique|o que|sera que|se |quando |nao |nunca )/.test(s)) return false;
+  if (/^(?:jarvis[, ]+)?(?:liste|mostre|quais sao) (?:as )?janelas\b/.test(s) ||
+      /^(?:observe|inspecione) (?:a |os )?(?:janela|controles|tela)\b/.test(s)) return true;
+  if (navigation.test(s) && !/\b(?:pasta|diretorio)\b/.test(s)) return true;
+  if (!control.test(s) && !tabVerb.test(s)) return false;
+  return /\b(?:janela|botao|controle|campo|link|aba|guia|barra de pesquisa|barra de busca|menu|rota visual|modo visual)\b/.test(s) ||
+    /^(?:jarvis[, ]+)?(?:por favor[, ]+)?(?:(?:voce )?(?:pode(?:ria)?|consegue)|quero que voce|preciso que voce)?\s*(?:minimiz\w*|rol[ae]\w*|desca|suba|cliqu\w*|clic[ao]\w*|selecion\w*|escolh\w*|toque|pression\w*|apert\w*|tecl\w*|digit\w*|aponte|acion\w*)\b/.test(s);
 }
-export const uiInstruction = 'Converta apenas pedidos diretos sobre controles de uma janela em JSON {"window":"trecho literal do título ou vazio para janela atual","steps":[...]}. Ops: {"op":"activate"}, {"op":"minimize"}, {"op":"close"}, {"op":"scroll","direction":"up" ou "down"}, {"op":"click" ou "locate","label":"nome literal"}, {"op":"type","label":"nome literal","text":"trecho literal"}. Uma operação por oração em ordem. Nunca acrescente ações. Se ambíguo ou não solicitado, devolva null. Pedido: ';
 
 const ops:Record<UiStep['op'],RegExp> = {
   minimize:/\bminimiz\w*/, activate:/\b(?:ativ\w*|foqu\w*|focaliz\w*|traga|trazer)\b/,
-  close:/\bfech\w*/, click:/\b(?:cliqu\w*|clic[ao]\w*|aperte|acion\w*|pression\w*|selecion\w*)\b/,
+  close:/\bfech\w*/, click:/\b(?:cliqu\w*|clic[ao]\w*|toqu\w*|escolh\w*|aperte|acion\w*|pression\w*|tecl\w*|selecion\w*|va|vai|entre|acesse)\b/,
+  key:/\b(?:tecl\w*|pression\w*|apert\w*)\b/,
   type:/\b(?:digit\w*|preench\w*|escrev\w*)\b/, scroll:/\b(?:rol[ae]\w*|desca|suba)\b/,
   locate:/\b(?:localiz\w*|aponte|mostre)\b/,
 };
@@ -35,6 +46,8 @@ function windowName(raw:string) {
 }
 function simple(raw:string):UiStep|null {
   const s = norm(raw);
+  const key = keys.find(k=>s.replace(/ na janela .+$/,'').endsWith(' '+k.toLowerCase()));
+  if (key && ops.key.test(s) && !/botao/.test(s)) return {op:'key',key};
   const tab = raw.match(/\b(?:aba|guia)\s+(?:chamada\s+)?["“]?([^"”]+?)["”]?(?:\s+na janela.*|\s+(?:no|do) (?:Google )?Chrome)?$/i);
   if (tab && (ops.click.test(s) || tabVerb.test(s))) return {op:'click',label:tab[1],tab:true};
   const edit = raw.match(/digit\w*\s+["“]?(.+?)["”]?\s+no campo\s+(.+?)(?:\s+na janela.*)?$/i);
@@ -45,6 +58,10 @@ function simple(raw:string):UiStep|null {
   if (ops.scroll.test(s) && /cima|baixo|suba|desca/.test(s)) return {op:'scroll',direction:/cima|suba/.test(s)?'up':'down'};
   const m = raw.match(/(?:bot[aã]o|controle|aba|menu)\s+(?:de\s+)?["“]?([^"”]+?)["”]?(?:\s+na janela.*)?$/i);
   if (m && (ops.click.test(s)||ops.locate.test(s))) return {op:ops.click.test(s)?'click':'locate',label:m[1]};
+  const locate=raw.match(/\b(?:localiz\w*|aponte)\s+(?:(?:o|a|no|na)\s+)?(?:(?:link|item|opção)\s+)?(.+?)(?:\s+na janela.*)?$/i);
+  if(locate)return {op:'locate',label:locate[1]};
+  const direct = raw.match(/\b(?:click|cliqu\w*|clic[ao]\w*|toque|escolh\w*|selecion\w*|acion\w*|apert\w*|pression\w*|vai|v[áa]|entre|acesse)\s+(?:(?:no|na|em|o|a|ao|para o|para a|para)\s+)?(?:(?:link|perfil|item|opção)\s+)?["“]?(.+?)["”]?(?:\s+na janela.*)?$/i);
+  if (direct) return {op:'click',label:direct[1]};
   return null;
 }
 function clean(raw:string) {
@@ -61,8 +78,7 @@ export function literalPlan(raw:string) {
 
 // Both the renderer and the executor validate the proposal against the final utterance.
 export function validatePlan(raw:string, proposal:unknown):UiPlan|null {
-  if (typeof raw!=='string' || raw.length>900 || !isUiRequest(raw) ||
-    denied.test(norm(raw)) || /\b(nao|nunca|talvez|caso|se|ou|exceto|sem)\b|[\r\n]/.test(norm(raw))) return null;
+  if (!safeRequest(raw) || !isUiRequest(raw)) return null;
   const p = proposal as UiPlan;
   const clauses = parts(raw).map(clean);
   if (!p || typeof p.window!=='string'|| p.window.length>100 || !norm(raw).includes(norm(p.window)) ||
@@ -79,6 +95,9 @@ export function validatePlan(raw:string, proposal:unknown):UiPlan|null {
     } else if(step.op==='activate'){
       if(i!==0) return null;
       steps.push({op:'activate'});
+    } else if(step.op==='key'){
+      if (!keys.includes(step.key) || !s.split(/\s+/).includes(step.key.toLowerCase())) return null;
+      steps.push({op:'key',key:step.key});
     } else if(step.op==='scroll'){
       if (step.direction!=='up' && step.direction!=='down') return null;
       if(!(step.direction==='up'?/cima|suba/:/baixo|desca/).test(s)) return null;
@@ -95,5 +114,5 @@ export function validatePlan(raw:string, proposal:unknown):UiPlan|null {
       } else steps.push({op:step.op,label:step.label});
     } else return null;
   }
-  return {window:p.window.trim(),visual:!!norm(raw).match(visual),steps};
+  return {window:p.window.trim(),steps};
 }

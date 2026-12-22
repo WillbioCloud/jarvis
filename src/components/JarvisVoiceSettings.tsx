@@ -183,7 +183,7 @@ function VoiceControls({busy}: {busy: boolean}) {
         onChange={e => void save({requireBiometrics:e.target.checked})} />
       Exigir biometria vocal
     </label>
-    <p className="text-slate-400">Vale a partir da próxima interação. Sem biometria, pedidos privados exigem confirmação no HUD. Seus perfis e amostras são mantidos.</p>
+    <p className="text-slate-400">Vale a partir da próxima interação. Sem biometria, uma sessão iniciada por clique no perfil do proprietário usa memória, histórico e ferramentas. A escuta ambiente e a palavra de ativação continuam restritas. Ações de risco ainda exigem confirmação.</p>
     <label className="block">Escuta e transcrição (STT)
       <select className={field + ' mt-1 w-full'} value={settings.stt}
         onChange={e => void save({stt:e.target.value as VoicePreferences['stt']})}>

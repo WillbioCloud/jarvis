@@ -5,6 +5,8 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "guide:build": "cargo build --locked --release --manifest-path native/window-guide/Cargo.toml",
+    "ui:test": "tsc -p tsconfig.ui.json && node --permission --allow-fs-read=* node_modules/.cache/jarvis-ui/tests/unit/desktopCycle.test.js",
+    "ui:test:windows": "npm run guide:build && tsc -p tsconfig.electron.json --outDir native/window-guide/target/ui-test && electron tests/guide/ui-task.cjs",
     "guide:test:windows": "npm run guide:build && tsc -p tsconfig.electron.json --outDir native/window-guide/target/windows-main && node tests/guide/run-windows.cjs",
     "guide:test": "cargo test --locked --offline --manifest-path native/window-guide/Cargo.toml && tsc -p tsconfig.guide.json && node --permission --allow-fs-read=* native/window-guide/target/spec/tests/unit/windowGuide.test.js",
     "dev": "vite",

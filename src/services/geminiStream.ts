@@ -34,7 +34,9 @@ import { chatHistoryService } from './chatHistoryService';
 import { workingMemory, WorkingMemoryService } from './workingMemory';
 import { commandClauses, verifiedSequence } from './commandSequence';
 import { planDesktop, directDesktop } from './localIntent';
-import { interrupted, isUiRequest, literalPlan, validatePlan, uiInstruction } from '../../electron/uiPlan';
+import { stopRequest } from '../../electron/uiPlan';
+import { desktopRequest, uiTools, webUrl } from '../../electron/uiTools';
+import { DesktopCycle, type DesktopContext } from './desktopCycle';
 import { systemOneClient } from './systemOneClient';
 import { promptComposer } from './persona/promptComposer';
 import { knowledgeBase } from './knowledgeBase';
@@ -570,7 +572,7 @@ export class AudioStreamPlayer {
 export const ALLOWED_ACTION_TOOLS = new Set([
   'set_mode',
   'launch_app',
-  'open_browser',
+  ...uiTools.map(t=>t.name),
   'open_folder',
   'list_folder',
   'list_directory',
@@ -2184,6 +2186,7 @@ export class JarvisStreamService {
     const changed = v !== vaults.active || v === vaults.guest;
     if (changed && typeof window !== 'undefined') window.electronAPI?.dismissLocal?.();
     if (changed) {
+      this.desktop.reset();
       this.sessionEpoch += 1;
       this.setPendingReminderDraft(null);
       backgroundTaskRunner.cancelAllTasks('Pausado por troca de perfil');
@@ -2209,50 +2212,36 @@ export class JarvisStreamService {
 
   }
 
+  private readonly desktop = new DesktopCycle();
+
   private authorizedOwner(voice: boolean) {
     return vaults.active.vault_id === 'owner' && (!voice || (this.isManualVoiceSessionTurn
       ? !this.lastPassiveSpeakerCheck?.ownerEnrolled || this.lastPassiveSpeakerCheck.verified
       : !!this.lastSpeakerVerification?.verified));
   }
 
+  private async openDetectedUrl(value:string,voice:boolean,cb:StreamCallbacks,current:()=>boolean){
+    const api=typeof window!=='undefined'?window.electronAPI:undefined;
+    const url=webUrl(value);
+    if(!api||!url||!current())return 'Não consegui validar o endereço, senhor.';
+    const result=await this.desktop.run('Abra '+url.href,api,this.authorizedOwner(voice),current,cb.onToolCall);
+    return result?.message || 'Não consegui confirmar o endereço no navegador, senhor.';
+  }
+
   private async desktopTurn(query: string, voice: boolean, cb: StreamCallbacks, current: () => boolean) {
     const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
-    if (!api?.localAction) return false;
+    if (!api) return false;
     const owner = this.authorizedOwner(voice);
-    if (api.beginUiTask && api.executeUiTask && isUiRequest(query)) {
-      let reply = 'Essa ação exige o perfil do proprietário, senhor.';
-      if (owner && !interrupted(query)) {
-        try {
-          const id = await api.beginUiTask(query);
-          if (!current()) return true;
-          if (!id) reply = 'Não consegui selecionar a janela. Confira o componente do Windows, senhor.';
-          else {
-            const direct = validatePlan(query,literalPlan(query));
-            let proposal = direct;
-            if ((!direct || direct.steps.length > 1) && api.completeModel && !/senha|password|token|credencial|cartão|\bpin\b/i.test(query)) {
-              try {
-                const res = await api.completeModel({route:'chat',role:'router',maxTokens:350,
-                  messages:[{role:'system',content:uiInstruction},{role:'user',content:query}]});
-                const candidate = validatePlan(query,JSON.parse(res.text || 'null'));
-                if (candidate && (!direct || JSON.stringify(candidate)===JSON.stringify(direct))) proposal=candidate;
-              } catch { /* A literal, validated request can still run offline. */ }
-            }
-            if (!current()) return true;
-            reply = await api.executeUiTask(id,proposal);
-          }
-        } catch {
-          if (!current()) return true;
-          api.stopUiTask?.();
-          reply = 'Não consegui confirmar a ação. Não vou repeti-la, senhor.';
-        }
-      } else if (interrupted(query)) reply = 'Parei, senhor.';
-      if (!current()) return true;
-      cb.onToken?.(reply,reply);
-      cb.onComplete?.(reply,query);
-      if (cb.textOnly) cb.onAudioEnd?.();
-      else await this.speakTextFallback(reply,cb,current);
+    const ui=await this.desktop.run(query,api,owner,current,cb.onToolCall);
+    if(!current())return true;
+    if(ui){
+      cb.onToken?.(ui.message,ui.message);
+      cb.onComplete?.(ui.message,query);
+      if(cb.textOnly)cb.onAudioEnd?.();
+      else await this.speakTextFallback(ui.message,cb,current);
       return true;
     }
+    if(!api.localAction)return false;
     const plan = await planDesktop(query, async instruction => {
       if (!owner || !current() || !api.completeModel) return '';
       const result = await api.completeModel({route:'chat',role:'router',maxTokens:200,
@@ -2269,7 +2258,9 @@ export class JarvisStreamService {
         const result = await api.localAction(plan);
         if (!current()) return true;
         if (!result && ['cancel','review','send'].includes(plan.kind)) return false;
-        message = result?.message || 'A preparação foi interrompida, senhor.';
+        message = result?.ok && result.verified!==true && ['launch_app','open_folder','create_folder','search_files'].includes(plan.kind)
+          ? 'Solicitei a ação, mas não confirmei o resultado, senhor.'
+          : result?.message || 'A preparação foi interrompida, senhor.';
       } catch {
         message = 'Não consegui confirmar a ação no Windows, senhor.';
       }
@@ -2304,7 +2295,7 @@ export class JarvisStreamService {
     let reply = confirmation;
     const action = directDesktop(query);
     const reminder = this.parseReminderIntent(query);
-    if (commandClauses(query).length || isUiRequest(query) || action?.kind === 'send' ||
+    if (commandClauses(query).length || desktopRequest(query) || action?.kind === 'send' ||
         toolRegistry.hasPendingConfirmation() && toolRegistry.isConfirmationAffirmative(query)) {
       reply = confirmation;
     } else if (action?.kind === 'reply') reply = action.message;
@@ -2334,39 +2325,42 @@ export class JarvisStreamService {
   private async runCommandSequence(query: string, voice: boolean, cb: StreamCallbacks) {
     const clauses = commandClauses(query);
     if (!clauses.length) return false;
+    const deadline=Date.now()+110000;
     const current = cb.isCurrent ?? (() => true);
+    const running=()=>current() && Date.now()<deadline;
     const allowed = this.authorizedOwner(voice);
-    const message = allowed ? await verifiedSequence(clauses, current, async clause => {
-      const action = directDesktop(clause);
-      if (action?.kind === 'reply') return {ok:false, message:action.message};
-      if (action && ['launch_app','open_folder','create_folder','search_files'].includes(action.kind)) {
-        return window.electronAPI?.localAction?.(action);
-      }
-      if (/^(?:clique|aperte|pressione|selecione|vai|vá|entre|acesse)\b/i.test(clause)) return null;
-      const tool = await this.detectLocalToolIntent(clause);
-      if (!current() || !tool || !['get_system_time','list_directory','list_notes','list_reminders','search_memory','search_web'].includes(tool.toolName)) return null;
-      const result = await this.executeOsTool(tool.toolName,tool.args,'user');
-      return {ok:result.ok, message:result.message, verified:result.data?.verified === true};
-    }) : 'Para executar essa sequência, confirme o pedido por escrito no HUD do proprietário, senhor.';
+    const ctx:DesktopContext={};
+    const api=typeof window!=='undefined'?window.electronAPI:undefined;
+    const timer=setTimeout(()=>{if(current())api?.stopUiTask?.();},110000);
+    let message:string;
+    try {
+      message = allowed ? await verifiedSequence(clauses, current, async (clause,index) => {
+        if(!running()||!api)return null;
+        ctx.next=clauses[index+1];
+        const ui=await this.desktop.run(clause,api,allowed,running,cb.onToolCall,ctx);
+        if(ui)return ui;
+        const action=directDesktop(clause);
+        if(action?.kind==='reply')return {ok:false,message:action.message};
+        if(action?.kind==='launch_app'){
+          cb.onToolCall?.('launch_app',{appName:action.appName});
+          if(!running())return null;
+          ctx.chrome=/^(?:google )?chrome$/i.test(action.appName);
+          ctx.profile=undefined;
+          const result=await this.executeOsTool('launch_app',{appName:action.appName},'user');
+          return {ok:result.ok,verified:result.data?.verified,message:result.message};
+        }
+        if(action && ['open_folder','create_folder','search_files'].includes(action.kind))return api.localAction?.(action);
+        const tool=await this.detectLocalToolIntent(clause);
+        if(!running()||!tool||!['get_system_time','list_directory','list_notes','list_reminders','search_memory','search_web','read_file'].includes(tool.toolName))return null;
+        const result=await this.executeOsTool(tool.toolName,tool.args,'user');
+        return {ok:result.ok,message:result.message,verified:result.data?.verified===true};
+      },true) : 'Para executar essa sequência, confirme o pedido por escrito no HUD do proprietário, senhor.';
+    } finally {clearTimeout(timer);}
     if (!current()) return true;
     cb.onToken?.(message,message);
     cb.onComplete?.(message,query);
     if (cb.textOnly) cb.onAudioEnd?.();
     else await this.speakTextFallback(message,cb,current);
-    return true;
-  }
-
-  private async directButton(query: string, voice: boolean, cb: StreamCallbacks) {
-    const turn = this.turnId;
-    const parts = query.trim().match(/^(?:jarvis[, ]+)?clique no bot[aã]o (.{1,100}?) na janela (.{1,100}?)[.!]?$/i);
-    if (!parts) return false;
-    const owner = vaults.active.vault_id === 'owner' && (!voice || this.lastSpeakerVerification?.verified);
-    const reply = owner ? await window.electronAPI?.invokeButton?.(parts[1],parts[2]) || 'Controle indisponível, senhor.'
-      : 'Este comando exige o perfil principal, senhor.';
-    if (this.turnId !== turn) return true;
-    cb.onToken?.(reply,reply);
-    cb.onComplete?.(reply,query);
-    await this.speakTextFallback(reply,cb);
     return true;
   }
 
@@ -5688,7 +5682,7 @@ export class JarvisStreamService {
     const chatBridgeOutcome = isSystemMessage ? 'none' : await this.handleHudChatBridgeTurn(prompt, cb, isCurrent, orb);
     if (!isCurrent() || chatBridgeOutcome === 'handled') return;
     if (!isSystemMessage && chatBridgeOutcome === 'none' &&
-        (await this.desktopTurn(prompt,false,cb,isCurrent) || await this.directButton(prompt,false,cb))) return;
+        await this.desktopTurn(prompt,false,cb,isCurrent)) return;
     if (!isSystemMessage && toolRegistry.hasPendingConfirmation()) {
       if (toolRegistry.isConfirmationAffirmative(prompt)) {
         const outcome = await toolRegistry.executePendingConfirmation({
@@ -5925,6 +5919,11 @@ export class JarvisStreamService {
       cb.onComplete?.(msg, this.currentQuery);
     };
 
+    if (localTool?.toolName==='open_browser') {
+      await finishTextDirect(await this.openDetectedUrl(localTool.args.url,false,cb,isCurrent));
+      return;
+    }
+
     // FASE 1: buscas e consultas (sem anúncio automático em search_web/search_memory para evitar colisão de TTS)
     if (
       localTool?.toolName === 'search_web' ||
@@ -5940,19 +5939,14 @@ export class JarvisStreamService {
       if (isLinkRequest) {
         // Abrir no Chrome em vez de trazer resposta
         const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-        await window.electronAPI?.openBrowser(searchUrl);
-        const msg = `Janela do Google Chrome aberta com a pesquisa sobre "${query}", senhor.`;
+        const msg = await this.openDetectedUrl(searchUrl,false,cb,isCurrent);
         this.toolContext = '';
         await finishTextDirect(msg);
         return;
       }
 
       if (localTool.toolName !== 'search_web' && localTool.toolName !== 'search_memory') {
-        const introMsg = localTool?.toolName === 'search_images'
-          ? 'Vou buscar imagens para o senhor.'
-          : (localTool?.toolName === 'list_directory' || localTool?.toolName === 'list_folder')
-          ? 'Vou verificar os arquivos e pastas para o senhor.'
-          : 'Vou escanear os projetos do workspace para o senhor.';
+        const introMsg = 'Vou fazer.';
         cb.onToken?.(introMsg, introMsg);
         // CRÍTICO: NÃO passar onAudioEnd — só o início. Caso contrário o término do intro
         // dispara onAudioEnd do turno principal e mata a fala real que está começando.
@@ -6607,7 +6601,7 @@ export class JarvisStreamService {
       },
       onComplete: (fullText, userQuery) => {
         if (!isCurrent()) return;
-        if (requireBiometrics && isManualSession && userQuery && fullText) {
+        if (isManualSession && (requireBiometrics || voiceProfile.vault_id==='owner') && userQuery && fullText) {
           this.recordEphemeralExchange(userQuery, fullText);
         }
         callbacks.onComplete?.(fullText, userQuery);
@@ -6629,8 +6623,11 @@ export class JarvisStreamService {
     if (preferences === null) { cb.onError?.('Não consegui conferir as preferências de voz.'); return; }
     requireBiometrics = preferences?.requireBiometrics !== false;
     const isLocalOnly = isManualSession ? !preferences || preferences.stt === 'local' : Boolean(wake?.localOnly);
+    const manualOwner=!requireBiometrics && isManualSession && voiceProfile.vault_id==='owner';
     if (!requireBiometrics) {
-      this.lastSpeakerVerification = {verified:false,role:'guest',speaker:'Visitante'};
+      this.lastSpeakerVerification = manualOwner
+        ? {verified:true,role:'owner',speaker:voiceProfile.name}
+        : {verified:false,role:'guest',speaker:'Visitante'};
       this.lastAudioBuffer = undefined;
       this.currentQuery = '';
       this.pendingSpeakerOnboarding = null;
@@ -6746,17 +6743,24 @@ export class JarvisStreamService {
     callbacks.onTranscriptDetected?.(merged);
     console.log(`[Acumulo] Segmentos combinados: ${merged.length} chars`);
     if (!isCurrent()) return;
-    if (!requireBiometrics) {
+    if (stopRequest.test(merged)) {
+      this.desktop.reset();
+      this.segments=[];
+      cb.onComplete?.('Parei, senhor.');
+      cb.onAudioEnd?.();
+      return;
+    }
+    if (!requireBiometrics && !manualOwner) {
       this.segments = [];
       try { await this.unverifiedVoice(merged, cb, isCurrent); }
       catch { if (isCurrent()) cb.onError?.('Não consegui confirmar o resultado, senhor.'); }
       return;
     }
-    if (await this.openFirstOwner(merged, cb)) return;
+    if (requireBiometrics && await this.openFirstOwner(merged, cb)) return;
     if (!isCurrent()) return;
     if (isManualSession) {
       const explicit = parseOrbNote(merged)?.durable;
-      const authorized = explicit && vaults.active === vaults.items[0] && await this.verifyOwnerForPreference();
+      const authorized = explicit && vaults.active === vaults.items[0] && (manualOwner || await this.verifyOwnerForPreference());
       if (!isCurrent()) return;
       this.orbMemory.remember(merged, authorized);
       if (explicit) {
@@ -6769,7 +6773,7 @@ export class JarvisStreamService {
     }
     const style = requestedFormality(merged);
     if (style && vaults.active === vaults.items[0]) {
-      const verified = isManualSession ? await this.verifyOwnerForPreference() : this.lastSpeakerVerification?.verified;
+      const verified = isManualSession ? manualOwner || await this.verifyOwnerForPreference() : this.lastSpeakerVerification?.verified;
       if (!isCurrent()) return;
       if (verified) updateFormality(style);
       else {
@@ -6869,7 +6873,7 @@ export class JarvisStreamService {
     if (await this.runCommandSequence(merged,true,cb)) { if (isCurrent()) this.segments=[]; return; }
     const audioChatBridgeOutcome = await this.handleHudChatBridgeTurn(merged, cb, isCurrent, isManualSession || this.orbChannel, true);
     if (!isCurrent() || audioChatBridgeOutcome === 'handled' || (audioChatBridgeOutcome === 'none' &&
-        (await this.desktopTurn(merged,true,cb,isCurrent) || !isCurrent() || await this.directButton(merged,true,cb)))) {
+        await this.desktopTurn(merged,true,cb,isCurrent))) {
       if (isCurrent()) this.segments=[];
       return;
     }
@@ -7124,6 +7128,11 @@ export class JarvisStreamService {
       this.segments = [];
     };
 
+    if (localTool?.toolName==='open_browser') {
+      await finishAudioDirect(await this.openDetectedUrl(localTool.args.url,true,cb,isCurrent));
+      return;
+    }
+
     // FASE 1: buscas e consultas (sem anúncio automático em search_web/search_memory para evitar colisão de TTS)
     if (
       localTool?.toolName === 'search_web' ||
@@ -7139,19 +7148,14 @@ export class JarvisStreamService {
       if (isLinkRequest) {
         // Abrir no Chrome em vez de trazer resposta
         const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-        await window.electronAPI?.openBrowser(searchUrl);
-        const msg = `Janela do Google Chrome aberta com a pesquisa sobre "${query}", senhor.`;
+        const msg = await this.openDetectedUrl(searchUrl,true,cb,isCurrent);
         this.toolContext = '';
         await finishAudioDirect(msg);
         return;
       }
 
       if (localTool.toolName !== 'search_web' && localTool.toolName !== 'search_memory') {
-        const introMsg = localTool?.toolName === 'search_images'
-          ? 'Vou buscar imagens para o senhor.'
-          : (localTool?.toolName === 'list_directory' || localTool?.toolName === 'list_folder')
-          ? 'Vou verificar os arquivos e pastas para o senhor.'
-          : 'Vou escanear os projetos do workspace para o senhor.';
+        const introMsg = 'Vou fazer.';
         cb.onToken?.(introMsg, introMsg);
         // CRÍTICO: NÃO passar onAudioEnd — só o início. Caso contrário o término do intro
         // dispara onAudioEnd do turno principal e mata a fala real que está começando.

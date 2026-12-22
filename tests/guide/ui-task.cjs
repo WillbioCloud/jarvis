@@ -19,7 +19,7 @@ Add-Type -AssemblyName PresentationFramework
 $f=New-Object Windows.Window
 $f.Title=$env:TEST_NAME
 $f.Width=560
-$f.Height=320
+$f.Height=440
 $f.WindowStartupLocation='CenterScreen'
 $panel=New-Object Windows.Controls.StackPanel
 $f.Content=$panel
@@ -36,11 +36,25 @@ foreach ($name in @('Geral','Detalhes')) {
   $tabs.Items.Add($tab)|Out-Null
 }
 $panel.Children.Add($tabs)|Out-Null
+$status=New-Object Windows.Controls.TextBlock
+$status.Text='Pronto'
+$panel.Children.Add($status)|Out-Null
+$button=New-Object Windows.Controls.Button
+$button.Content='Marcar'
+$button.Add_Click({$status.Text='Marcado';$f.Title=$env:TEST_NAME+' - marcado';[Console]::WriteLine('button')})
+$panel.Children.Add($button)|Out-Null
+$link=New-Object Windows.Documents.Hyperlink
+$link.Inlines.Add('Detalhar') | Out-Null
+[Windows.Automation.AutomationProperties]::SetName($link,'Detalhar')
+$link.Add_Click({$status.Text='Detalhado';$f.Title=$env:TEST_NAME+' - detalhado';[Console]::WriteLine('link')})
+$hostBlock=New-Object Windows.Controls.TextBlock
+$hostBlock.Inlines.Add($link) | Out-Null
+$panel.Children.Add($hostBlock)|Out-Null
 $t.Add_TextChanged({[Console]::WriteLine('value='+$t.Text)})
 $tabs.Add_SelectionChanged({if($tabs.SelectedIndex -eq 1){[Console]::WriteLine('selected')}})
 $f.Add_StateChanged({if ($f.WindowState -eq 'Minimized') {[Console]::WriteLine('minimized')}})
 $timer=New-Object Windows.Threading.DispatcherTimer
-$timer.Interval=[TimeSpan]::FromSeconds(35)
+$timer.Interval=[TimeSpan]::FromSeconds(75)
 $timer.Add_Tick({$f.Close()})
 $timer.Start()
 $f.Show()
@@ -51,6 +65,19 @@ $f.Activate()|Out-Null
 $f.Add_Closed({[Windows.Threading.Dispatcher]::ExitAllFrames()})
 [Windows.Threading.Dispatcher]::Run()
 `;
+async function request(main,q){
+  const {literalPlan,validatePlan}=require(path.join(out,'uiPlan.js'));
+  const {stepCall}=require(path.join(out,'uiTools.js'));
+  const plan=validatePlan(q,literalPlan(q));
+  assert(plan && plan.window===title && plan.steps.length===1);
+  const js=code=>main.webContents.executeJavaScript(code);
+  const id=await js('window.electronAPI.beginUiTask('+JSON.stringify(q)+')');
+  assert(id);
+  for(const call of [{name:'ui_list_windows',args:{}},{name:'ui_observe',args:{window:title}},stepCall(plan.steps[0],title)]){
+    const r=await js('window.electronAPI.executeUiTask('+JSON.stringify(id)+','+JSON.stringify(call)+')');
+    assert(r.ok && r.verified,r.message);
+  }
+}
 async function run(){
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,cb)=>cb({cancel:true}));
   const main=new BrowserWindow({show:false,width:460,height:56,x:12,y:20,webPreferences:{preload:path.join(out,'preload.js')}});
@@ -83,7 +110,6 @@ async function run(){
     };
   });
   require(path.join(out,'uiTask.js')).registerUiTasks(()=>main);
-  const {literalPlan,validatePlan}=require(path.join(out,'uiPlan.js'));
   if(process.argv.includes('--chrome')) return chromeSequence(main,arrows);
   fixture=spawn('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:true,env:{...process.env,TEST_NAME:title}});
   let output='';
@@ -92,28 +118,21 @@ async function run(){
   for(let i=0; i<60&&!output.includes('ready');i++)await wait(100);
   assert(output.includes('ready'));
   await wait(500);
-  const js=code=>main.webContents.executeJavaScript(code);
-  const request=async(q)=>{
-    const plan=validatePlan(q,literalPlan(q));
-    assert(plan && plan.window===title);
-    const id=await js('window.electronAPI.beginUiTask('+JSON.stringify(q)+')');
-    assert(id);
-    const result=await js('window.electronAPI.executeUiTask('+JSON.stringify(id)+','+JSON.stringify(plan)+')');
-    console.log(result, output);
-    return result;
-  };
-  const controls='Digite teste no campo Pesquisa na janela '+title+' e selecione a aba Detalhes';
-  if(process.argv.includes('--cursor-only')){
-    assert.match(await request(controls),/verifiquei as 2/);
-    assert.deepEqual(output.trim().split(/\r?\n/),['ready','value=t','value=te','value=tes','value=test','value=teste','selected']);
-    assert.deepEqual(arrows.map(a=>a.pulses),[0,1]);
-    assert(arrows.every(a=>a.shown && a.svg && new Set(a.positions).size>1));
-    console.log('PASS cursor visível em dois alvos, pulso apenas na seleção');
-    return;
-  }
-  const q=controls+' e minimize a janela';
-  assert.match(await request(q),/verifiquei as 3/);
-  assert.deepEqual(output.trim().split(/\r?\n/),['ready','value=t','value=te','value=tes','value=test','value=teste','selected','minimized']);
+  const act=verb=>request(main,verb+' na janela '+title);
+  await act('Digite teste no campo Pesquisa');
+  await act('Selecione a aba Detalhes');
+  const expected=['ready','value=t','value=te','value=tes','value=test','value=teste','selected'];
+  assert.deepEqual(output.trim().split(/\r?\n/),expected);
+  assert.deepEqual(arrows.map(a=>a.pulses),[0,1]);
+  assert(arrows.every(a=>a.shown && a.svg && new Set(a.positions).size>1));
+  if(process.argv.includes('--cursor-only'))return;
+  await act('Clique no botão Marcar');
+  assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button']);
+  await act('Clique no link Detalhar');
+  assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button','link']);
+  await request(main,'Minimize a janela '+title);
+  assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button','link','minimized']);
+  console.log('PASS UIA · botão e link alteraram o estado da janela');
 }
 async function chromeSequence(main,arrows) {
   const fs=require('node:fs');
@@ -164,11 +183,7 @@ async function chromeSequence(main,arrows) {
     const q='Selecione a aba '+other+' na janela '+title;
     const plan=validatePlan(q,literalPlan(q));
     assert(plan?.steps[0].tab && plan.window===title);
-    const id=await js('window.electronAPI.beginUiTask('+JSON.stringify(q)+')');
-    assert(id);
-    const result=await js('window.electronAPI.executeUiTask('+JSON.stringify(id)+','+JSON.stringify(plan)+')');
-    console.log(result);
-    assert.match(result,/verifiquei a ação/);
+    await request(main,q);
     assert(activeTitle().includes(title+' '+other));
     assert.deepEqual(arrows.map(a=>a.pulses),[0,0,1]);
     assert(arrows.every(a=>a.shown && new Set(a.positions).size>1));

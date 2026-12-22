@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeName, realDirectory } from './localFiles';
+import {webUrl} from './uiTools';
 import type { LocalResult } from './localTypes';
 
 export type CatalogApp = { name: string; id: string; target: string; args?: string };
@@ -26,7 +27,7 @@ Add-Type -Namespace Jarvis -Name Opened -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr context);
 '@
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase')
 [void][Jarvis.Opened]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $folder=$env:JARVIS_KIND -eq 'folder'
 if ($folder) { $shell=New-Object -ComObject Shell.Application }
@@ -43,16 +44,20 @@ do {
         if ($view.HWND -eq $h.ToInt64()) { $view.Document.Folder.Self.Path }
       })
       if ($paths.Count -ne 1 -or $paths[0] -ine $env:JARVIS_EXPECTED) {continue}
+    } elseif ($env:JARVIS_KIND -eq 'app') {
+      if ((Get-Process -Id $ui.Current.ProcessId).Path -ine $env:JARVIS_EXPECTED) {continue}
     } else {
       if ($ui.Current.ClassName -ne 'Chrome_WidgetWin_1') {continue}
       [uint32]$ownerId=0
       [void][Jarvis.Opened]::GetWindowThreadProcessId($h,[ref]$ownerId)
       if ((Get-Process -Id $ownerId).Path -ine $env:JARVIS_EXPECTED) {continue}
-      # A profile chooser also belongs to chrome.exe. Require a visible browser tab.
+      # A profile chooser is also a verified Chrome window (before profile selection).
       $type=[System.Windows.Automation.AutomationElement]::ControlTypeProperty
       $tab=New-Object System.Windows.Automation.PropertyCondition($type,[System.Windows.Automation.ControlType]::TabItem)
       $item=$ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$tab)
-      if (!$item -or $item.Current.IsOffscreen) {continue}
+      if (!$item -or $item.Current.IsOffscreen) {
+        if ($ui.Current.Name -notmatch 'Quem está usando|Who.s using|Escolh(er|a) (um |o )?perfil|Choose a profile') {continue}
+      }
     }
     $r=$ui.Current.BoundingRectangle
     if ($ui.Current.IsOffscreen -or $r.Width -lt 100 -or $r.Height -lt 100 -or $h -ne [Jarvis.Opened]::GetForegroundWindow()) {continue}
@@ -62,7 +67,7 @@ do {
 } while ($watch.ElapsedMilliseconds -lt 5500)
 `;
 
-export async function confirmOpened(kind:'folder'|'chrome', expected:string) {
+export async function confirmOpened(kind:'folder'|'chrome'|'app', expected:string) {
   const controller = new AbortController();
   try {
     const raw = await windows(openedWindow, {JARVIS_KIND:kind, JARVIS_EXPECTED:expected});
@@ -133,8 +138,8 @@ public static class JarvisActivation {
 [JarvisActivation]::Open($env:JARVIS_APPID)
 `;
 
-export async function startCatalogApp(app: CatalogApp, prompt = false) {
-  // Chrome registra a origem do atalho. Descartamos esse marcador e iniciamos sem argumentos.
+export async function startCatalogApp(app: CatalogApp, prompt = false, navigation?:{profile?:string;url?:string;signal:AbortSignal}) {
+  // Descarte argumentos do atalho. Somente a navegação validada fornece parâmetros.
   const chrome = /^chrome\.exe$/i.test(path.basename(app.target));
   const shortcutMarker = chrome && app.id === 'Chrome' && app.args === '--source-shortcut-location=start-menu';
   if ((app.args && !shortcutMarker) || [app.name, app.id, path.basename(app.target)].some(x => forbidden.test(normalizeName(x)))) throw Error();
@@ -152,8 +157,18 @@ export async function startCatalogApp(app: CatalogApp, prompt = false) {
   const publisher = await windows(validateSignature, { JARVIS_EXE: target });
   if (!publisher || (chrome && !/^CN=Google LLC,/i.test(publisher)) || (prompt && (!/^CN=Google LLC,/i.test(publisher) ||
       app.id !== 'electron.app.Antigravity' || !/^antigravity\.exe$/i.test(path.basename(target))))) throw Error();
+  const args:string[]=[];
+  if(navigation){
+    if(!chrome || (navigation.url ? !webUrl(navigation.url) : !navigation.profile))throw Error();
+    if(navigation.profile){
+      if(!/^(?:Default|Profile [0-9]+)$/.test(navigation.profile))throw Error();
+      args.push('--profile-directory='+navigation.profile);
+    }
+    if(navigation.url)args.push(navigation.url);
+    navigation.signal.throwIfAborted();
+  }
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(target, [], { shell: false, stdio: 'ignore', detached: true,
+    const child = spawn(target, args, { shell: false, stdio: 'ignore', detached: true,
       cwd: path.dirname(target), windowsHide: false });
     child.once('error', reject);
     child.once('spawn', () => { child.unref(); resolve(); });
@@ -178,6 +193,10 @@ export async function openInstalled(name: string, prompt = false, list = catalog
       if (!await confirmOpened('chrome', app.target))
         return rejected('Solicitei a abertura, mas não consegui confirmar a janela do Chrome em primeiro plano, senhor.');
       return {ok:true, verified:true, message:'O Chrome está aberto em primeiro plano, senhor.'};
+    }
+    if(!prompt && start===startCatalogApp && app.target){
+      if(!await confirmOpened('app',app.target))return rejected('Não consegui confirmar o aplicativo em primeiro plano, senhor.');
+      return {ok:true,verified:true,message:'O aplicativo está em primeiro plano, senhor.'};
     }
     return { ok: true, message: 'O Windows iniciou o aplicativo, senhor.', target: prompt ? app.target : undefined };
   } catch { return rejected('O Windows não confirmou uma inicialização segura desse aplicativo, senhor.'); }
@@ -244,4 +263,92 @@ export async function populateComposer(target: string, draft: string, signal: Ab
     if (raw && !signal.aborted) return JSON.parse(raw);
   } catch { /* No retry: a timeout may have occurred after SetValue. */ }
   return { inserted: false };
+}
+
+// Only the main process reads Local State. Never send account metadata or
+// command line arguments from this file to a provider.
+export function chromeProfiles(data:unknown){
+  const cache=(data as {profile?:{info_cache?:Record<string,{name?:unknown}>}})?.profile?.info_cache;
+  return Object.entries(cache??{}).flatMap(([directory,entry])=>
+    /^(?:Default|Profile [0-9]+)$/.test(directory) && typeof entry?.name==='string' && entry.name.trim()
+      ? [{directory,name:entry.name.trim()}]:[]);
+}
+export async function readChromeProfiles(){
+  if(!process.env.LOCALAPPDATA)return [];
+  try {
+    const file=path.join(process.env.LOCALAPPDATA,'Google','Chrome','User Data','Local State');
+    return chromeProfiles(JSON.parse(await fs.promises.readFile(file,'utf8')));
+  }catch{return [];}
+}
+
+// Read only browser chrome, never a web page's own "address" edit control.
+const addressBar=String.raw`
+Add-Type -AssemblyName @('UIAutomationClient','UIAutomationTypes','WindowsBase')
+Add-Type -Namespace Jarvis -Name Browser -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+'@
+$clock=[Diagnostics.Stopwatch]::StartNew()
+do {
+  Start-Sleep -Milliseconds 160
+  $h=[Jarvis.Browser]::GetForegroundWindow()
+  try {
+    $win=[System.Windows.Automation.AutomationElement]::FromHandle($h)
+    $process=Get-Process -Id $win.Current.ProcessId
+    if ($process.ProcessName -notin 'chrome','msedge','firefox' -or
+      ($env:JARVIS_EXE -and $process.Path -ine $env:JARVIS_EXE)) {continue}
+    $type=[System.Windows.Automation.AutomationElement]::ControlTypeProperty
+    if ($env:JARVIS_PROFILE) {
+      $button=[System.Windows.Automation.PropertyCondition]::new($type,[System.Windows.Automation.ControlType]::Button)
+      $pattern='(?i)(?:^|[ (])'+[regex]::Escape($env:JARVIS_PROFILE)+'(?:$|[ )])'
+      $profile=@($win.FindAll([System.Windows.Automation.TreeScope]::Descendants,$button) | Where-Object {
+        !$_.Current.IsOffscreen -and $_.Current.Name -match $pattern -and
+        $_.Current.BoundingRectangle.Top -lt $win.Current.BoundingRectangle.Top+170 -and
+        ($_.Current.AutomationId -match 'profile|avatar' -or $_.Current.Name -match 'perfil|profile')
+      })
+      if ($profile.Count -ne 1) {continue}
+      if (!$env:JARVIS_URL -and $h -eq [Jarvis.Browser]::GetForegroundWindow()) {'verified';exit}
+    }
+    $condition=[System.Windows.Automation.PropertyCondition]::new($type,[System.Windows.Automation.ControlType]::Edit)
+    $edits=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+    foreach ($e in $edits) {
+      if ($e.Current.IsPassword -or $e.Current.IsOffscreen -or
+          ($e.Current.AutomationId -notmatch '^(addressEditBox|urlbar-input|OmniboxViewViews)$' -and
+           $e.Current.Name -notmatch '^(Barra de endereços|Address and search bar|Search or enter address)')) {continue}
+      $walk=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+      $node=$walk.GetParent($e)
+      while ($node -and $node.Current.ControlType -ne [System.Windows.Automation.ControlType]::Document -and
+             ![System.Windows.Automation.Automation]::Compare($node,$win)) {$node=$walk.GetParent($node)}
+      if (!$node -or ![System.Windows.Automation.Automation]::Compare($node,$win)) {continue}
+      $value=$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+      if (!$value -or $e.Current.HasKeyboardFocus) {continue}
+      if ($value -notmatch '^https?://') {$value='https://'+$value}
+      $actual=[Uri]$value
+      $expected=[Uri]$env:JARVIS_URL
+      if ($actual.Scheme -eq $expected.Scheme -and $actual.Port -eq $expected.Port -and
+          ($actual.Host -replace '^www\.','') -eq ($expected.Host -replace '^www\.','') -and
+          $actual.AbsolutePath.TrimEnd('/') -ceq $expected.AbsolutePath.TrimEnd('/') -and
+          $actual.Query -ceq $expected.Query -and $actual.Fragment -ceq $expected.Fragment -and
+          $h -eq [Jarvis.Browser]::GetForegroundWindow()) { 'verified';exit }
+    }
+  } catch {continue}
+} while ($clock.ElapsedMilliseconds -lt 6500)
+`;
+
+export async function navigateBrowser(url:string|undefined,profile:string|undefined,signal:AbortSignal,chrome=false){
+  let target='';
+  const selected=profile?(await readChromeProfiles()).find(p=>p.directory===profile):undefined;
+  if(profile && !selected)return false;
+  if(profile || chrome){
+    const apps=(await catalog()).filter(a=>/^chrome\.exe$/i.test(path.basename(a.target)));
+    const app=apps.find(a=>a.id==='Chrome')??(apps.length===1?apps[0]:undefined);
+    if(!app)return false;
+    target=app.target;
+    await startCatalogApp(app,false,{profile,url,signal});
+  }else{
+    if(!url)return false;
+    const {open_browser}=await import('./tools');
+    signal.throwIfAborted();
+    if(!(await open_browser(url)).success)return false;
+  }
+  return (await windows(addressBar,{JARVIS_EXE:target,JARVIS_URL:url??'',JARVIS_PROFILE:selected?.name??''},signal))==='verified';
 }
