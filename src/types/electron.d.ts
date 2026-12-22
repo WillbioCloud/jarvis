@@ -93,7 +93,7 @@ export interface ElectronAPI {
   executeUiTask?: (id:string,plan:unknown) => Promise<string>;
   stopUiTask?: () => void;
   openWindowGuide?: (vaultId: string) => void;
-  hudRuntime?: () => Promise<{ stt: string; vision: string; fallback?: string }>;
+  hudRuntime?: () => Promise<{ stt: string; tts?: string; vision: string; fallback?: string }>;
   noteTitles?: () => Promise<{ id: string; title: string }[]>;
   getWindowGuideModel?: (vaultId?: string) => Promise<{ provider: string; model: string; observed?: {vaultId: string; provider: string; model: string} } | null>;
   onWindowGuideModelChange?: (callback: (info: { provider: string; model: string }) => void) => () => void;
@@ -207,9 +207,13 @@ export interface ElectronAPI {
     summaryText: string | null;
     clusters: any[];
   }>;
+  approveVoiceLocal?: (request: string) => Promise<boolean>;
+  voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings>;
+  saveVoicePreferences?: (patch: Partial<import('../../electron/voicePreferences').VoicePreferences>) =>
+    Promise<import('../../electron/voicePreferences').VoiceSettings>;
   voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
   localAction?: (action: import('../../electron/localTypes').LocalAction | {kind:'review'|'cancel'|'send'}) =>
-    Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'> | null>;
+    Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'|'verified'> | null>;
   dismissLocal?: () => void;
   invokeButton?: (label:string,title:string) => Promise<string>;
   checkWhisper?: () => Promise<string>;

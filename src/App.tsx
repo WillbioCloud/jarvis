@@ -1132,6 +1132,7 @@ export default function App() {
       setTimeout(async () => {
         try {
         await startupMemory.ready;
+        if ((await window.electronAPI?.voicePreferences?.())?.requireBiometrics === false) return;
         const status = await window.electronAPI?.voiceStatus?.();
         if (!status || !startupMemory.isLoaded) return;
         const owner = status.profiles.find(p=>p.id==='owner');

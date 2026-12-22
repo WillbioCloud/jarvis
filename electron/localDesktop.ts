@@ -187,7 +187,7 @@ export function registerLocalDesktop(getMain: () => BrowserWindow | null) {
     switch (action.kind) {
       case 'launch_app': {
         const r = await launch_app(action.appName,'user');
-        result = {ok:r.success, message:r.message || r.error || 'Não consegui iniciar o aplicativo, senhor.', choices:r.data?.choices};
+        result = {ok:r.success, verified:r.data?.verified, message:r.message || r.error || 'Não consegui iniciar o aplicativo, senhor.', choices:r.data?.choices};
         break;
       }
       case 'search_files': case 'create_folder': case 'open_folder':
@@ -196,6 +196,6 @@ export function registerLocalDesktop(getMain: () => BrowserWindow | null) {
       default: return null;
     }
     if (result.items?.length || result.choices?.length) await show(result.message, undefined, result);
-    return {ok:result.ok, message:result.message};
+    return {ok:result.ok, verified:result.verified, message:result.message};
   });
 }

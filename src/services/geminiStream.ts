@@ -32,6 +32,7 @@ import { VoiceRecorder, voiceRecorder, convertBlobTo16kWav } from './voiceRecord
 import { memoryCompressor } from './memoryCompressor';
 import { chatHistoryService } from './chatHistoryService';
 import { workingMemory, WorkingMemoryService } from './workingMemory';
+import { commandClauses, verifiedSequence } from './commandSequence';
 import { planDesktop, directDesktop } from './localIntent';
 import { interrupted, isUiRequest, literalPlan, validatePlan, uiInstruction } from '../../electron/uiPlan';
 import { systemOneClient } from './systemOneClient';
@@ -2281,48 +2282,77 @@ export class JarvisStreamService {
     return true;
   }
 
+  private mergeActions(streamed: ExtractedActionTagsResult['actions'], final: ExtractedActionTagsResult['actions']) {
+    const seen = new Set(streamed.map(a => JSON.stringify([a.toolName,a.args])));
+    return [...streamed,...final.filter(a => !seen.has(JSON.stringify([a.toolName,a.args])))];
+  }
+
+  private modelSequence(actions: ExtractedActionTagsResult['actions'], cb: StreamCallbacks, current: () => boolean) {
+    return verifiedSequence(actions.map(a => this.formatFriendlyToolName(a.toolName)),current,async (_,index) => {
+      const {toolName,args} = actions[index];
+      cb.onToolCall?.(toolName,args);
+      const result = await this.executeOsTool(toolName,args);
+      return {ok:result.ok, verified:result.data?.verified === true, message:result.message};
+    });
+  }
+
+  // No owner history, memory, pending confirmations or tool-enabled model in this path.
+  private async unverifiedVoice(query: string, cb: StreamCallbacks, current: () => boolean) {
+    const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+    const ownerProfile = vaults.active.vault_id === 'owner';
+    const confirmation = 'Confirme esse pedido por escrito no HUD do proprietário, senhor.';
+    let reply = confirmation;
+    const action = directDesktop(query);
+    const reminder = this.parseReminderIntent(query);
+    if (commandClauses(query).length || isUiRequest(query) || action?.kind === 'send' ||
+        toolRegistry.hasPendingConfirmation() && toolRegistry.isConfirmationAffirmative(query)) {
+      reply = confirmation;
+    } else if (action?.kind === 'reply') reply = action.message;
+    else if (action) {
+      if (action.kind === 'cancel' || (ownerProfile && await api?.approveVoiceLocal?.(query))) {
+        if (!current() || (action.kind !== 'cancel' && vaults.active.vault_id !== 'owner')) return;
+        reply = (await api?.localAction?.(action))?.message || 'Não consegui confirmar a ação, senhor.';
+      }
+    } else if (reminder) {
+      const result = await this.executeOsTool('set_reminder', {...reminder}, 'user');
+      reply = result.message;
+    } else if (/^(?:jarvis[, ]+)?(?:que horas?(?: são)?|qual (?:é )?a hora|horas?|hora certa)[?!. ]*$/i.test(query)) {
+      reply = this.formatSpokenTime();
+    } else if (!/\b(?:minh[ao]s?|meus?|agenda|compromissos?|notas?|arquivos?|pastas?|mem[oó]ria|histórico|senha|perfil|biometria|grafo|hud|lembretes?|captur[ae]|salv[ae]|apag[ae]|exclu[ai]|envi[ae]|abr[ae]|execut[ae]|commit|push|confirmo|autorizo)\b/i.test(query)) {
+      const response = await api?.completeModel?.({route:'chat',role:'fast',maxTokens:500,messages:[
+        {role:'system',content:'Você é Jarvis. Converse em português, com precisão e cordialidade. Trate o interlocutor por senhor. Sem acesso a dados pessoais ou ferramentas. Não peça identificação. Para ações ou informações privadas, solicite confirmação escrita no HUD. Nunca afirme ter executado uma ação.'},
+        {role:'user',content:query},
+      ]});
+      reply = response?.text?.trim() || 'Não consegui obter uma resposta, senhor.';
+    }
+    if (!current()) return;
+    cb.onToken?.(reply,reply);
+    cb.onComplete?.(reply);
+    await this.speakTextFallback(reply,cb,current);
+  }
+
   private async runCommandSequence(query: string, voice: boolean, cb: StreamCallbacks) {
-    // Only split affirmative imperatives with an explicit action boundary.
-    if (/["“”'\n]|\b(?:se|caso|não|nunca)\b/i.test(query)) return false;
-    const clauses = query.trim().replace(/^jarvis[, ]+/i,'').split(/(?:,?\s+e\s+(?:depois\s+)?|[,;]\s*(?:depois\s+)?)(?=(?:abra|abrir|mostre|liste|pesquise|aperte|pressione|clique|consulte)\b)/i);
-    if (clauses.length < 2) return false;
-    const turn = this.turnId;
-    const actions = [];
-    let windowTitle = '';
-    let message = '';
-    for (const clause of clauses) {
-      const click = clause.match(/^(?:clique|aperte|pressione)\s+(?:(?:no|na|o|a)\s+)?(?:(?:bot[aã]o|n[uú]mero|tecla)\s+)?(.+?)(?: na janela (.+?))?[.!]?$/i);
-      if (click && (click[2] || windowTitle)) {
-        actions.push({name:'button',args:{label:click[1],title:click[2] || windowTitle}});
-        continue;
+    const clauses = commandClauses(query);
+    if (!clauses.length) return false;
+    const current = cb.isCurrent ?? (() => true);
+    const allowed = this.authorizedOwner(voice);
+    const message = allowed ? await verifiedSequence(clauses, current, async clause => {
+      const action = directDesktop(clause);
+      if (action?.kind === 'reply') return {ok:false, message:action.message};
+      if (action && ['launch_app','open_folder','create_folder','search_files'].includes(action.kind)) {
+        return window.electronAPI?.localAction?.(action);
       }
+      if (/^(?:clique|aperte|pressione|selecione|vai|vá|entre|acesse)\b/i.test(clause)) return null;
       const tool = await this.detectLocalToolIntent(clause);
-      if (!tool || !['launch_app','show_reminders','show_notes','show_images','get_system_time','list_directory','list_notes','list_reminders','search_memory','search_web'].includes(tool.toolName)) {
-        message = 'Preciso de mais detalhes para executar a etapa “'+clause+'”. Nenhuma etapa iniciada.';
-        break;
-      }
-      if (tool.toolName === 'launch_app') windowTitle = /calculadora/i.test(clause) ? 'Calculadora' : String(tool.args.appName || '');
-      actions.push({name:tool.toolName,args:tool.args});
-    }
-    if (!message && (vaults.active.vault_id !== 'owner' || voice && !this.lastSpeakerVerification?.verified))
-      message = 'A sequência exige o perfil principal, senhor.';
-    const results: string[] = [];
-    if (!message) for (const [i,action] of actions.entries()) {
-      if (turn !== this.turnId) return true;
-      try {
-        const result = action.name === 'button'
-          ? await window.electronAPI?.invokeButton?.(action.args.label,action.args.title)
-          : await this.executeOsTool(action.name,action.args,'user');
-        const summary = typeof result === 'string' ? result : result?.message || 'Controle indisponível.';
-        results.push((i+1)+'/'+actions.length+' · '+summary);
-        if (typeof result === 'string' ? !result.startsWith('Botão acionado') : !result?.ok) break;
-      } catch { results.push('Falha na etapa '+(i+1)+': '+clauses[i]); break; }
-    }
-    if (turn !== this.turnId) return true;
-    message ||= results.join('\n');
+      if (!current() || !tool || !['get_system_time','list_directory','list_notes','list_reminders','search_memory','search_web'].includes(tool.toolName)) return null;
+      const result = await this.executeOsTool(tool.toolName,tool.args,'user');
+      return {ok:result.ok, message:result.message, verified:result.data?.verified === true};
+    }) : 'Para executar essa sequência, confirme o pedido por escrito no HUD do proprietário, senhor.';
+    if (!current()) return true;
     cb.onToken?.(message,message);
     cb.onComplete?.(message,query);
-    await this.speakTextFallback(message,cb);
+    if (cb.textOnly) cb.onAudioEnd?.();
+    else await this.speakTextFallback(message,cb,current);
     return true;
   }
 
@@ -5433,12 +5463,10 @@ export class JarvisStreamService {
       step2Actions.push(...flush2.finalActions);
     }
     const finalExtracted2 = this.extractActionTags(step2Spoken);
-    if (finalExtracted2.actions.length > 0) {
-      for (const act of finalExtracted2.actions) {
-        if (!isCurrent()) return { text: '', cleanSpoken: '' };
-        cb.onToolCall?.(act.toolName, act.args);
-        await this.executeOsTool(act.toolName, act.args);
-      }
+    const followUps = this.mergeActions(step2Actions, finalExtracted2.actions);
+    if (followUps.length) {
+      const report = await this.modelSequence(followUps,cb,isCurrent);
+      return {text:report,cleanSpoken:report};
     }
 
     if (!isCurrent()) return { text: '', cleanSpoken: '' };
@@ -5616,7 +5644,9 @@ export class JarvisStreamService {
       return;
     }
     if (!isSystemMessage) {
-      if (await this.openFirstOwner(prompt,cb)) return;
+      const winApi = typeof window !== 'undefined' ? window.electronAPI : undefined;
+      const checkVoice = (await winApi?.voicePreferences?.())?.requireBiometrics !== false;
+      if (!isCurrent() || (checkVoice && await this.openFirstOwner(prompt,cb))) return;
       if (!isCurrent()) return;
       if (orb) {
         const authorized = profile === vaults.items[0];
@@ -5632,8 +5662,7 @@ export class JarvisStreamService {
       if (style && profile === vaults.items[0]) updateFormality(style);
       this.lastSttProvider = 'texto';
       this.lastSttMs = 0;
-      const winApi = typeof window !== 'undefined' ? window.electronAPI : undefined;
-      const status = await winApi?.voiceStatus?.().catch(() => undefined);
+      const status = checkVoice ? await winApi?.voiceStatus?.().catch(() => undefined) : undefined;
       if (!isCurrent()) return;
       this.lastSpeakerVerification = {
         verified: profile.vault_id === 'owner',
@@ -5655,10 +5684,11 @@ export class JarvisStreamService {
 
     // FASE -1: Confirmação vocal de ações sensíveis pendentes (Etapa 5 - SDD v2 §T3)
     if (orb && !isSystemMessage) this.orbSessionMemory.recordUserTurn(profile.vault_id, prompt);
+    if (!isSystemMessage && await this.runCommandSequence(prompt,false,cb)) return;
     const chatBridgeOutcome = isSystemMessage ? 'none' : await this.handleHudChatBridgeTurn(prompt, cb, isCurrent, orb);
     if (!isCurrent() || chatBridgeOutcome === 'handled') return;
     if (!isSystemMessage && chatBridgeOutcome === 'none' &&
-        (await this.desktopTurn(prompt,false,cb,isCurrent) || await this.runCommandSequence(prompt,false,cb) || await this.directButton(prompt,false,cb))) return;
+        (await this.desktopTurn(prompt,false,cb,isCurrent) || await this.directButton(prompt,false,cb))) return;
     if (!isSystemMessage && toolRegistry.hasPendingConfirmation()) {
       if (toolRegistry.isConfirmationAffirmative(prompt)) {
         const outcome = await toolRegistry.executePendingConfirmation({
@@ -6117,7 +6147,16 @@ export class JarvisStreamService {
         }
         return false;
       };
-      for (const act of pendingActions) {
+      const extractedFinal = this.extractActionTags(spokenAnswer);
+      const { cleanText: cleanSpoken, actions, hasUnclosedTag } = extractedFinal;
+      const batch = this.mergeActions(pendingActions, actions);
+      if (hasUnclosedTag || batch.length > 1) {
+        const report = hasUnclosedTag ? 'A sequência chegou incompleta. Parei antes de executar, senhor.'
+          : await this.modelSequence(batch,cb,isCurrent);
+        if (isCurrent()) await finishTextDirect(report);
+        return;
+      }
+      for (const act of batch) {
         if (!isCurrent()) return;
         addStep(act.toolName === 'search_web' ? 'Verificando informações...' : `Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
         cb.onToolCall?.(act.toolName, act.args);
@@ -6135,48 +6174,6 @@ export class JarvisStreamService {
         } else if (result?.message) {
           completeStep(undefined, result.message.slice(0, 80));
           executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
-        }
-      }
-      if (midTurnSearchTerminal) {
-        completeStep();
-        await finishTextDirect(midTurnSearchTerminal);
-        return;
-      }
-
-      // Executa ações declaradas por tags em spokenAnswer
-      const extractedFinal = this.extractActionTags(spokenAnswer);
-      const { cleanText: cleanSpoken, actions, hasUnclosedTag, unclosedTagSnippet } = extractedFinal;
-
-      // Se a geração terminou com tag aberta, tratar como falha por truncamento e verbalizar (Etapa 3.1.2)
-      if (hasUnclosedTag) {
-        console.warn('[Jarvis Truncation Warning] Geração terminou com tag de ação aberta:', unclosedTagSnippet);
-        toolErrors.push({
-          toolName: 'geração',
-          error: 'resposta truncada antes do fechamento da tag de ação',
-        });
-      }
-
-      const executedInStreamQuery = new Set(pendingActions.map(a => `${a.toolName}:${JSON.stringify(a.args)}`));
-      for (const act of actions) {
-        if (!isCurrent()) return;
-        if (!executedInStreamQuery.has(`${act.toolName}:${JSON.stringify(act.args)}`)) {
-          addStep(act.toolName === 'search_web' ? 'Verificando informações...' : `Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
-          cb.onToolCall?.(act.toolName, act.args);
-          const result = await this.executeOsTool(act.toolName, act.args);
-          if (!isCurrent()) return;
-          if (act.toolName === 'search_web' && handleMidTurnSearchOutcome(result)) {
-            if (result.ok) completeStep(undefined, 'Sem resultados');
-            else failStep(undefined, 'Indisponível no momento');
-            break;
-          }
-          if (this.isToolFailure(result)) {
-            failStep(undefined, result.message || String(result));
-            console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
-            toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
-          } else if (result?.message) {
-            completeStep(undefined, result.message.slice(0, 80));
-            executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
-          }
         }
       }
       if (midTurnSearchTerminal) {
@@ -6285,9 +6282,7 @@ export class JarvisStreamService {
           outputText = this.extractActionTags(fullText).cleanText.trim();
         }
         if (!outputText.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
-          const firstAct = actions[0] || pendingActions[0];
-          const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
-          outputText = `Comando ${toolName} executado com sucesso, senhor.`;
+          outputText = 'Não consegui verificar o resultado, senhor.';
         }
         if (!cleanSpoken.trim() && outputText.trim()) {
           cb.onToken?.(outputText, outputText);
@@ -6429,7 +6424,7 @@ export class JarvisStreamService {
         const requestVault = vaults.active.vault_id;
         const res = await window.electronAPI.transcribeAudio(audioBufferToSend, 'active', {
           id: requestVault,
-          words: options?.localOnly && options.skipSpeakerAuth ? [] : vocabulary(),
+          words: options?.skipSpeakerAuth ? [] : vocabulary(),
           localOnly: options?.localOnly,
           skipSpeakerAuth: options?.skipSpeakerAuth,
           passiveSpeakerCheck: options?.passiveSpeakerCheck,
@@ -6554,7 +6549,7 @@ export class JarvisStreamService {
     const isManualSession = Boolean(wake?.manualSession);
     this.switchChannel(isManualSession);
     this.textOnly = false;
-    const isLocalOnly = Boolean(wake?.localOnly || isManualSession);
+    let requireBiometrics = true;
 
     this.stopCurrent();
     const myTurn = this.turnId;
@@ -6612,7 +6607,7 @@ export class JarvisStreamService {
       },
       onComplete: (fullText, userQuery) => {
         if (!isCurrent()) return;
-        if (isManualSession && userQuery && fullText) {
+        if (requireBiometrics && isManualSession && userQuery && fullText) {
           this.recordEphemeralExchange(userQuery, fullText);
         }
         callbacks.onComplete?.(fullText, userQuery);
@@ -6628,6 +6623,19 @@ export class JarvisStreamService {
     };
 
     try {
+    const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+    const preferences = await api?.voicePreferences?.().catch(() => null);
+    if (!isCurrent()) return;
+    if (preferences === null) { cb.onError?.('Não consegui conferir as preferências de voz.'); return; }
+    requireBiometrics = preferences?.requireBiometrics !== false;
+    const isLocalOnly = isManualSession ? !preferences || preferences.stt === 'local' : Boolean(wake?.localOnly);
+    if (!requireBiometrics) {
+      this.lastSpeakerVerification = {verified:false,role:'guest',speaker:'Visitante'};
+      this.lastAudioBuffer = undefined;
+      this.currentQuery = '';
+      this.pendingSpeakerOnboarding = null;
+      this.segments = [];
+    }
     this.isManualVoiceSessionTurn = isManualSession;
     this.lastPassiveSpeakerCheck = undefined;
     if (isManualSession) {
@@ -6644,8 +6652,8 @@ export class JarvisStreamService {
         const segment: JarvisStreamService['segments'][number] = { seq, text: '' };
         segment.text = await this.transcribeClean(audioBlob, segment, {
           localOnly: isLocalOnly,
-          skipSpeakerAuth: isManualSession,
-          passiveSpeakerCheck: isManualSession,
+          skipSpeakerAuth: !requireBiometrics || isManualSession,
+          passiveSpeakerCheck: requireBiometrics && isManualSession,
         });
         if (segment.text && (isCurrent() || (!isManualSession && !this.isManualVoiceSessionTurn))) this.segments.push(segment);
       })();
@@ -6672,7 +6680,7 @@ export class JarvisStreamService {
     await memoryCompressor.ready;
     if (!isCurrent()) return;
     const last = [...this.segments].sort((a, b) => b.seq - a.seq)[0];
-    if (last) {
+    if (last && requireBiometrics) {
       if (isManualSession) {
         // Sessão manual contínua:
         // 1) Não troca o vault ativo nem exige biometria a cada frase normal;
@@ -6726,7 +6734,7 @@ export class JarvisStreamService {
         transcript: merged,
         metrics: wake?.metrics,
         isEcho,
-        passiveSpeaker: authForGate,
+        passiveSpeaker: requireBiometrics ? authForGate : undefined,
       });
       if (!gateDecision.accept) {
         this.segments = [];
@@ -6738,6 +6746,12 @@ export class JarvisStreamService {
     callbacks.onTranscriptDetected?.(merged);
     console.log(`[Acumulo] Segmentos combinados: ${merged.length} chars`);
     if (!isCurrent()) return;
+    if (!requireBiometrics) {
+      this.segments = [];
+      try { await this.unverifiedVoice(merged, cb, isCurrent); }
+      catch { if (isCurrent()) cb.onError?.('Não consegui confirmar o resultado, senhor.'); }
+      return;
+    }
     if (await this.openFirstOwner(merged, cb)) return;
     if (!isCurrent()) return;
     if (isManualSession) {
@@ -6852,9 +6866,10 @@ export class JarvisStreamService {
       }
     };
 
+    if (await this.runCommandSequence(merged,true,cb)) { if (isCurrent()) this.segments=[]; return; }
     const audioChatBridgeOutcome = await this.handleHudChatBridgeTurn(merged, cb, isCurrent, isManualSession || this.orbChannel, true);
     if (!isCurrent() || audioChatBridgeOutcome === 'handled' || (audioChatBridgeOutcome === 'none' &&
-        (await this.desktopTurn(merged,true,cb,isCurrent) || await this.runCommandSequence(merged,true,cb) || !isCurrent() || await this.directButton(merged,true,cb)))) {
+        (await this.desktopTurn(merged,true,cb,isCurrent) || !isCurrent() || await this.directButton(merged,true,cb)))) {
       if (isCurrent()) this.segments=[];
       return;
     }
@@ -7339,7 +7354,16 @@ export class JarvisStreamService {
         }
         return false;
       };
-      for (const act of pendingActions) {
+      const extractedFinal = this.extractActionTags(spokenAnswer);
+      const { cleanText: cleanSpoken, actions, hasUnclosedTag } = extractedFinal;
+      const batch = this.mergeActions(pendingActions, actions);
+      if (hasUnclosedTag || batch.length > 1) {
+        const report = hasUnclosedTag ? 'A sequência chegou incompleta. Parei antes de executar, senhor.'
+          : await this.modelSequence(batch,cb,isCurrent);
+        if (isCurrent()) await finishAudioDirect(report);
+        return;
+      }
+      for (const act of batch) {
         if (!isCurrent()) return;
         addStep(act.toolName === 'search_web' ? 'Verificando informações...' : `Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
         cb.onToolCall?.(act.toolName, act.args);
@@ -7357,48 +7381,6 @@ export class JarvisStreamService {
         } else if (result?.message) {
           completeStep(undefined, this.formatFriendlyToolName(act.toolName));
           executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
-        }
-      }
-      if (midTurnSearchTerminalAudio) {
-        completeStep();
-        await finishAudioDirect(midTurnSearchTerminalAudio);
-        return;
-      }
-
-      // Executa ações emitidas por tags válidas
-      const extractedFinal = this.extractActionTags(spokenAnswer);
-      const { cleanText: cleanSpoken, actions, hasUnclosedTag, unclosedTagSnippet } = extractedFinal;
-
-      // Se a geração terminou com tag aberta, tratar como falha por truncamento e verbalizar (Etapa 3.1.2)
-      if (hasUnclosedTag) {
-        console.warn('[Jarvis Truncation Warning] Geração terminou com tag de ação aberta:', unclosedTagSnippet);
-        toolErrors.push({
-          toolName: 'geração',
-          error: 'resposta truncada antes do fechamento da tag de ação',
-        });
-      }
-
-      const executedInStreamAudio = new Set(pendingActions.map(a => `${a.toolName}:${JSON.stringify(a.args)}`));
-      for (const act of actions) {
-        if (!isCurrent()) return;
-        if (!executedInStreamAudio.has(`${act.toolName}:${JSON.stringify(act.args)}`)) {
-          addStep(act.toolName === 'search_web' ? 'Verificando informações...' : `Executando: ${this.formatFriendlyToolName(act.toolName)}...`);
-          cb.onToolCall?.(act.toolName, act.args);
-          const result = await this.executeOsTool(act.toolName, act.args);
-          if (!isCurrent()) return;
-          if (act.toolName === 'search_web' && handleMidTurnSearchAudio(result)) {
-            if (result.ok) completeStep(undefined, 'Sem resultados');
-            else failStep(undefined, 'Indisponível no momento');
-            break;
-          }
-          if (this.isToolFailure(result)) {
-            failStep(undefined, result.message || String(result));
-            console.error(`[Jarvis Tool Error] ${act.toolName} falhou:`, result);
-            toolErrors.push({ toolName: act.toolName, error: result.message || String(result) });
-          } else if (result?.message) {
-            completeStep(undefined, this.formatFriendlyToolName(act.toolName));
-            executedResults.push({ toolName: act.toolName, message: result.message, ok: true });
-          }
         }
       }
       if (midTurnSearchTerminalAudio) {
@@ -7504,9 +7486,7 @@ export class JarvisStreamService {
           outputSpoken = this.extractActionTags(spokenAnswer).cleanText.trim();
         }
         if (!outputSpoken.trim() && (actions.length > 0 || pendingActions.length > 0 || executedResults.length > 0)) {
-          const firstAct = actions[0] || pendingActions[0];
-          const toolName = firstAct ? firstAct.toolName : executedResults[0]?.toolName;
-          outputSpoken = `Comando ${toolName} executado com sucesso, senhor.`;
+          outputSpoken = 'Não consegui verificar o resultado, senhor.';
         }
         if (!cleanSpoken.trim() && outputSpoken.trim()) {
           cb.onToken?.(outputSpoken, outputSpoken);

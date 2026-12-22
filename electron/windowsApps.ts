@@ -48,6 +48,11 @@ do {
       [uint32]$ownerId=0
       [void][Jarvis.Opened]::GetWindowThreadProcessId($h,[ref]$ownerId)
       if ((Get-Process -Id $ownerId).Path -ine $env:JARVIS_EXPECTED) {continue}
+      # A profile chooser also belongs to chrome.exe. Require a visible browser tab.
+      $type=[System.Windows.Automation.AutomationElement]::ControlTypeProperty
+      $tab=New-Object System.Windows.Automation.PropertyCondition($type,[System.Windows.Automation.ControlType]::TabItem)
+      $item=$ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$tab)
+      if (!$item -or $item.Current.IsOffscreen) {continue}
     }
     $r=$ui.Current.BoundingRectangle
     if ($ui.Current.IsOffscreen -or $r.Width -lt 100 -or $r.Height -lt 100 -or $h -ne [Jarvis.Opened]::GetForegroundWindow()) {continue}
@@ -172,7 +177,7 @@ export async function openInstalled(name: string, prompt = false, list = catalog
     if (!prompt && start === startCatalogApp && /^chrome\.exe$/i.test(path.basename(app.target))) {
       if (!await confirmOpened('chrome', app.target))
         return rejected('Solicitei a abertura, mas não consegui confirmar a janela do Chrome em primeiro plano, senhor.');
-      return {ok:true, message:'O Chrome está aberto em primeiro plano, senhor.'};
+      return {ok:true, verified:true, message:'O Chrome está aberto em primeiro plano, senhor.'};
     }
     return { ok: true, message: 'O Windows iniciou o aplicativo, senhor.', target: prompt ? app.target : undefined };
   } catch { return rejected('O Windows não confirmou uma inicialização segura desse aplicativo, senhor.'); }

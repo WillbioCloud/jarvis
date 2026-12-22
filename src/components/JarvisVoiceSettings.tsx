@@ -157,6 +157,55 @@ function stripPublicMetadata(p: TtsPublicProfile): TtsProfile {
   };
 }
 
+import type { VoicePreferences, VoiceSettings } from '../../electron/voicePreferences';
+
+function VoiceControls({busy}: {busy: boolean}) {
+  const [settings, setSettings] = useState<VoiceSettings>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    window.electronAPI?.voicePreferences?.().then(setSettings).catch(() => setError('Não consegui carregar as preferências de voz.'));
+  }, []);
+  async function save(patch: Partial<VoicePreferences>) {
+    setSaving(true);
+    setError('');
+    try {
+      const next = await window.electronAPI?.saveVoicePreferences?.(patch);
+      if (!next) throw Error();
+      setSettings(next);
+    } catch { setError('Não consegui salvar. A seleção anterior continua em uso.'); }
+    finally { setSaving(false); }
+  }
+  if (!settings) return <p className="text-xs text-slate-300">{error || 'Carregando preferências…'}</p>;
+  return <fieldset disabled={busy || saving} className={card + ' space-y-3 text-xs text-slate-200'}>
+    <label className="flex items-center gap-2 font-semibold">
+      <input type="checkbox" role="switch" className="accent-cyan-400" checked={settings.requireBiometrics}
+        onChange={e => void save({requireBiometrics:e.target.checked})} />
+      Exigir biometria vocal
+    </label>
+    <p className="text-slate-400">Vale a partir da próxima interação. Sem biometria, pedidos privados exigem confirmação no HUD. Seus perfis e amostras são mantidos.</p>
+    <label className="block">Escuta e transcrição (STT)
+      <select className={field + ' mt-1 w-full'} value={settings.stt}
+        onChange={e => void save({stt:e.target.value as VoicePreferences['stt']})}>
+        {(['local','groq','cloudflare'] as const).map(id =>
+          <option key={id} value={id} disabled={!settings.available[id]}>
+            {{local:'Whisper local',groq:'Groq via API',cloudflare:'Cloudflare via API'}[id]}
+            {!settings.available[id] && ' (indisponível)'}
+          </option>)}
+      </select>
+    </label>
+    <p className="text-slate-400">Na conversa ativa, a opção via API envia o áudio ao provedor escolhido. O ditado do HUD continua local.</p>
+    <label className="block">Voz de resposta (TTS)
+      <select className={field + ' mt-1 w-full'} value={settings.tts}
+        onChange={e => void save({tts:e.target.value as VoicePreferences['tts']})}>
+        <option value="profiles">API do perfil principal abaixo</option>
+        <option value="pocket">Pocket TTS local</option>
+      </select>
+    </label>
+    {error && <p role="alert">{error}</p>}
+  </fieldset>;
+}
+
 export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
   const runtimeVoice = useSyncExternalStore(voiceChoice.subscribe, voiceChoice.snapshot);
   const [ttsState, setTtsState] = useState<TtsPublicState | null>(null);
@@ -410,17 +459,18 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
 
   return (
     <div className="shrink-0 flex flex-col flex-nowrap gap-3 min-w-0 w-full">
+      <VoiceControls busy={busy} />
       {/* SEÇÃO 1: VOZ PRINCIPAL E FALLBACK OPCIONAL */}
       <section className={`${card} space-y-3`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-white">Voz do Jarvis (fala ativa)</h3>
+          <h3 className="text-sm font-semibold text-white">Perfis de voz via API</h3>
           <span className="rounded-full border border-cyan-500/30 bg-cyan-950/60 px-2.5 py-0.5 text-[11px] text-cyan-200">
             {ttsState.fallbackEnabled ? 'Principal + 1 fallback' : 'Somente principal'}
           </span>
         </div>
 
         <label className="block space-y-1 min-w-0">
-          <span className="text-xs font-medium text-slate-300">Voz principal</span>
+          <span className="text-xs font-medium text-slate-300">Voz principal via API</span>
           <select
             aria-label="Voz principal"
             className={`${field} w-full`}

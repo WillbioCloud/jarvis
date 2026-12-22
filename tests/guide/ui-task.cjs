@@ -69,7 +69,7 @@ async function run(){
       const load=win.loadURL.bind(win);
       win.loadURL=(url,...args)=>{
         const svg=decodeURIComponent(url);
-        trace.svg=svg.includes('stroke="#000"') && svg.includes('M0 0 L20') && svg.includes('stroke-linejoin="round"');
+        trace.svg=svg.includes('fill="#F5F5F5"') && svg.includes('stroke="#000"') && svg.includes('M46 22 C27 14 12 26 24 52') && svg.includes('stroke-linecap="round"') && svg.includes('stroke-linejoin="round"');
         return load(url,...args);
       };
     }

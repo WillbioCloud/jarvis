@@ -93,6 +93,7 @@ export async function dispatchAmbientStt(
 }
 
 export interface SmartSttRoutingOptions {
+  selected?: 'local' | 'groq' | 'cloudflare';
   preferCloud?: boolean;
   mode: 'active' | 'ambient';
   whisperLocalReady?: boolean;
@@ -133,7 +134,13 @@ export async function executeModeAwareStt(
     };
   }
 
-  const strictLocalSession = opts.localOnly === true;
+  const strictLocalSession = opts.localOnly === true || opts.selected === 'local';
+  if (!strictLocalSession && opts.mode === 'active' && opts.selected && opts.selected !== 'local') {
+    const transcribe = opts.selected === 'groq' ? opts.tryGroq : opts.tryCloudflare;
+    if (!transcribe) return {sttRes:{ok:false,text:'',reason:'sem_chave'},respondingProvider:'none'};
+    const sttRes = await transcribe(arrayBuffer);
+    return {sttRes, respondingProvider: sttRes.ok ? opts.selected : 'none'};
+  }
   const cloudAllowed = !strictLocalSession &&
     opts.allowCloudSttFallback !== false &&
     (opts.mode !== 'ambient' || opts.allowAmbientCloudFallback !== false);

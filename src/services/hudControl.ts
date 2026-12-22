@@ -82,7 +82,7 @@ export async function readHud(query: HudQuery, vaultId: string): Promise<string>
     if (query.tts) {
       const profile = tts?.profiles.find(p => p.id === tts.primaryProfileId);
       const used = voiceChoice.snapshot().lastUsed;
-      lines.push(engine('Fala (TTS)', profile && [profile.provider, profile.model, profile.name].join(' / '),
+      lines.push(engine('Fala (TTS)', runtime?.tts || (profile && [profile.provider, profile.model, profile.name].join(' / ')),
         used?.vaultId === vaultId ? [used.provider, used.model, used.profileName].join(' / ') : undefined));
     }
     return lines.join('\n');

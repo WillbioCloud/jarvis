@@ -144,9 +144,9 @@ export async function prepareArrow(point: Point, signal: AbortSignal) {
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <style>body{margin:0;overflow:hidden}svg{filter:drop-shadow(0 1px 3px #001632)}</style>
     <svg width="104" height="104" viewBox="${-offsetX} ${-offsetY} 104 104" xmlns="http://www.w3.org/2000/svg">
-    <path transform="scale(${offsetX > 80 ? -1 : 1} ${offsetY > 80 ? -1 : 1})"
-      d="M0 0 L20 8 Q23 9.3 20 11 L11 20 Q9.3 23 8 20 Z"
-      fill="#f9fcff" stroke="#000" stroke-width="2" stroke-linejoin="round"/></svg>`;
+    <path transform="scale(${offsetX > 80 ? -0.1 : 0.1} ${offsetY > 80 ? -0.1 : 0.1}) translate(-10 -10)"
+      d="M46 22 C27 14 12 26 24 52 L80 192 C90 218 107 220 121 195 C140 159 169 135 195 122 C222 108 219 91 191 80 Z"
+      fill="#F5F5F5" stroke="#000" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   await arrow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
   signal.throwIfAborted();
   const actual = arrow.getBounds();

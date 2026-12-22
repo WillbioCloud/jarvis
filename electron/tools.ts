@@ -765,7 +765,7 @@ export function setSpawnImplForTesting(fn?: any) {
 /**
  * Resolve aliases conhecidos como nomes de exibição. O destino vem do catálogo do Windows.
  */
-export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string; pid?: number; choices?: string[] }>> {
+export async function launch_app(appName: string, origin: 'model' | 'user' = 'model'): Promise<ToolResult<{ appName: string; pid?: number; choices?: string[]; verified?: boolean }>> {
   if (typeof appName !== 'string') return {success:false,error:'Qual aplicativo, senhor?'};
   if (spawnImpl !== spawn) return launchRegisteredApp(appName, origin, spawnImpl);
   // Aliases are hints for the catalog, never executable paths or arguments from apps.json.
@@ -773,7 +773,7 @@ export async function launch_app(appName: string, origin: 'model' | 'user' = 'mo
   if (alias && !alias.enabled) return {success:false,error:'Este aplicativo está desativado no registro local, senhor.'};
   const result = await openInstalled(alias?.displayName || appName);
   return {success:result.ok, message:result.ok ? result.message : undefined,
-    error:result.ok ? undefined : result.message, data:{appName,choices:result.choices}};
+    error:result.ok ? undefined : result.message, data:{appName,choices:result.choices,verified:result.verified}};
 }
 
 /**

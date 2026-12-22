@@ -100,7 +100,7 @@ export function localFiles(configured: Record<string, string>, allowed: (p: stri
         const { matches, incomplete } = await find(raw, !search || !!action.foldersOnly, search ? action.root : undefined, search && action.shallow);
         if (!matches.length) return invalid(incomplete ? 'A busca foi parcial e não encontrei esse nome, senhor.' :
           'Não encontrei esse nome nas pastas habilitadas, senhor.');
-        if (search) return { ok: true, items: matches, message: incomplete ?
+        if (search) return { ok: true, verified: true, items: matches, message: incomplete ?
           'A busca foi parcial, senhor. Mostrei o que encontrei.' : 'Encontrei, senhor. Os caminhos estão no painel.' };
         const exact = matches.filter(m => normalizeName(m.name) === normalizeName(raw));
         if (incomplete || exact.length !== 1) return { ok: false, items: matches,
@@ -109,16 +109,16 @@ export function localFiles(configured: Record<string, string>, allowed: (p: stri
       }
       if (!realDirectory(dir) || !permitted(dir)) return invalid(blocked);
       const item = (p: string) => ({ name: path.basename(p), path: p, folder: true });
-      if (search) return { ok: true, message: 'Encontrei a pasta, senhor.', items: [item(dir)] };
+      if (search) return { ok: true, verified: true, message: 'Encontrei a pasta, senhor.', items: [item(dir)] };
       if (create) {
         const dest = path.join(dir, action.name);
         if (!permitted(dest) || !realDirectory(dir)) return invalid(blocked);
         fs.mkdirSync(dest, { recursive: false });
-        return { ok: true, message: 'Criei a pasta, senhor.', items: [item(dest)] };
+        return { ok: true, verified: true, message: 'Criei a pasta, senhor.', items: [item(dest)] };
       }
       const error = await open(dir);
       if (error) return invalid(error);
-      return { ok: true, message: 'Abri a pasta, senhor.', items: [item(dir)] };
+      return { ok: true, verified: true, message: 'Abri a pasta, senhor.', items: [item(dir)] };
     } catch (error: any) {
       return invalid(error.code === 'EEXIST' ? 'Esse nome já existe, senhor. Mantive tudo como estava.' :
         'Não consegui acessar essa pasta, senhor. Confira o caminho e as permissões.');

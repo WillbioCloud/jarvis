@@ -4,7 +4,8 @@ import { SUPER_VL } from './guideCore';
 import { registerLocalDesktop } from './localDesktop';
 import { invokeButton } from './desktopInvoke';
 import { attachHudWindow, portalPreferences, registerHudShortcut } from './hudWindow';
-import { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
+import { voicePreferences, speakerChecks, sttLabels } from './voicePreferences';
+import { app, dialog, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import http from 'http';
@@ -571,6 +572,22 @@ let cloudflareSttCooldownUntil = 0;
 let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
+  const voice = voicePreferences(app.getPath('userData'));
+  ipcMain.handle('voice:approve-local', async (event, request: string) => {
+    if (!mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame ||
+        voice.read().requireBiometrics || typeof request !== 'string' || !request || request.length > 400 ||
+        /[\r\n\u202a-\u202e\u2066-\u2069]/.test(request)) return false;
+    const choice = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: ['Cancelar', 'Permitir uma vez'], defaultId: 0, cancelId: 0,
+      message: 'Permitir este pedido local sem identificação vocal?', detail: request,
+    });
+    return choice.response === 1 && !voice.read().requireBiometrics;
+  });
+  ipcMain.handle('voice:preferences', () => voice.read());
+  ipcMain.handle('voice:save-preferences', (event, patch) => {
+    if (!mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame) throw Error('Janela inválida.');
+    return voice.save(patch);
+  });
   registerLocalDesktop(() => mainWindow);
   registerToolsIPC(ipcMain);
   registerSpotifyIPC(ipcMain);
@@ -674,7 +691,7 @@ function setupIPC() {
         reminders: {
           active: true,
         },
-        biometrics: speakerAuth.getVoiceStatus(),
+        biometrics: voice.read().requireBiometrics ? speakerAuth.getVoiceStatus() : undefined,
         systemOne: systemOne.getStatus(),
         logging: {
           bufferEntries: logger.getTail().length,
@@ -1492,6 +1509,7 @@ function setupIPC() {
 
   ipcMain.on('orb:cancel-stt', () => localStt.cancelOrb());
   ipcMain.handle('orb:preview', async (_event, buffer: ArrayBuffer) => {
+    if (voice.read().stt !== 'local') return '';
     if (process.env.LOCAL_STT_PRIORITY === 'false' || !(buffer instanceof ArrayBuffer) || buffer.byteLength > 32_000 * 5) return '';
     const result = await localStt.transcribeBuffer(buffer, { orb: true, partial: true });
     return result.success ? result.text || '' : '';
@@ -1514,9 +1532,10 @@ function setupIPC() {
         };
       }
 
-      const isLocalOnlySession = Boolean(hints?.localOnly);
-      const skipSpeakerAuth = Boolean(hints?.skipSpeakerAuth);
-      const passiveSpeakerCheck = Boolean(hints?.passiveSpeakerCheck);
+      const preferences = voice.read();
+      const selected = mode === 'active' ? (hints?.localOnly ? 'local' : preferences.stt) : undefined;
+      const isLocalOnlySession = selected === 'local' || Boolean(hints?.localOnly);
+      const { skipSpeakerAuth, passiveSpeakerCheck } = speakerChecks(preferences.requireBiometrics, hints);
 
       // Armazena o último buffer de áudio capturado; em sessão manual contínua faz apenas checagem passiva sem criar clusters nem pedir identificação
       if (!skipSpeakerAuth) speakerAuth.setLastAudioBuffer(arrayBuffer);
@@ -1568,7 +1587,7 @@ function setupIPC() {
       const routingOutcome = await executeModeAwareStt(arrayBuffer, {
         mode,
         localOnly: isLocalOnlySession,
-        preferCloud: !isLocalOnlySession && preferGroq(),
+        selected,
         whisperLocalReady: process.env.LOCAL_STT_PRIORITY !== 'false' && localStt.isWhisperLocalReady(isLocalOnlySession && skipSpeakerAuth),
         // Sem fallback automático para Groq: exige opt-in explícito === 'true'
         allowCloudSttFallback: !isLocalOnlySession && process.env.ALLOW_CLOUD_STT_FALLBACK === 'true',
@@ -1577,7 +1596,7 @@ function setupIPC() {
         tryWhisperLocal: async buffer => {
           const vocabAllowed =
             mode === 'active' &&
-            Array.isArray(hints?.words) &&
+            preferences.requireBiometrics && Array.isArray(hints?.words) &&
             (skipSpeakerAuth
               ? hints?.id === 'owner' || Boolean(hints?.id)
               : Boolean(hints?.id && hints.id === speakerVerification?.vault_id));
@@ -1734,6 +1753,7 @@ function setupIPC() {
   });
 
   ipcMain.handle('voice:verify', async (_e, wavBuffer: ArrayBuffer) => {
+    if (!voice.read().requireBiometrics) return {verified:false, role:'unknown', reason:'disabled'};
     return speakerAuth.verifySpeaker(wavBuffer);
   });
 
@@ -1757,7 +1777,7 @@ function setupIPC() {
   });
 
   ipcMain.handle('voice:check-whisper', async () => {
-    const primary = process.env.STT_PRIMARY === 'groq' ? 'Groq' : 'Whisper local';
+    const primary = sttLabels[voice.read().stt];
     if (process.env.LOCAL_STT_PRIORITY === 'false') return 'Whisper desativado. Preferência: '+primary;
     const check = await localStt.ensureServerRunning(true);
     const d = localStt.getDiagnostics();
@@ -1905,6 +1925,11 @@ function setupIPC() {
   });
 
   ipcMain.handle('tts:speak', async (_e, text: string, options?: any) => {
+    if (voice.read().tts === 'pocket') {
+      const result = await speakPocketTts(text);
+      return { ...result, providerLabel:'Pocket TTS', model:result.voiceModelUsed,
+        profileId:'pocket-local', profileName:'Pocket TTS local', fallbackUsed:false };
+    }
     return jarvisTts.speak(text, options);
   });
 
@@ -1913,9 +1938,9 @@ function setupIPC() {
   });
 
   const attachmentModel = 'muse-ember-1.1';
-  const preferGroq = () => process.env.STT_PRIMARY === 'groq';
   ipcMain.handle('hud:runtime', () => ({
-    stt: preferGroq() ? 'Groq' : process.env.LOCAL_STT_PRIORITY !== 'false' ? 'Whisper local' : 'Whisper local desativado',
+    stt: sttLabels[voice.read().stt],
+    tts: voice.read().tts === 'pocket' ? 'Pocket TTS local' : undefined,
     vision: attachmentModel, fallback: process.env.OPENROUTER_VISION_MODEL,
   }));
   const voiceStreams = new Map<string, AbortController>();

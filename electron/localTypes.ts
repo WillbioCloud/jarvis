@@ -8,6 +8,7 @@ export type LocalAction =
 export type LocalItem = { name: string; path: string; folder: boolean };
 export type LocalResult = {
   ok: boolean;
+  verified?: boolean;
   message: string;
   items?: LocalItem[];
   choices?: string[];

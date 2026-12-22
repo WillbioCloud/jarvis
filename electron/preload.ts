@@ -487,6 +487,10 @@ const electronAPI = {
     ipcRenderer.invoke('voice:enroll-multiple', wavBuffers, profileName, role, relation),
   getHouseholdVoiceSummary: (): Promise<any> =>
     ipcRenderer.invoke('voice:household-summary'),
+  approveVoiceLocal: (request: string) => ipcRenderer.invoke('voice:approve-local', request),
+  voicePreferences: () => ipcRenderer.invoke('voice:preferences'),
+  saveVoicePreferences: (patch: Partial<import('./voicePreferences').VoicePreferences>) =>
+    ipcRenderer.invoke('voice:save-preferences', patch),
   voiceVerify: (wavBuffer: ArrayBuffer): Promise<any> =>
     ipcRenderer.invoke('voice:verify', wavBuffer),
   localAction: (action: unknown) => ipcRenderer.invoke('local:action',action),
