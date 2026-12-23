@@ -48,7 +48,13 @@ export interface ToolResult<T = unknown> {
   error?: string;
 }
 
+import type {Catalog,EngineCommand,EngineResult,MemoryRequest,LiveResult} from '../../electron/engines/schema';
 export interface ElectronAPI {
+  engineCommand?: (command:EngineCommand)=>Promise<EngineResult>;
+  engineSearch?: (data:MemoryRequest)=>Promise<{id:string;score:number}[]>;
+  onEnginesChanged?: (cb:(catalog:Catalog)=>void)=>()=>void;
+  cancelEngineLive?: ()=>void;
+  engineLive?: (audio:ArrayBuffer,onPcm:(data:string)=>void)=>Promise<LiveResult>;
   openBrowser: (url: string) => Promise<ToolResult>;
   fetchUrl?: (url: string) => Promise<ToolResult<{ url: string; length: number; text: string }>>;
   readFile: (filePath: string) => Promise<ToolResult<string>>;
@@ -89,6 +95,9 @@ export interface ElectronAPI {
   ) => () => void;
   executeTool: (toolName: string, args: Record<string, unknown>) => Promise<ToolResult>;
   hideWindow: () => Promise<void>;
+  desktopCaptureSetting?:(enabled?:boolean)=>Promise<boolean>;
+  uiDecision?:(id:string,decision:string)=>void;
+  endUiTask?:(id:string,reason:string)=>void;
   beginUiTask?: (query:string,cycle?:boolean) => Promise<string|null>;
   executeUiTask?: (id:string,call:import('../../electron/uiTools').UiCall) => Promise<import('../../electron/uiTools').UiResult>;
   stopUiTask?: () => void;
@@ -208,12 +217,12 @@ export interface ElectronAPI {
     clusters: any[];
   }>;
   approveVoiceLocal?: (request: string) => Promise<boolean>;
-  voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings>;
+  voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings & {engineStt?:boolean;live?:boolean}>;
   saveVoicePreferences?: (patch: Partial<import('../../electron/voicePreferences').VoicePreferences>) =>
     Promise<import('../../electron/voicePreferences').VoiceSettings>;
   voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
   localAction?: (action: import('../../electron/localTypes').LocalAction | {kind:'review'|'cancel'|'send'}) =>
-    Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'|'verified'> | null>;
+    Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'|'verified'|'notFound'> | null>;
   dismissLocal?: () => void;
   checkWhisper?: () => Promise<string>;
   enrollVault?: (id: string, name: string, buffers: ArrayBuffer[]) => Promise<{success:boolean;error?:string;samplesCount?:number;engine?:string}>;
@@ -302,6 +311,7 @@ export interface ElectronAPI {
   }>;
   cancelVoiceModel?: (id: string) => void;
   completeModel?: (request: {
+    verify?: boolean;
     desktopTools?: boolean;
     voiceId?: string;
     route: 'vision' | 'chat' | 'vision-fallback';
@@ -310,7 +320,7 @@ export interface ElectronAPI {
       { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
     > }>;
     maxTokens: number;
-  }, onToken?: (token: string) => void) => Promise<{ toolCall?:unknown; text?: string; truncated?: boolean; model?: string; provider?: string; fallback?: boolean; error?: string; interrupted?: boolean }>;
+  }, onToken?: (token: string) => void) => Promise<{ managed?:boolean; toolCall?:unknown; text?: string; truncated?: boolean; model?: string; provider?: string; fallback?: boolean; error?: string; interrupted?: boolean }>;
   cancelLocalTts?: () => void;
   speakOpenRouterTts?: (text: string, options?: any) => Promise<{
     presetAvailable?: boolean;

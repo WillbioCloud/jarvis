@@ -8,6 +8,7 @@ import { VoiceRecorder } from '../services/voiceRecorder';
 import { wakeWordService } from '../services/wakeWordService';
 import { chatHistoryService } from '../services/chatHistoryService';
 import { KnowledgeGraphView } from './KnowledgeGraphView';
+import { EnginePanel } from './EnginePanel';
 import { JarvisVoiceSettings } from './JarvisVoiceSettings';
 
 const btnBase =
@@ -45,7 +46,7 @@ const stageLabel: Record<string, string> = {
 };
 const fmtDate = (t?: number | null) => (t ? new Date(t).toLocaleString('pt-BR') : '—');
 
-type Tab = 'Memória' | 'Perfil' | 'Voz do Jarvis' | 'Grafo' | 'Avançado' | 'Novo';
+type Tab = 'Motores' | 'Memória' | 'Perfil' | 'Voz do Jarvis' | 'Grafo' | 'Avançado' | 'Novo';
 
 function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy: boolean }) {
   const [saved, setSaved] = useState(0);
@@ -241,6 +242,11 @@ export function VaultPanel({
   const [newKind, setNewKind] = useState<Kind>('factual');
   const [confirmDeleteVault, setConfirmDeleteVault] = useState(false);
   const [config, setConfig] = useState({ ...models });
+  const [autoCapture,setAutoCapture]=useState(false);
+  const [captureError,setCaptureError]=useState(false);
+  useEffect(()=>{
+    window.electronAPI?.desktopCaptureSetting?.().then(setAutoCapture).catch(()=>setCaptureError(true));
+  },[]);
   const [guideModel, setGuideModel] = useState<{ provider: string; model: string } | null>(null);
   const [diagnosis, setDiagnosis] = useState('');
   const [msg, setMsg] = useState('');
@@ -385,7 +391,7 @@ export function VaultPanel({
         </div>
 
         <nav aria-label="Seções de configurações" className="flex flex-wrap gap-1.5 min-w-0">
-          {(['Memória', 'Perfil', 'Voz do Jarvis', 'Grafo', 'Avançado'] as Tab[]).map((t) => (
+          {(['Memória', 'Perfil', 'Voz do Jarvis', ...(vaults.active.vault_id==='owner'?['Motores']:[]), 'Grafo', 'Avançado'] as Tab[]).map((t) => (
             <button
               key={t}
               type="button"
@@ -682,6 +688,7 @@ export function VaultPanel({
       {page === 'Voz do Jarvis' && <JarvisVoiceSettings busy={busy} />}
 
       {/* Aba Avançado: percentuais, consolidação, modelos e diagnóstico técnico */}
+      {page === 'Motores' && vaults.active.vault_id==='owner' && <EnginePanel/>}
       {page === 'Avançado' && (
         <div className="shrink-0 flex flex-col flex-nowrap gap-3 min-w-0 w-full">
           <section className={`${card} space-y-2`}>
@@ -735,6 +742,21 @@ export function VaultPanel({
               Use o ID do OpenRouter ou o prefixo <code className="text-cyan-200">nim:</code> para
               NVIDIA. Em branco, o JARVIS usa o padrão configurado.
             </p>
+            {window.electronAPI?.desktopCaptureSetting && (
+              <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer">
+                <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={autoCapture}
+                  onChange={async e=>{
+                    try{
+                      setAutoCapture(await window.electronAPI!.desktopCaptureSetting!(e.target.checked));
+                      setCaptureError(false);
+                    }catch{setCaptureError(true);}
+                  }}/>
+                <span>Permitir captura automática da janela alvo
+                  <small className="block text-slate-400">Se o controle não for encontrado, a imagem da janela será enviada ao provedor de visão sem nova pergunta.</small>
+                  {captureError && <small role="alert">Não consegui confirmar a preferência.</small>}
+                </span>
+              </label>
+            )}
             {guideModel && (
               <p className="text-xs text-cyan-200 break-words">
                 Visão do Guia Visual · Em uso: {guideModel.provider} / {guideModel.model}

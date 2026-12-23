@@ -2281,9 +2281,12 @@ export class JarvisStreamService {
         const result = await api.localAction(plan);
         if (!current()) return true;
         if (!result && ['cancel','review','send'].includes(plan.kind)) return false;
-        message = result?.ok && result.verified!==true && ['launch_app','open_folder','create_folder','search_files'].includes(plan.kind)
+        const fallback = plan.kind==='launch_app' && result?.notFound && owner
+          ? await this.desktop.run('Navegue até '+plan.appName,api,owner,current,cb.onToolCall)
+          : null;
+        message = fallback?.message ?? (result?.ok && result.verified!==true && ['launch_app','open_folder','create_folder','search_files'].includes(plan.kind)
           ? 'Solicitei a ação, mas não confirmei o resultado, senhor.'
-          : result?.message || 'A preparação foi interrompida, senhor.';
+          : result?.message || 'A preparação foi interrompida, senhor.');
       } catch {
         message = 'Não consegui confirmar a ação no Windows, senhor.';
       }
@@ -2373,6 +2376,9 @@ export class JarvisStreamService {
           ctx.chrome=/^(?:google )?chrome$/i.test(action.appName);
           ctx.profile=undefined;
           const result=await this.executeOsTool('launch_app',{appName:action.appName},'user');
+          if(result.data?.notFound && running()){
+            return this.desktop.run('Navegue até '+action.appName,api,allowed,running,cb.onToolCall,ctx);
+          }
           return {ok:result.ok,verified:result.data?.verified,message:result.message};
         }
         if(action && ['open_folder','create_folder','search_files'].includes(action.kind))return api.localAction?.(action);
@@ -2501,7 +2507,10 @@ export class JarvisStreamService {
    * Interrompe APENAS o áudio/resposta falada atual (barge-in conversacional).
    * NUNCA cancela o AbortController do backgroundTaskRunner (tarefas em 2º plano continuam ativas).
    */
+  private liveInProgress = false;
   public stopCurrent() {
+    if(this.liveInProgress && typeof window!=='undefined')window.electronAPI?.cancelEngineLive?.();
+    this.liveInProgress=false;
     if (typeof window !== 'undefined') window.electronAPI?.stopUiTask?.();
     if (this.voiceRequestId && typeof window !== 'undefined') window.electronAPI?.cancelVoiceModel?.(this.voiceRequestId);
     this.voiceRequestId = undefined;
@@ -4127,7 +4136,7 @@ export class JarvisStreamService {
       const requestVault = vaults.active.vault_id;
       let partial = '';
       const result = await api.completeModel({ route: hasImage ? 'vision' : 'chat', messages: system ? [{role:'system',content:system}, ...messages] : messages, maxTokens,
-        model: routing?.model, role: routing?.route === 'FAST_MEMORY' ? 'fast' : 'heavy', voiceId },
+        verify: !hasImage, model: routing?.model, role: routing?.route === 'FAST_MEMORY' ? 'fast' : 'heavy', voiceId },
         voiceId ? token => {
           if (voiceId === this.voiceRequestId) voiceProgress?.(partial += token);
         } : undefined);
@@ -4141,6 +4150,7 @@ export class JarvisStreamService {
         yield { text: result.text, truncated: result.truncated };
         return;
       }
+      if (result.managed) throw new Error(result.error || 'Motor indisponível.');
       if (hasImage) {
         if (!result.fallback) throw new Error(result.error || 'Falha na análise visual.');
         if (voiceId) this.voiceRequestId = voiceId;
@@ -6633,7 +6643,7 @@ export class JarvisStreamService {
     if (!isCurrent()) return;
     if (preferences === null) { cb.onError?.('Não consegui conferir as preferências de voz.'); return; }
     requireBiometrics = preferences?.requireBiometrics !== false;
-    const isLocalOnly = isManualSession ? !preferences || preferences.stt === 'local' : Boolean(wake?.localOnly);
+    const isLocalOnly = isManualSession ? !preferences || (!preferences.engineStt && preferences.stt === 'local') : Boolean(wake?.localOnly);
     const manualOwner=!requireBiometrics && isManualSession && voiceProfile.vault_id==='owner';
     if (!requireBiometrics) {
       this.lastSpeakerVerification = manualOwner
@@ -6652,6 +6662,40 @@ export class JarvisStreamService {
     }
     if (wake?.text) this.segments = [{ seq: this.nextSeq++, text: wake.text, auth: wake.auth }];
     else if (isManualSession) this.segments = [];
+
+    if ((isManualSession || !wake) && preferences?.live && audioBlob) {
+      try {
+        if (!api?.engineLive) throw Error('Tempo real indisponível.');
+        const wav = await convertBlobTo16kWav(audioBlob);
+        if (!isCurrent()) return;
+        if (!wav || wav.byteLength<=44) throw Error('Não consegui preparar o áudio.');
+        if (requireBiometrics) {
+          const auth = await api.voiceVerify?.(wav);
+          if (!isCurrent()) return;
+          if (!auth || (auth.ownerEnrolled && !auth.verified)) throw Error('Não consegui verificar sua voz.');
+        }
+        this.liveInProgress = true;
+        this.audioPlayer.setOnEnd(()=>cb.onAudioEnd?.());
+        const result = await api.engineLive(wav.slice(44), chunk=>{
+          if (!isCurrent()) return;
+          if (this.receivedAudioChunks++===0) cb.onAudioStart?.();
+          void this.audioPlayer.playPcmChunk(chunk);
+        });
+        if (!isCurrent()) return;
+        if (!result.active || result.error) throw Error(result.error || 'O modo de voz mudou.');
+        if (result.text) cb.onToken?.(result.text,result.text);
+        cb.onComplete?.(result.text||'');
+        this.audioPlayer.markStreamFinished();
+      } catch (e) {
+        if (isCurrent()) {
+          this.audioPlayer.stopAll();
+          cb.onError?.(e instanceof Error?e.message:'Falha no áudio em tempo real.');
+        }
+      } finally {
+        if (isCurrent()) this.liveInProgress=false;
+      }
+      return;
+    }
 
     // STT em ordem
     if (audioBlob && audioBlob.size > 500) {

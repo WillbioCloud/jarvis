@@ -33,7 +33,23 @@ unsafe fn standard(pid: u32) -> bool {
 pub(super) unsafe fn owns(h: HWND, p: [i32; 2]) -> bool {
     let [x, y] = p;
     let hit = WindowFromPoint(POINT { x, y });
-    !hit.is_null() && GetAncestor(hit, GA_ROOT) == h
+    if hit.is_null() {
+        return false;
+    }
+    let root = GetAncestor(hit, GA_ROOT);
+    if root == h {
+        return true;
+    }
+    // A native menu can live in its own non-activating popup HWND.
+    // Never accept an unrelated overlay, even from the same application.
+    let mut owner_pid = 0;
+    let mut popup_pid = 0;
+    GetWindowThreadProcessId(h, &mut owner_pid);
+    GetWindowThreadProcessId(root, &mut popup_pid);
+    owner_pid != 0
+        && owner_pid == popup_pid
+        && GetWindowLongW(root, GWL_STYLE) as u32 & WS_POPUP != 0
+        && GetWindow(root, GW_OWNER) == h
 }
 
 unsafe fn caption(h: HWND, p: [i32; 2], kind: u32) -> bool {
@@ -55,13 +71,18 @@ unsafe fn caption(h: HWND, p: [i32; 2], kind: u32) -> bool {
     {
         return false;
     }
-    // WPF can report HTCAPTION for the DWM-managed minimize button.
+    // WPF can report HTCAPTION for DWM-managed caption buttons.
     // Require the exact enabled system button center again at dispatch.
     hit == kind as usize
-        || (kind == HTMINBUTTON
-            && hit == HTCAPTION as usize
-            && GetWindowLongW(h, GWL_STYLE) as u32 & WS_MINIMIZEBOX != 0
-            && button_center(h, false) == Some(p))
+        || (hit == HTCAPTION as usize
+            && GetWindowLongW(h, GWL_STYLE) as u32
+                & if kind == HTCLOSE {
+                    WS_SYSMENU
+                } else {
+                    WS_MINIMIZEBOX
+                }
+                != 0
+            && button_center(h, kind == HTCLOSE) == Some(p))
 }
 
 unsafe fn button_center(h: HWND, closing: bool) -> Option<[i32; 2]> {
@@ -81,7 +102,7 @@ unsafe fn button_center(h: HWND, closing: bool) -> Option<[i32; 2]> {
         return None;
     }
     let r = title.rgrect[if closing { 5 } else { 2 }];
-    if !closing && title.rgstate[2] != 0 {
+    if title.rgstate[if closing { 5 } else { 2 }] != 0 {
         return None;
     }
     if r.right <= r.left || r.bottom <= r.top {
@@ -119,8 +140,66 @@ struct Command {
     key: Option<String>,
 }
 
-// No raw message IDs or native pointers from the planner. One process owns a
-// single selection and exits after any loss of focus or a terminal dispatch.
+// User activity may temporarily take focus. Reacquire only the original
+// identity. No dispatch, capture or receipt is allowed while focus is away.
+unsafe fn foreground(c: &Choice, allow_caption_change: bool) -> ResultGuide {
+    let h = c.hwnd as HWND;
+    let started = Instant::now();
+    let mut retry = Duration::ZERO;
+    loop {
+        pump();
+        crate::input::check()?;
+        let mut pid = 0;
+        if GetWindowThreadProcessId(h, &mut pid) != c.tid
+            || pid != c.pid
+            || IsWindowVisible(h) == 0
+            || (!allow_caption_change && window_title(h).as_ref() != Some(&c.title))
+        {
+            return Err("changed");
+        }
+        if GetForegroundWindow() == h && IsIconic(h) == 0 {
+            let now = identify(h).ok_or("changed")?;
+            if now.pid != c.pid || now.tid != c.tid {
+                return Err("changed");
+            }
+            if DIRTY.get().is_some_and(|e| e.0 == EVENT_SYSTEM_FOREGROUND) {
+                DIRTY.set(None);
+            }
+            return Ok(());
+        }
+        if started.elapsed() >= Duration::from_secs(8) {
+            return Err("focus");
+        }
+        if started.elapsed() >= retry {
+            if retry == Duration::ZERO {
+                reply(json!({"recovering":true}))?;
+            }
+            if IsIconic(h) != 0 {
+                ShowWindowAsync(h, SW_RESTORE);
+            }
+            if SetForegroundWindow(h) == 0 && GetForegroundWindow() != h {
+                // The worker is a separate process. Temporarily synchronize focus
+                // with the foreground UI thread only during window activation.
+                let active = GetForegroundWindow();
+                let mut active_pid = 0;
+                let thread_id = GetWindowThreadProcessId(active, &mut active_pid);
+                let here = GetCurrentThreadId();
+                if thread_id != 0
+                    && thread_id != here
+                    && standard(active_pid)
+                    && AttachThreadInput(here, thread_id, 1) != 0
+                {
+                    BringWindowToTop(h);
+                    SetForegroundWindow(h);
+                    AttachThreadInput(here, thread_id, 0);
+                }
+            }
+            retry = started.elapsed() + Duration::from_millis(350);
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 pub(super) unsafe fn serve() -> ResultGuide {
     let mut choices = Vec::<Choice>::new();
     let original = GetForegroundWindow();
@@ -170,13 +249,13 @@ pub(super) unsafe fn serve() -> ResultGuide {
                 Ok(_) => return Err("input"),
             }
         }
-        if (armed && DIRTY.get().is_some())
-            || DIRTY.get().is_some_and(|e| e.0 == EVENT_SYSTEM_FOREGROUND)
-            || GetForegroundWindow() as usize != TARGET.get()
-        {
+        if armed && DIRTY.get().is_some() {
             return Err("changed");
         }
         if let Some((ref c, f)) = selected {
+            if GetForegroundWindow() as usize != c.hwnd || DIRTY.get().is_some() {
+                foreground(c, dispatched)?;
+            }
             let h = c.hwnd as HWND;
             // An action may change the caption, never the window or its owner.
             let now = identify(h).ok_or("changed")?;
@@ -219,27 +298,11 @@ pub(super) unsafe fn serve() -> ResultGuide {
             if !standard(c.pid) || !standard(GetCurrentProcessId()) {
                 return Err("privilege");
             }
-            if h != original {
-                if cmd.activate != Some(true) || GetForegroundWindow() != original {
-                    return Err("focus");
-                }
-                TARGET.set(c.hwnd);
-                SetForegroundWindow(h);
-                let t = Instant::now();
-                while GetForegroundWindow() != h && t.elapsed() < Duration::from_secs(8) {
-                    pump();
-                    crate::input::check()?;
-                    thread::sleep(Duration::from_millis(25));
-                }
-                thread::sleep(Duration::from_millis(120));
-                pump();
-                if GetForegroundWindow() != h
-                    || DIRTY.get().is_some()
-                    || identify(h).as_ref() != Some(c)
-                {
-                    return Err("focus");
-                }
+            if h != original && cmd.activate != Some(true) {
+                return Err("focus");
             }
+            TARGET.set(c.hwnd);
+            foreground(c, false)?;
             let frame = geometry(h).ok_or("changed")?;
             selected = Some((c.clone(), frame));
             reply(json!({"frame":frame}))?;

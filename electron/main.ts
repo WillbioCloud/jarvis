@@ -4,6 +4,9 @@ import { SUPER_VL } from './guideCore';
 import { registerLocalDesktop } from './localDesktop';
 import { uiTools } from './uiTools';
 import { attachHudWindow, portalPreferences, registerHudShortcut } from './hudWindow';
+import { complete as engineComplete, previousChat } from './engines/completion';
+import { registerEngines } from './engines/runtime';
+import { errorText as engineError } from './engines/catalog';
 import { voicePreferences, speakerChecks, sttLabels } from './voicePreferences';
 import { app, dialog, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
 import path from 'path';
@@ -572,6 +575,14 @@ let cloudflareSttCooldownUntil = 0;
 let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
+  const engines = registerEngines(() => mainWindow);
+  const voiceSettings = () => {
+    const choices = engines.store.view().choices;
+    const base = voice.read();
+    return {...base, stt: choices.stt==='builtin' ? 'local' as const : base.stt,
+      tts: choices.tts==='builtin' ? 'pocket' as const : base.tts,
+      engineStt: !!engines.store.selected('stt'), live: !!engines.store.selected('realtime')};
+  };
   const voice = voicePreferences(app.getPath('userData'));
   ipcMain.handle('voice:approve-local', async (event, request: string) => {
     if (!mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame ||
@@ -583,7 +594,7 @@ function setupIPC() {
     });
     return choice.response === 1 && !voice.read().requireBiometrics;
   });
-  ipcMain.handle('voice:preferences', () => voice.read());
+  ipcMain.handle('voice:preferences', voiceSettings);
   ipcMain.handle('voice:save-preferences', (event, patch) => {
     if (!mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame) throw Error('Janela inválida.');
     return voice.save(patch);
@@ -778,23 +789,22 @@ function setupIPC() {
   ipcMain.handle('window:get-config', () => {
     // Auditoria Etapa 4.4 - D9, Etapa 8 e Etapa 14.5:
     // LLM e TTS (OpenRouter + Kyutai Pocket TTS) rodam 100% no Main Process sem expor tokens crus ao renderer.
-    const isTest = process.env.NODE_ENV === 'test';
     return {
-      geminiApiKey: process.env.GEMINI_API_KEY || '',
+      geminiApiKey: '',
       elevenLabsApiKey: '',
       elevenLabsVoiceId: '',
       fishAudioApiKey: '',
       fishAudioVoiceId: '',
       forceLocalTts: false,
-      huggingFaceApiKey: process.env.HUGGINGFACE_API_KEY || '',
+      huggingFaceApiKey: '',
       huggingFaceModel: process.env.HUGGINGFACE_MODEL || 'Qwen/Qwen2.5-72B-Instruct',
-      openaiApiKey: process.env.OPENAI_API_KEY || '',
+      openaiApiKey: '',
       openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-      cloudflareApiToken: isTest ? (process.env.CLOUDFLARE_API_TOKEN || '') : '',
+      cloudflareApiToken: '',
       cloudflareAccountId: process.env.CLOUDFLARE_ACCOUNT_ID || '',
       cloudflareModel: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct',
       hasCloudflare: !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID),
-      apinexApiKey: isTest ? (process.env.APINEX_API_KEY || '') : '',
+      apinexApiKey: '',
       apinexBaseUrl: process.env.APINEX_BASE_URL || 'https://api.apinex.ai/v1',
       apinexCodeModel: process.env.APINEX_CODE_MODEL || 'free/qwen-3.8-max',
       apinexClaimUrl: process.env.APINEX_CLAIM_URL?.trim() || '',
@@ -805,8 +815,8 @@ function setupIPC() {
       nvidiaHeavyModel: process.env.NVIDIA_HEAVY_MODEL?.trim() || 'moonshotai/kimi-k3.1-pro',
       nvidiaStructuredModel: process.env.NVIDIA_STRUCTURED_MODEL?.trim() || 'mistralai/mistral-large-4',
       localLlmEnabled: ENABLE_LOCAL_LLM,
-      hasOpenRouterChat: Boolean(process.env.OPENROUTER_API_KEY?.trim()),
-      hasOpenRouterTts: openRouterTts.getStatus().configured || jarvisTts.hasActiveConfiguredVoice(),
+      hasOpenRouterChat: engines.store.route().managed || !!engines.store.selected('vision') || !!previousChat(process.env) || Boolean(process.env.OPENROUTER_API_KEY?.trim()),
+      hasOpenRouterTts: !!engines.store.view().choices.tts || openRouterTts.getStatus().configured || jarvisTts.hasActiveConfiguredVoice(),
       preferLocalPocketTts: false,
     };
   });
@@ -1501,7 +1511,8 @@ function setupIPC() {
 
   ipcMain.on('orb:cancel-stt', () => localStt.cancelOrb());
   ipcMain.handle('orb:preview', async (_event, buffer: ArrayBuffer) => {
-    if (voice.read().stt !== 'local') return '';
+    const settings = voiceSettings();
+    if (settings.live || settings.engineStt || settings.stt !== 'local') return '';
     if (process.env.LOCAL_STT_PRIORITY === 'false' || !(buffer instanceof ArrayBuffer) || buffer.byteLength > 32_000 * 5) return '';
     const result = await localStt.transcribeBuffer(buffer, { orb: true, partial: true });
     return result.success ? result.text || '' : '';
@@ -1524,7 +1535,8 @@ function setupIPC() {
         };
       }
 
-      const preferences = voice.read();
+      const preferences = voiceSettings();
+      const customStt = mode==='active' && !hints?.localOnly && engines.store.selected('stt');
       const selected = mode === 'active' ? (hints?.localOnly ? 'local' : preferences.stt) : undefined;
       const isLocalOnlySession = selected === 'local' || Boolean(hints?.localOnly);
       const { skipSpeakerAuth, passiveSpeakerCheck } = speakerChecks(preferences.requireBiometrics, hints);
@@ -1576,6 +1588,13 @@ function setupIPC() {
             }
           : undefined;
 
+      if (customStt) {
+        try {
+          const text = await engines.stt(arrayBuffer);
+          return {success:true,text,provider:customStt.name,latencyMs:Date.now()-tTotalStart,
+            speakerVerification:formatSpeakerPayload(speakerVerification)};
+        } catch (err) {return {success:false,error:engineError(err)};}
+      }
       const routingOutcome = await executeModeAwareStt(arrayBuffer, {
         mode,
         localOnly: isLocalOnlySession,
@@ -1917,7 +1936,8 @@ function setupIPC() {
   });
 
   ipcMain.handle('tts:speak', async (_e, text: string, options?: any) => {
-    if (voice.read().tts === 'pocket') {
+    if (engines.store.selected('tts')) return engines.tts(text);
+    if (voiceSettings().tts === 'pocket') {
       const result = await speakPocketTts(text);
       return { ...result, providerLabel:'Pocket TTS', model:result.voiceModelUsed,
         profileId:'pocket-local', profileName:'Pocket TTS local', fallbackUsed:false };
@@ -1931,13 +1951,14 @@ function setupIPC() {
 
   const attachmentModel = 'muse-ember-1.1';
   ipcMain.handle('hud:runtime', () => ({
-    stt: sttLabels[voice.read().stt],
-    tts: voice.read().tts === 'pocket' ? 'Pocket TTS local' : undefined,
-    vision: attachmentModel, fallback: process.env.OPENROUTER_VISION_MODEL,
+    stt: engines.store.selected('realtime')?.name || engines.store.selected('stt')?.name || sttLabels[voiceSettings().stt],
+    tts: engines.store.selected('realtime')?.name || engines.store.selected('tts')?.name || (voiceSettings().tts === 'pocket' ? 'Pocket TTS local' : undefined),
+    vision: engines.store.selected('vision')?.name || attachmentModel, fallback: process.env.OPENROUTER_VISION_MODEL,
   }));
   const voiceStreams = new Map<string, AbortController>();
   ipcMain.on('orb:cancel-llm', (event, id: string) => voiceStreams.get(event.sender.id + ':' + id)?.abort());
   ipcMain.handle('llm:complete', async (_event, request: {
+    verify?: boolean;
     desktopTools?: boolean;
     voiceId?: string;
     route: 'vision' | 'chat' | 'vision-fallback';
@@ -1945,6 +1966,17 @@ function setupIPC() {
     messages: ChatCompletionMessageParam[];
     maxTokens: number;
   }) => {
+    if (_event.senderFrame !== mainWindow?.webContents.mainFrame) return {managed:true,error:'Janela inválida.'};
+    const engineKey = request.voiceId && _event.sender.id + ':' + request.voiceId;
+    const engineController = new AbortController();
+    if (engineKey) voiceStreams.set(engineKey,engineController);
+    try {
+      const managed = await engineComplete(engines.store, request as Parameters<typeof engineComplete>[1],
+        AbortSignal.any([engineController.signal,AbortSignal.timeout(60000)]));
+      if (managed) return managed;
+    } finally {
+      if (engineKey) voiceStreams.delete(engineKey);
+    }
     const vision = request.route === 'vision';
     const chat = request.route === 'chat';
     const role = chat ? request.role : undefined;

@@ -3,16 +3,19 @@ import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
+import fs from 'node:fs';
 import {activeGuide,executable,locateForAction,prepareArrow,type Choice} from './windowGuide';
 import {GuideError,resolveGuideModel,type Point,type Frame} from './guideCore';
 import {automation,powershell,authorizeTarget,risky} from './uiAutomation';
-import {needsNavigation,observedTarget,stepLimit,callPlan,desktopRequest,directUrl,matching,parseCall,requestedChromeProfile,requestedSite,webUrl,type Control,type UiResult} from './uiTools';
+import {requestedControl,controlData,needsNavigation,observedTarget,stepLimit,callPlan,desktopRequest,directUrl,matching,parseCall,requestedChromeProfile,requestedSite,webUrl,type Control,type UiResult} from './uiTools';
 import {readChromeProfiles,navigateBrowser} from './windowsApps';
 import {norm,safeRequest,type UiStep,type UiPlan} from './uiPlan';
 import {sequence,outcome,stepName,TaskFault,type Progress,type Receipt} from './uiSequence';
 
 const errors:Record<string,string>={
   stopped:'Tarefa interrompida, senhor.',
+  click:'Parei por um clique do usuário, senhor.',
+  escape:'Parei ao receber Esc, senhor.',
   changed:'A janela ou o controle mudou. Interrompi a tarefa, senhor.',
   focus:'Não consegui ativar a janela, senhor.',
   privilege:'Não posso controlar uma janela elevada ou protegida, senhor.',
@@ -27,7 +30,7 @@ const fault=(code:string)=>new TaskFault(errors[code]||'O controle local ficou i
 const delay=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 // A worker has a single ordered stream. A lost reply never causes another write.
-function worker(rust:boolean,signal:AbortSignal,onFailure?:(e:TaskFault)=>void){
+function worker(rust:boolean,signal:AbortSignal,onFailure?:(e:TaskFault)=>void,onRecover?:()=>void){
   signal.throwIfAborted();
   const {SystemRoot,TEMP,TMP}=process.env;
   const child=spawn(rust?executable():powershell,rust?['ui']:['-NoLogo','-NoProfile','-NonInteractive','-Command',automation],{
@@ -60,6 +63,7 @@ function worker(rust:boolean,signal:AbortSignal,onFailure?:(e:TaskFault)=>void){
   lines.on('line',line=>{
     try {
       const msg=JSON.parse(line);
+      if(msg.recovering===true){onRecover?.();return;}
       if(msg.error) return fail(fault(msg.error));
       if(typeof msg.verified==='boolean'||msg.missing) finished=true;
       if(pending){const p=pending;pending=undefined;p.resolve(msg);}
@@ -140,8 +144,39 @@ class Display {
   }
 }
 
+function preferencePath(){
+  return path.join(app.getPath('userData'),'desktop-capture.json');
+}
+function automaticCapture(){
+  try{return JSON.parse(fs.readFileSync(preferencePath(),'utf8')).enabled===true;}catch{return false;}
+}
+
+// Project events locally. Never serialize raw tools, model output, titles, values or screenshots.
+class TaskLog {
+  private file?:string;
+  private readonly privateInput:boolean;
+  constructor(id:string,query:string){
+    this.privateInput=/\b(?:digit|escrev|preench|col[eai]|insir|senha|password|token|credencial|pin|secret)\w*/.test(norm(query));
+    try{
+      const dir=path.join(app.getPath('userData'),'desktop-tasks');
+      fs.mkdirSync(dir,{recursive:true});
+      this.file=path.join(dir,id+'.jsonl');
+      this.event('pedido',this.privateInput?'[entrada omitida]':query.replace(/https?:\/\/\S+/gi,'[URL]'));
+    }catch{/* unavailable in isolated tests */}
+  }
+  event(event:string,detail:unknown){
+    if(!this.file)return;
+    try{fs.appendFileSync(this.file,JSON.stringify({time:new Date().toISOString(),event,detail})+'\n');}
+    catch{this.file=undefined;}
+  }
+  seen(controls:Control[]){
+    this.event('controles',this.privateInput?{total:controls.length}:controlData(controls));
+  }
+}
+
 class Task {
   id=randomUUID();
+  readonly log:TaskLog;
   cancel=new AbortController();
   view:Display;
   progress:Progress={index:0,completed:0,receipt:'ready',message:''};
@@ -151,8 +186,9 @@ class Task {
   private timer:NodeJS.Timeout;
   private inventory!: {active:number;choices:Choice[]};
   constructor(main:BrowserWindow,readonly query:string,readonly cycle:boolean){
+    this.log=new TaskLog(this.id,query);
     this.view=new Display(main,this.cancel);
-    this.monitor=worker(true,this.cancel.signal,e=>this.cancel.abort(e));
+    this.monitor=worker(true,this.cancel.signal,e=>this.cancel.abort(e),()=>this.log.event('foco','recuperando'));
     this.timer=setTimeout(()=>this.cancel.abort(fault('timeout')),110000);
   }
   async begin(){
@@ -170,7 +206,8 @@ class Task {
     clearTimeout(this.timer);
     const result=receipt?.message??outcome(this.progress,error);
     const names=receipt?.windows??receipt?.controls?.map(c=>c.name||c.role);
-    this.view.show(error?'Interrompido':'Resultado',result+(names?'\n'+names.join(' · '):'')+(this.progress.completed && error?
+    this.log.event('parada',error instanceof TaskFault?error.message:error?'falha':receipt?.verified?'verificado':result.endsWith('?')?'pergunta':'sem confirmação');
+    this.view.show(result.endsWith('?')?'Pergunta':error?'Interrompido':'Resultado',result+(names?'\n'+names.join(' · '):'')+(this.progress.completed && error?
       '\nEtapas verificadas: '+this.progress.completed:''),[],true);
     if(!this.cancel.signal.aborted)this.cancel.abort();
     return result;
@@ -186,9 +223,10 @@ class Task {
   private async select(window:string) {
     const available=this.inventory.choices.filter(c=>c.pid!==process.pid);
     const candidates=window?matching(available,window,c=>c.title):available;
-    const current=candidates.find(c=>c.hwnd===this.inventory.active);
+    const current=available.find(c=>c.hwnd===this.inventory.active && (!window || matching([c],window,x=>x.title).length));
+    this.log.event('seleção',{matches:candidates.length,active:!!current});
     if(!candidates.length)throw new TaskFault('Não encontrei uma janela visível para esse pedido, senhor.');
-    let target=window ? (candidates.length===1?candidates[0]:undefined) : current;
+    let target=current ?? (window && candidates.length===1?candidates[0]:undefined);
     if(!target) {
       const index=await this.ask('Qual janela devo ativar e controlar?',candidates.map(c=>'#'+c.hwnd+' · '+c.title));
       target=candidates[index];
@@ -217,6 +255,10 @@ class Task {
     const call=parseCall(proposal);
     if(!call||++this.calls>(this.cycle?2+stepLimit*2:4))throw fault('unsafe');
     const {name,args}=call;
+    this.log.event('operação',name);
+    if(name==='ui_click' && this.observed){
+      this.log.event('alvo',controlData(this.observed).findIndex(c=>c.name===args.label));
+    }
     const {signal}=this.cancel;
     signal.throwIfAborted();
     if(name==='chrome_profile' && this.calls===1){
@@ -269,6 +311,8 @@ class Task {
         const reply=await reader.read({op:'observe',hwnd:this.chosen!.hwnd,pid:this.chosen!.pid,chrome:this.selector});
         if(!Array.isArray(reply.controls))throw fault('worker');
         const controls:Control[]=reply.controls;
+        this.log.seen(controls);
+        this.log.event('menus',controls.filter(c=>typeof c.expanded==='boolean').map(c=>[c.role,c.expanded]));
         if(this.cycle && !this.progress.completed)this.navigating=needsNavigation(this.query,controls);
         this.observed=controls;
         return {ok:true,verified:true,controls,message:'Encontrei '+controls.length+' controles visíveis, senhor.'};
@@ -280,8 +324,9 @@ class Task {
       if(this.navigating){
         if(name!=='ui_click' || (args.window||'')!==this.window)throw fault('unsafe');
         this.boundControl=observedTarget(this.observed,args.label);
-        if(!this.boundControl)throw fault('unsafe');
-        plan={window:this.window,steps:[{op:'click',label:this.boundControl.name}]};
+        if(!this.boundControl && (args.label!==requestedControl(this.query) || risky(args.label) ||
+           controlData(this.observed).some(c=>norm(c.name)===norm(args.label))))throw fault('unsafe');
+        plan={window:this.window,steps:[{op:'click',label:args.label}]};
       } else if(this.progress.completed || !['ui_click','ui_key','ui_type','ui_scroll'].includes(name)){
         throw fault('unsafe');
       }
@@ -341,6 +386,10 @@ class Task {
           matches=[all[0]];
         }
       }
+      if(step.op==='click' && matches.length>1 && !risky(step.label)){
+        const preferred=observedTarget(matches,step.label);
+        if(preferred)matches=matches.filter(c=>c.id===preferred.id && c.role===preferred.role && c.name===preferred.name);
+      }
       if(step.op==='key' && matches.length!==1)throw fault('unsafe');
       const index=matches.length===1?0:await this.ask('Qual controle, senhor?',
         matches.map(c=>(c.name||c.id||'Sem nome')+' · '+c.role+' #'+(all.indexOf(c)+1)));
@@ -348,7 +397,7 @@ class Task {
       const ready=await uia.read(all.indexOf(selected));
       await authorizeTarget(step,selected,async detail=>{
         await this.ask(detail+'\n'+target.title,['Autorizar uma vez']);
-      },!!point);
+      },!!point && !automaticCapture());
       return ready.point;
     };
     try {
@@ -357,7 +406,8 @@ class Task {
       let visualCheck:(()=>Promise<void>)|undefined;
       if(!coords){
         const selection=activeGuide(),route=resolveGuideModel(selection)!;
-        await this.ask('Posso enviar uma captura desta janela para '+route.provider+' ('+route.model+')?\n'+target.title+' · #'+target.hwnd+'\n'+label,['Autorizar 1 captura']);
+        this.log.event('reserva','visão');
+        if(!automaticCapture())await this.ask('Posso enviar uma captura desta janela para '+route.provider+' ('+route.model+')?\n'+target.title+' · #'+target.hwnd+'\n'+label,['Autorizar 1 captura']);
         await check();
         show('Localizando pela Visão');
         const question=tab?'Localize o centro da aba “'+step.label+'” na barra de abas. Se houver mais de uma, responda ambiguous.':step.op==='type'?'Localize o campo '+step.label:step.op==='scroll'?'Localize a área de rolagem vertical':
@@ -376,7 +426,6 @@ class Task {
       await cursor.approach();
       if(step.op==='close'){
         await this.monitor.read({op:'armClose'});
-        await this.ask('Fechar esta janela? Alterações não salvas podem ser perdidas.\n'+target.title+' · #'+target.hwnd,['Fechar esta janela']);
       }
       await check(coords);
       await visualCheck?.();
@@ -420,7 +469,7 @@ export function registerUiTasks(main:()=>BrowserWindow|null) {
   let active:Task|undefined,previous:Display|undefined;
   const trusted=(e:Electron.IpcMainEvent|Electron.IpcMainInvokeEvent)=>!!main()&&e.senderFrame===main()?.webContents.mainFrame;
   function finish(task:Task,error?:unknown,receipt?:UiResult){
-    if(active!==task)return 'Tarefa interrompida, senhor.';
+    if(active!==task)return task.cancel.signal.reason instanceof TaskFault?task.cancel.signal.reason.message:'Tarefa interrompida, senhor.';
     active=undefined;
     previous=task.view;
     return task.finish(error,receipt);
@@ -428,6 +477,21 @@ export function registerUiTasks(main:()=>BrowserWindow|null) {
   function stop(){
     if(active)active.cancel.abort(new TaskFault('Tarefa interrompida, senhor.'));
   }
+  ipcMain.handle('ui:capture-setting',(e,enabled)=>{
+    if(!trusted(e))return false;
+    if(typeof enabled==='boolean')fs.writeFileSync(preferencePath(),JSON.stringify({enabled}));
+    return automaticCapture();
+  });
+  ipcMain.on('ui:decision',(e,id,decision)=>{
+    if(trusted(e)&&active?.id===id&&active&&['ask','done','ui_click','visual','invalid','local','unavailable','limit','unchanged'].includes(decision))
+      active.log.event('decisão',decision);
+  });
+  ipcMain.on('ui:end',(e,id,reason)=>{
+    if(!trusted(e)||!active||active.id!==id||active.running)return;
+    active.log.event('fim',reason==='ask'?'pergunta':reason==='launch'?'abrir aplicativo':'falha');
+    const message=reason==='launch'?'Abrindo o aplicativo, senhor.':reason==='ask'?'Qual controle devo usar, senhor?':'Não consegui verificar o resultado, senhor.';
+    finish(active,undefined,{ok:false,verified:false,message});
+  });
   ipcMain.on('ui:stop',e=>{if(trusted(e))stop();});
   app.on('before-quit',stop);
   ipcMain.handle('ui:begin',async(e,query,cycle)=>{

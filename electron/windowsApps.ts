@@ -201,7 +201,7 @@ export async function openInstalled(name: string, prompt = false, list = catalog
   let matches;
   try { matches = matchesFor(name, await list()); }
   catch { return rejected('Não consegui consultar o catálogo de aplicativos do Windows, senhor.'); }
-  if (!matches.length) return rejected('Não encontrei esse aplicativo no catálogo do Windows, senhor.');
+  if (!matches.length) return {ok:false,notFound:true,message:'Não encontrei esse aplicativo no catálogo do Windows, senhor.'};
   if (matches.length > 1) return { ok: false, choices: matches.map(x => x.name),
     message: 'Qual desses aplicativos, senhor?' };
   try {

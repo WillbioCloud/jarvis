@@ -1,6 +1,13 @@
+import {hybridMemory} from './hybridMemory';
 import { assistantPersona } from './assistantPersona';
 import { memoryCompressor as memory, type MemoryAtom } from './memoryCompressor';
 import { isConversationFact, normalizeAtoms, rank, vaults, type Kind } from './vaults';
+
+if(typeof window!=='undefined'){
+  window.electronAPI?.onEnginesChanged?.(catalog=>{
+    if(catalog.choices.embedding && memory.isLoaded)void hybridMemory(memory.store.atoms,'',[]);
+  });
+}
 
 export const models = Object.assign({router:'',fast:'',heavy:'',consolidator:''},
   (() => {
@@ -109,13 +116,13 @@ export function classifyQueryEpistemics(
 
 export function context(
   query: string,
-  options?: { recentDecisionsBlock?: string; destination?: KnowledgeDestination; mutatedInSession?: boolean }
+  options?: { ranked?: MemoryAtom[]; recentDecisionsBlock?: string; destination?: KnowledgeDestination; mutatedInSession?: boolean }
 ) {
   const v = vaults.active;
   normalizeAtoms(v, memory.store.atoms);
   const allFacts = memory.store.atoms.filter(isConversationFact);
   const discovery = isUserDiscoveryQuery(query);
-  const rankedHits = rank(allFacts, query, 5);
+  const rankedHits = options?.ranked ?? rank(allFacts, query, 5);
   const hits = discovery
     ? (() => {
         const merged = [...rankedHits];
@@ -175,7 +182,7 @@ export async function prepare(
   const vault = vaults.active;
   const allFactAtoms = memory.store.atoms.filter(isConversationFact);
   const discovery = isUserDiscoveryQuery(query);
-  const baseHits = rank(allFactAtoms, query, 5);
+  const baseHits = await hybridMemory(allFactAtoms,query,rank(allFactAtoms, query, 5));
   const hits = discovery
     ? (() => {
         const merged = [...baseHits];
@@ -220,6 +227,7 @@ export async function prepare(
       ? 'searxng_search'
       : epistemic.destination;
   const block = context(query, {
+    ranked: vault===vaults.active ? baseHits : undefined,
     recentDecisionsBlock: recentDecisionsText,
     destination,
     mutatedInSession: options?.mutatedInSession,

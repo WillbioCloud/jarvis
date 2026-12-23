@@ -29,6 +29,8 @@ Add-Type -Namespace Jarvis -Name Ui -ReferencedAssemblies System.Drawing -Member
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr context);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetDpiForWindow(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsChild(System.IntPtr parent,System.IntPtr child);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h,out uint pid);
 '@
 if ([Jarvis.Ui]::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Zero) { throw 'dpi' }
 function Emit($data) { [Console]::WriteLine(($data | ConvertTo-Json -Compress -Depth 4)) }
@@ -37,7 +39,8 @@ function Pattern($e,$pattern) {
   if ($e.TryGetCurrentPattern($pattern,[ref]$v)) { return $v }
 }
 function Usable($e) {
-  return $e -and $e.Current.ProcessId -eq $request.pid -and !$e.Current.IsPassword -and
+  return $e -and ($e.Current.ProcessId -eq $request.pid -or
+    ($corePid -and $e.Current.ProcessId -eq $corePid -and [Jarvis.Ui]::IsChild($hw,$core))) -and !$e.Current.IsPassword -and
     $e.Current.IsEnabled -and !$e.Current.IsOffscreen -and !$e.Current.BoundingRectangle.IsEmpty
 }
 function Identity($e) {
@@ -45,6 +48,11 @@ function Identity($e) {
   return "$($e.GetRuntimeId() -join '.')|$($i.AutomationId)|$($i.Name)|$($i.BoundingRectangle)"
 }
 function AssertWindow {
+  # The native monitor owns focus recovery. Never dispatch from a hidden window.
+  $wait=[Diagnostics.Stopwatch]::StartNew()
+  while ([Jarvis.Ui]::GetForegroundWindow() -ne $hw -and $wait.ElapsedMilliseconds -lt 8000) {
+    Start-Sleep -Milliseconds 35
+  }
   if ([Jarvis.Ui]::GetForegroundWindow() -ne $hw -or $win.Current.ProcessId -ne $request.pid -or
       $win.Current.NativeWindowHandle -ne $request.hwnd) { throw 'changed' }
 }
@@ -78,6 +86,12 @@ function Snapshot {
     if ($d.role -in 'Edit','Document','ComboBox') {$d.name=''}
     if ($request.op -eq 'observe') {
       if ($d.role -in 'Edit','Document','ComboBox' -or $node.Current.IsPassword) {continue}
+      if ($d.role -eq 'Button') {
+        $expansion=Pattern $node ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        if ($expansion -and $expansion.Current.ExpandCollapseState -ne 'LeafNode') {
+          $d.expanded=$expansion.Current.ExpandCollapseState -eq 'Expanded'
+        }
+      }
       $ancestor=([System.Windows.Automation.TreeWalker]::ControlViewWalker).GetParent($node)
       $private=$false
       while ($ancestor -and $ancestor.Current.NativeWindowHandle -ne $request.hwnd) {
@@ -109,6 +123,14 @@ function Changed($before,$after) {
       if ($b -and (($down -and $a.y -lt $b.y) -or (!$down -and $a.y -gt $b.y))) {return $true}
     }
     return $false
+  }
+  if ($op -eq 'key' -and $request.key -eq 'Ctrl+L') {
+    $focus=[System.Windows.Automation.AutomationElement]::FocusedElement
+    return (Usable $focus) -and $focus.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and
+      ($focus.Current.AutomationId -match 'address|urlbar|omnibox' -or $focus.Current.Name -match 'endereços|address')
+  }
+  if ($op -eq 'key' -and $request.key -in 'Ctrl+T','Ctrl+Shift+T') {
+    return @($after | Where-Object {$_.role -eq 'TabItem'}).Count -gt @($before | Where-Object {$_.role -eq 'TabItem'}).Count
   }
   if ($op -eq 'key' -and $request.key -eq 'Tab') {
     return [bool]($after | Where-Object {$_.focus -and $_.runtime -ne $runtime})
@@ -149,11 +171,23 @@ try {
   $hw=[IntPtr]([long]$request.hwnd)
   $win=[System.Windows.Automation.AutomationElement]::FromHandle($hw)
   AssertWindow
+  # ApplicationFrameHost owns the title bar. Bind only its visible CoreWindow child.
+  $corePid=0
+  if ($win.Current.ClassName -eq 'ApplicationFrameWindow' -and (Get-Process -Id $request.pid).ProcessName -eq 'ApplicationFrameHost') {
+    $class=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty,'Windows.UI.Core.CoreWindow')
+    $children=@($win.FindAll([System.Windows.Automation.TreeScope]::Children,$class) | Where-Object {!$_.Current.IsOffscreen})
+    if ($children.Count -eq 1) {
+      $core=[IntPtr]$children[0].Current.NativeWindowHandle
+      [uint32]$owner=0
+      [void][Jarvis.Ui]::GetWindowThreadProcessId($core,[ref]$owner)
+      if ($owner -eq $children[0].Current.ProcessId -and [Jarvis.Ui]::IsChild($hw,$core)) {$corePid=$owner}
+    }
+  }
   $caption = $win.Current.Name
   $browser = $win.Current.ClassName -eq 'Chrome_WidgetWin_1' -and (Get-Process -Id $request.pid).ProcessName -eq 'chrome'
   if ($request.chrome -and !$browser) {throw 'changed'}
   if ($op -eq 'observe') {
-    $tree=@(Snapshot | Select-Object -First 200 -Property @('name','role','id','runtime','parent','focus'))
+    $tree=@(Snapshot | Select-Object -First 200 -Property @('name','role','id','runtime','parent','focus','expanded'))
     Emit @{controls=$tree;verified=$true}
     exit
   }

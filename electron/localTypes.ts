@@ -12,5 +12,6 @@ export type LocalResult = {
   message: string;
   items?: LocalItem[];
   choices?: string[];
+  notFound?: boolean;
   inserted?: boolean;
 };

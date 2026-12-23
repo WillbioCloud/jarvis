@@ -1,3 +1,4 @@
+import {destination,shortcut} from '../../electron/uiPlan';
 import type { LocalAction } from '../../electron/localTypes';
 
 type Decision = LocalAction | { kind: 'review' | 'cancel' | 'send' } | { kind: 'reply'; message: string };
@@ -27,6 +28,7 @@ const openVerb = /^(?:abr[ae]|abrir|inici[ae]|iniciar|acesse?|acessar|execut[ae]
 
 export function directDesktop(raw: string): Decision | null {
   const q = request(raw);
+  if(destination(q)||shortcut(q))return null;
   if (/^(?:calma|esper[ae]|segura|muda|mude|altera|altere|revis[ae]|revisar|corrij[ae]|ajust[ae])(?:\b|$)/i.test(q) &&
       /^(?:calma|esper[ae]|segura|revis[ae]r?)$|\b(?:isso|rascunho|prompt|texto|antes|antigravity)\b/i.test(q)) return {kind:'review'};
   if (/^(?:cancel[ae]r?|desist[io]|n[aã]o envi[ae]|deixa pra l[aá])(?:\s+(?:o )?(?:envio|prompt|rascunho|isso|do antigravity))?$/i.test(q)) return {kind:'cancel'};
@@ -89,6 +91,7 @@ export function directDesktop(raw: string): Decision | null {
 export async function planDesktop(raw: string, classify: (instruction: string) => Promise<string>): Promise<Decision | null> {
   const direct = directDesktop(raw);
   if (direct) return direct;
+  if(destination(request(raw))||shortcut(raw))return null;
   const q = request(raw);
   if (!/\b(?:pasta|diret[oó]rio|arquivo|aplicativo|app|programa|antigravity)\b/i.test(q) ||
       !/^(?:quero|preciso|gostaria|d[aá] pra|vamos|localiz|achar|me ajud|mostr|procur|v[eê] |busc|deix|prepar|coloc|tent|cri|abr|tem como)/i.test(q) ||

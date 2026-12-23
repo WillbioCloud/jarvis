@@ -3,7 +3,8 @@ import {directDesktop} from '../../src/services/localIntent';
 import {DesktopCycle} from '../../src/services/desktopCycle';
 import { chromeProfiles, matchesFor, openInstalled } from '../../electron/windowsApps';
 import { stepName, outcome } from '../../electron/uiSequence';
-import { validatePlan, literalPlan } from '../../electron/uiPlan';
+import { DEFAULT_GUIDE } from '../../electron/guideCore';
+import { destination, shortcut, validatePlan, literalPlan } from '../../electron/uiPlan';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JarvisStreamService } from '../../src/services/geminiStream';
@@ -37,6 +38,51 @@ function fixture(fail = '') {
     ask:(s:string)=>service.streamQuery(s,cb,undefined,'hud'),
     voice:(text:string,manualSession:boolean)=>service.streamAudioQuery(null,cb,{text,manualSession})};
 }
+
+test('destinos de interface não viram nomes de aplicativo',()=>{
+  for(const q of ['Abra a aba Produtos do Navegador','Abra a página Perfil','Abra o perfil Trabalho','Abra o site exemplo.org','Abra as configurações do Editor']){
+    assert.equal(directDesktop(q),null);
+    assert(destination(q));
+  }
+  assert.equal(destination('Abra as configurações do Editor')?.app,'Editor');
+  assert.equal(destination('Abra a aba Produtos do Navegador')?.label,'Produtos');
+  assert.equal(destination('Abra as configurações do Windows'),undefined);
+});
+
+test('atalhos são validados contra o pedido e a lista fechada',()=>{
+  for(const [q,key] of [['Restaure as abas fechadas','Ctrl+Shift+T'],['Restaurar abas fechadas','Ctrl+Shift+T'],
+    ['Ctrl+T','Ctrl+T'],['tecle Ctrl + L','Ctrl+L'],['Alt+Esquerda','Alt+Left'],['Ctrl+Tab','Ctrl+Tab']]){
+    assert.equal(shortcut(q),key);
+    assert.deepEqual(validatePlan(q,literalPlan(q))?.steps,[{op:'key',key}]);
+    assert(!validatePlan(q,{window:'',steps:[{op:'key',key:'Ctrl+W'}]}));
+  }
+  for(const q of ['Ctrl+W','Alt+F4','Ctrl+Enter','Ctrl+T e excluir','Ctrl+Shift+P'])assert(!shortcut(q));
+});
+
+test('fechamento só aceita ordem explícita, ações sensíveis mantêm aprovação',async()=>{
+  const q='Feche a janela do Editor';
+  assert.deepEqual(validatePlan(q,literalPlan(q))?.steps,[{op:'close'}]);
+  assert(!validatePlan('mostre a janela fechada',{window:'fechada',steps:[{op:'close'}]}));
+  for(const name of ['Excluir','Enviar','Publicar','Comprar','Push']){
+    let count=0;
+    await ui.authorizeTarget({op:'click',label:name},button(name),async()=>{count++});
+    assert.equal(count,1);
+  }
+});
+
+test('só falha de catálogo tenta navegação, sem repetir abertura despachada',async()=>{
+  for(const notFound of [true,false]){
+    const f=fixture();
+    let launches=0;
+    window.electronAPI!.localAction=async()=>{
+      launches++;
+      return {ok:false,notFound,message:'Falha.'};
+    };
+    await f.ask('Abra o Editor');
+    assert.equal(launches,1);
+    assert.equal(f.calls.some(c=>c.name==='ui_observe'),notFound);
+  }
+});
 
 test('artigos, qualificadores, prioridade do nome integral e recibo do pacote',async()=>{
   for(const article of ['o','a','os','as','um','uma']){
@@ -113,6 +159,18 @@ test('decide de novo com a janela observada e mantém dados não confiáveis for
   }
 });
 
+test('menu recolhido pode ser reaberto uma vez antes de navegar',async()=>{
+  const menu={...button('Editor'),expanded:false};
+  const sim=simulation([[menu],[menu],[button('Configurações')],[button('Geral')]],
+    [go('Configurações'),{status:'done'}]);
+  const result=await sim.run('Abra as configurações do Editor');
+  assert(result?.verified);
+  assert.equal(sim.calls.filter(name=>name==='ui_click').length,3);
+  const stillClosed=simulation([[menu],[menu],[menu]],[]);
+  assert.equal((await stillClosed.run('Abra as configurações do Editor'))?.ok,false);
+  assert.equal(stillClosed.calls.filter(name=>name==='ui_click').length,2);
+});
+
 test('alvo de clique fora da tela permite navegar por controles intermediários',async()=>{
   const sim=simulation([[button('Menu')],[button('Preferências')],[button('Geral')]],
     [go('Menu'),go('Preferências'),{status:'done'}]);
@@ -126,7 +184,7 @@ test('controle malicioso, risco, texto inventado, alvo ausente e pergunta não d
     assert.equal((await sim.run())?.ok,false);
     assert.deepEqual(sim.calls,['ui_list_windows','ui_observe']);
   }
-  for(const proposal of [go('Inexistente'),go('Menu'),{status:'ask'},{name:'ui_type',args:{label:'Menu',text:'abc'}},'interrupt']){
+  for(const proposal of [go('Inexistente'),go('Menu'),{status:'ask',reason:'ambiguous'},{name:'ui_type',args:{label:'Menu',text:'abc'}},'interrupt']){
     const sim=simulation([[button('Menu','deleteButton')]],[proposal]);
     assert.equal((await sim.run())?.ok,false);
     assert.equal(sim.calls.length,2);
@@ -337,7 +395,11 @@ test('IPC do uiTask vincula a janela, distingue nomes e só despacha depois da a
   const task=require.resolve('../../electron/uiTask'),oldTask=require.cache[task];
   try {
     require.cache[id]={exports:{BrowserWindow:Panel,ipcMain:ipc,screen,app:new EventEmitter()}} as NodeModule;
-    require.cache[guide]={exports:{executable:()=>'mock',prepareArrow:async()=>({approach(){},pulse(){}})}} as NodeModule;
+    require.cache[guide]={exports:{executable:()=>'mock',
+      activeGuide:()=>DEFAULT_GUIDE,locateForAction:async()=>{
+        actions.push('vision');
+        return {point:{x:100,y:100},check:async()=>{}};
+      },prepareArrow:async()=>({approach(){},pulse(){}})}} as NodeModule;
     Object.defineProperty(process,'platform',{value:'win32'});
     process.env.SystemRoot ??= 'test';
     cp.spawn=(_:string,args:string[])=>{
@@ -370,6 +432,12 @@ test('IPC do uiTask vincula a janela, distingue nomes e só despacha depois da a
     window.electronAPI!.beginUiTask=async (query,cycle)=>handlers['ui:begin'](event,query,cycle);
     window.electronAPI!.executeUiTask=async (id,call)=>handlers['ui:execute'](event,id,call);
     window.electronAPI!.stopUiTask=()=>ipc.emit('ui:stop',event);
+    assert.equal(handlers['ui:capture-setting'](event),false);
+    window.electronAPI!.completeModel=async()=>({text:JSON.stringify({status:'ask'})});
+    await f.ask('Clique no botão Opções');
+    assert.deepEqual(actions,['Autorizar 1 captura','vision','Autorizar uma vez','click Ana']);
+    actions.length=0;
+    window.electronAPI!.completeModel=async()=>({text:JSON.stringify({status:'done'})});
     await f.ask('clica em Ana');
     assert.deepEqual(actions,['click Ana']);
     assert.match(f.replies.at(-1)!,/verifiquei/);

@@ -43,6 +43,21 @@ export interface ElectronAPIConfig {
 }
 
 const electronAPI = {
+  engineCommand: (command: import('./engines/schema').EngineCommand) => ipcRenderer.invoke('engines:command', command),
+  engineSearch: (data: import('./engines/schema').MemoryRequest) => ipcRenderer.invoke('engines:search', data),
+  onEnginesChanged: (callback: (catalog:import('./engines/schema').Catalog)=>void) => {
+    const listener = (_event:unknown, catalog:import('./engines/schema').Catalog) => callback(catalog);
+    ipcRenderer.on('engines:changed',listener);
+    return () => {ipcRenderer.removeListener('engines:changed',listener);};
+  },
+  cancelEngineLive: () => ipcRenderer.send('engines:cancel'),
+  engineLive: async (audio:ArrayBuffer,onPcm:(data:string)=>void) => {
+    const id=crypto.randomUUID();
+    const listener=(_event:unknown,turn:string,chunk:string)=>{if(turn===id)onPcm(chunk);};
+    ipcRenderer.on('engines:pcm',listener);
+    try{return await ipcRenderer.invoke('engines:live',id,audio);}
+    finally{ipcRenderer.removeListener('engines:pcm',listener);}
+  },
   openBrowser: (url: string): Promise<ToolResult> => {
     return ipcRenderer.invoke('tools:open_browser', url);
   },
@@ -169,6 +184,9 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:execute', toolName, args);
   },
 
+  desktopCaptureSetting: (enabled?:boolean)=>ipcRenderer.invoke('ui:capture-setting',enabled),
+  uiDecision:(id:string,decision:string)=>ipcRenderer.send('ui:decision',id,decision),
+  endUiTask:(id:string,reason:string)=>ipcRenderer.send('ui:end',id,reason),
   beginUiTask: (query:string,cycle?:boolean) => ipcRenderer.invoke('ui:begin',query,cycle),
   executeUiTask: (id:string,plan:unknown) => ipcRenderer.invoke('ui:execute',id,plan),
   stopUiTask: () => ipcRenderer.send('ui:stop'),

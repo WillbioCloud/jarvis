@@ -8,7 +8,14 @@ export type UiPlan = { window:string; steps:UiStep[] };
 export const norm = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim();
 const control = /\b(?:minimiz\w*|ativ[ae]\w*|foqu\w*|focaliz\w*|traga|trazer|rol[ae]\w*|des[cç]a|suba|cliqu\w*|clic[ao]\w*|toqu\w*|escolh\w*|aperte|acion\w*|pression\w*|tecl\w*|digit\w*|preench\w*|selecion\w*|fech\w*|localiz\w*|aponte|mostre|escrev\w*)\b/;
 const denied = /\b(?:senha|password|token|pin|credencial|cartao|terminal|prompt de comando|powershell|cmd|shell|executar comando)\b/;
-export const keys = ['Enter','Tab','Space','Delete','Backspace','Home','End','PageUp','PageDown','Up','Down','Left','Right'];
+export const shortcuts=['Ctrl+T','Ctrl+Shift+T','Ctrl+L','Ctrl+Tab','Alt+Left'];
+export function shortcut(raw:string){
+  const s=norm(raw).replace(/[.!?]+$/,'').replace(/^(?:jarvis[, ]+)?(?:por favor[, ]+)?(?:pode(?:ria)? )?/,'');
+  if(/^(?:restaur\w*|reabr\w*|recuper\w*) (?:as? |a ultima |a ultima das )?(?:abas?|guias?) (?:que (?:eu )?fechei|fechadas?|encerradas?)(?: (?:na janela|no|do) .+)?$/.test(s))return 'Ctrl+Shift+T';
+  const key=s.replace(/^(?:tecle|pressione|aperte|use) /,'').replace(/ na janela .+$/,'').replace(/\s*\+\s*/g,'+').replace('esquerda','left');
+  return shortcuts.find(k=>k.toLowerCase()===key);
+}
+export const keys = [...shortcuts,'Enter','Tab','Space','Delete','Backspace','Home','End','PageUp','PageDown','Up','Down','Left','Right'];
 export const stopRequest = /^(?:jarvis[, ]+)?(?:par[ae]r?|interrompa|cancel[ae]r?)(?: a tarefa)?[.!? ]*$/i;
 export const navigation = /^(?:jarvis[, ]+)?(?:pode(?:ria)? )?(?:va|vai|ir|entr[ae]r?|acesse?|naveg\w*|visit\w*)\s+/;
 export function safeRequest(raw:string) {
@@ -22,6 +29,7 @@ export function isUiRequest(raw:string) {
   if (/^(como|por que|explique|o que|sera que|se |quando |nao |nunca )/.test(s)) return false;
   if (/^(?:jarvis[, ]+)?(?:liste|mostre|quais sao) (?:as )?janelas\b/.test(s) ||
       /^(?:observe|inspecione) (?:a |os )?(?:janela|controles|tela)\b/.test(s)) return true;
+  if (shortcut(raw))return true;
   if (navigation.test(s) && !/\b(?:pasta|diretorio)\b/.test(s)) return true;
   if (!control.test(s) && !tabVerb.test(s)) return false;
   return /\b(?:janela|botao|controle|campo|link|aba|guia|barra de pesquisa|barra de busca|menu|rota visual|modo visual)\b/.test(s) ||
@@ -38,14 +46,34 @@ const ops:Record<UiStep['op'],RegExp> = {
 function parts(raw:string) {
   return raw.trim().replace(/[.!?]+$/,'').split(/\s*(?:,?\s+e\s+|,\s*|;\s*)(?:depois\s+|em seguida\s+)?(?=(?:minimiz|ativ|foqu|traga|rol|desça|suba|cliq|clic|aperte|acion|pression|digit|preench|selecion|fech|localiz|aponte|mostre|escrev))/i);
 }
-function windowName(raw:string) {
-  const chrome = /\b(?:aba|guia)\b/i.test(raw) && /(?:\b(?:no|do) (?:Google )?Chrome$|^(?:no )?(?:Google )?Chrome,)/i.test(raw);
-  if (chrome && !/\bjanela\b/i.test(raw)) return 'Chrome';
+export function destination(raw:string){
+  const body=raw.trim().replace(/[.!?]+$/,'').replace(/,?\s+(?:para mim|pra mim|por favor)$/i,'');
+  const m=body.match(/^(?:jarvis[, ]+)?(?:por favor[, ]+)?(?:pode(?:ria)? )?(?:abr[ae]|abrir|entre|entrar|acesse?|visite|ir|v[aá]|navegue|mostre|selecione|mude)\s+(?:(?:para|em)\s+)?(?:(?:n?[oa]s?|uma?)\s+)?(configura[cç][oõ]es|ajustes|prefer[eê]ncias|aba|guia|perfil|p[aá]gina|site|se[cç][aã]o|menu)\b(.*)$/i);
+  if(!m)return;
+  const kind=norm(m[1]);
+  const settings=/^(configuracoes|preferencias|ajustes)$/.test(kind);
+  const tail=m[2].trim();
+  if(settings && (!tail || /^(?:do|da) (?:windows|microsoft)$/i.test(tail)))return;
+  const parts=tail.match(/^(?:(.+?)\s+)?(?:n[oa]|d[oa]|na janela|da janela)\s+(?:(?:janela|aplicativo|app) (?:d[oa] )?)?(.+)$/i);
+  const app=parts && (settings || parts[1]) ? parts[2] : undefined;
+  const label=settings?m[1]:parts?.[1]||tail.replace(/^(?:d[oa]|de) /i,'');
+  return {kind,label,app,settings};
+}
+
+export function windowName(raw:string) {
+  if(shortcut(raw)){
+    const app=raw.match(/\b(?:no|do) (.+?)[.!?]*$/i);
+    if(app && !/\bjanela\b/i.test(raw))return app[1];
+  }
+  const target=destination(raw);
+  if(target?.app)return target.app;
   const title = raw.match(/\bjanela\s+(?:(?:do|da|de)\s+)?(.+?)(?=,|$)/i)?.[1] || '';
   return /^(?:atual|ativa|selecionada|em foco|da frente|em primeiro plano)$/i.test(title.trim())?'':title.trim();
 }
 function simple(raw:string):UiStep|null {
   const s = norm(raw);
+  const combo=shortcut(raw);
+  if(combo)return {op:'key',key:combo};
   const key = keys.find(k=>s.replace(/ na janela .+$/,'').endsWith(' '+k.toLowerCase()));
   if (key && ops.key.test(s) && !/botao/.test(s)) return {op:'key',key};
   const tab = raw.match(/\b(?:aba|guia)\s+(?:chamada\s+)?["“]?([^"”]+?)["”]?(?:\s+na janela.*|\s+(?:no|do) (?:Google )?Chrome)?$/i);
@@ -86,17 +114,23 @@ export function validatePlan(raw:string, proposal:unknown):UiPlan|null {
   const steps:UiStep[]=[];
   for(const [i,phrase] of clauses.entries()){
     const step=p.steps[i], s=norm(phrase);
+    const combo=shortcut(phrase);
+    if(combo){
+      if(step?.op!=='key'||step.key!==combo)return null;
+      steps.push({op:'key',key:combo});
+      continue;
+    }
     if (!step || !Object.hasOwn(ops,step.op) || (!ops[step.op].test(s) && !(step.op==='click' && tabVerb.test(s)))) return null;
     const title=windowName(phrase);
     if(title && norm(title)!==norm(p.window)) return null;
     if (step.op==='close'||step.op==='minimize') {
-      if(i!==clauses.length-1 || /\b(?:aba|guia|menu|painel)\b/.test(s) || step.op==='close' && !/\bjanela\b/.test(s)) return null;
+      if(i!==clauses.length-1 || /\b(?:aba|guia|menu|painel)\b/.test(s) || step.op==='close' && !/\b(?:feche|fecha|fechar|fechasse)\s+(?:(?:a|essa|esta|minha)\s+)?janela\b/.test(s)) return null;
       steps.push({op:step.op});
     } else if(step.op==='activate'){
       if(i!==0) return null;
       steps.push({op:'activate'});
     } else if(step.op==='key'){
-      if (!keys.includes(step.key) || !s.split(/\s+/).includes(step.key.toLowerCase())) return null;
+      if (shortcuts.includes(step.key) || !keys.includes(step.key) || !s.split(/\s+/).includes(step.key.toLowerCase())) return null;
       steps.push({op:'key',key:step.key});
     } else if(step.op==='scroll'){
       if (step.direction!=='up' && step.direction!=='down') return null;

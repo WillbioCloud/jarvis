@@ -1,3 +1,4 @@
+import { hybridMemory } from './hybridMemory';
 /**
  * ToolRegistry Unificado e Matriz de Risco do JARVIS (Etapa 5 - SDD v2 §T3)
  *
@@ -488,7 +489,7 @@ export class ToolRegistryService {
         normName === 'open_folder' ? {kind:normName,folder:rawArgs.folderPath} : null;
       if (!action) return ToolOutcome.failure('Informe o nome e o destino, senhor.', 'MISSING_PARAM');
       const result = await context.electronAPI.localAction(action);
-      return result?.ok ? ToolOutcome.success(result.message,{verified:result.verified}) : ToolOutcome.failure(result?.message || 'Ação interrompida.', 'LOCAL_ERROR');
+      return result?.ok ? ToolOutcome.success(result.message,{verified:result.verified}) : ToolOutcome.failure(result?.message || 'Ação interrompida.', 'LOCAL_ERROR',result?.notFound?{notFound:true}:undefined);
     }
 
     if (tool.requiresConfirmation !== false && !context.confirmed) {
@@ -889,7 +890,9 @@ export class ToolRegistryService {
       execute: async (args, ctx) => {
         const query = (args.query || args.q || '').trim();
         if (!query) return ToolOutcome.failure('Termo de busca de memória não especificado.', 'MISSING_PARAM');
-        const atoms = ctx.memoryCompressor?.searchAtoms?.(query, 5) || [];
+        const lexical = ctx.memoryCompressor?.searchAtoms?.(query, 5) || [];
+        const facts = ctx.memoryCompressor?.store?.atoms;
+        const atoms = facts ? await hybridMemory(facts, query, lexical) : lexical;
         if (atoms.length === 0) {
           return ToolOutcome.success('Nenhum fato relevante encontrado na memória para esta consulta.', []);
         }

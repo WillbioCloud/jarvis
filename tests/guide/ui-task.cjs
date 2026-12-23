@@ -140,13 +140,39 @@ async function run(){
   const initial=await observe();
   assert(initial.controls.some(c=>c.name==='Marcar'));
   assert(!initial.controls.some(c=>c.role==='Edit'||c.name==='teste'));
+  let other;
+  if(process.argv.includes('--refocus')){
+    other=new BrowserWindow({width:340,height:210,show:false});
+    await other.loadURL('data:text/html,<title>Temporary distraction</title>');
+    let switched=false;
+    other.on('focus',()=>{switched=true;});
+    other.show();
+    other.focus();
+    for(let n=0;n<25 && !switched;n++)await wait(100);
+    assert(switched,'teste não provocou a troca de janela');
+    // Keep the distraction open. The native guard and UIA must verify foreground before invoking the button.
+  }
   await step('ui_click',{label:'Marcar',window:title});
   assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button']);
+  if(other){
+    const fg=require('node:child_process').execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+      'Add-Type -Namespace Fixture -Name Native -MemberDefinition \'[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();\'; (Get-Process -Id '+fixture.pid+').MainWindowHandle -eq [Fixture.Native]::GetForegroundWindow()'],{encoding:'utf8',windowsHide:true});
+    assert.equal(fg.trim(),'True');
+    console.log('PASS recuperação do foco e botão da janela original');
+    other.destroy();
+  }
   assert((await observe()).controls.some(c=>c.name==='Detalhar'));
   await step('ui_click',{label:'Detalhar',window:title});
   await observe();
   await step('ui_finish');
   assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button','link']);
+  if(process.argv.includes('--close')){
+    await request(main,'Feche a janela '+title);
+    for(let i=0;i<30&&fixture.exitCode===null;i++)await wait(100);
+    assert.notEqual(fixture.exitCode,null);
+    console.log('PASS fechamento explícito sem confirmação');
+    return;
+  }
   await request(main,'Minimize a janela '+title);
   assert.deepEqual(output.trim().split(/\r?\n/),[...expected,'button','link','minimized']);
   console.log('PASS UIA · botão e link alteraram o estado da janela');

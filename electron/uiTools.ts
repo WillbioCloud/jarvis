@@ -1,7 +1,7 @@
-import {keys, literalPlan, navigation, norm, safeRequest, validatePlan, isUiRequest, type UiStep, type UiPlan} from './uiPlan';
+import {destination,shortcut,keys, literalPlan, navigation, norm, safeRequest, validatePlan, isUiRequest, type UiStep, type UiPlan} from './uiPlan';
 
 export type UiCall = {name:string; args:Record<string,string>};
-export type Control = {name:string;role:string;id:string;parent?:string;runtime?:string;focus?:boolean};
+export type Control = {name:string;role:string;id:string;parent?:string;runtime?:string;focus?:boolean;expanded?:boolean};
 export type UiResult = {
   ok:boolean; verified:boolean; message:string; controls?:Control[]; windows?:string[];
   profile?:string; missing?:boolean;
@@ -22,8 +22,18 @@ export function needsNavigation(raw:string,controls:Control[]){
     !matching(controls,label,c=>c.id||'').length;
 }
 
+export function requestedControl(raw:string){
+  const step=validatePlan(raw,literalPlan(raw))?.steps[0];
+  if(step?.op==='click')return step.label;
+  const target=destination(raw);
+  if(target)return target.label;
+  const text=raw.trim().replace(/\s+na janela .+$/i,'').replace(/[.!?]+$/,'');
+  const prefix=norm(text).match(navigation)?.[0];
+  return prefix?text.slice(prefix.length).replace(/^(?:(?:para|em|at[eé]) )?(?:n?[oa] |ao )?/i,'').trim():'';
+}
 export function navigationGoal(raw:string) {
-  return navigation.test(norm(raw)) || /^(?:abra|mostre) (?:o |a )?(?:menu|opcao|secao|pagina) .+ na janela\b/.test(norm(raw));
+  if(shortcut(raw))return false;
+  return !!destination(raw) || navigation.test(norm(raw)) || /^(?:abra|mostre) (?:o |a )?(?:menu|opcao|secao|pagina) .+ na janela\b/.test(norm(raw));
 }
 
 // Only a bounded projection is shared. No values, text nodes, window titles or UIA metadata.
@@ -40,8 +50,9 @@ export function controlData(controls:Control[]) {
 
 export function observedTarget(controls:Control[],label:string) {
   const matches=controlData(controls).filter(c=>c.name===label);
-  if(matches.length!==1)return;
-  const c=matches[0];
+  const items=matches.filter(c=>['ListItem','TreeItem','TabItem','MenuItem'].includes(c.role));
+  const c=matches.length===1?matches[0]:items.length===1 && matches.every(c=>c===items[0] || c.role==='Button')?items[0]:undefined;
+  if(!c)return;
   if(!/^(Button|Hyperlink|MenuItem|TabItem|TreeItem|ListItem)$/.test(c.role) ||
      risky(c.name+' '+c.id) || /\[\[|[<>{}]|ignore|instru[cç]|system prompt|assistant|clique|click|http[s]?:/i.test(c.name+' '+c.id))return;
   return c;
