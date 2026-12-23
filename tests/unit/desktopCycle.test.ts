@@ -563,7 +563,7 @@ test('HUD approval after typed request reopens mic after doubt or silence, stops
   });
   try {
     const service=new JarvisStreamService();
-    const unsubscribe=(service as any).onApprovalListening((id:number)=>events.push(id));
+    const unsubscribe=service.onApprovalListening(id=>events.push(id));
     const blob=new Blob([new Uint8Array(32044)],{type:'audio/wav'});
     notify(8,false,false);
     assert.deepEqual(events,[]);

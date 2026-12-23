@@ -545,6 +545,7 @@ export default function App() {
 
   const isProcessingVoiceRef = useRef(false);
   const isRecordingOrStartingRef = useRef(false);
+  const approvalRecordingRef = useRef(0);
 
   // Pipeline de voz desacoplado do ciclo de gravação
   const runVoicePipeline = useCallback(async (
@@ -588,6 +589,7 @@ export default function App() {
   // Cancela a escuta de voz
   const cancelVoiceListening = useCallback(
     (resumePending = false) => {
+      approvalRecordingRef.current = 0;
       clearTranscript();
       isRecordingOrStartingRef.current = false;
       isProcessingVoiceRef.current = false;
@@ -617,6 +619,8 @@ export default function App() {
   const stopAndSendVoice = useCallback(async (manual = true) => {
     isRecordingOrStartingRef.current = false;
     if (isProcessingVoiceRef.current) return;
+    const approvalId = approvalRecordingRef.current;
+    approvalRecordingRef.current = 0;
     isProcessingVoiceRef.current = true;
     let blob: Blob | null = null;
     try {
@@ -629,6 +633,12 @@ export default function App() {
       isProcessingVoiceRef.current = false;
     }
     const hasBlob = !!blob && blob.size >= 500;
+    if (approvalId) {
+      // Never turn a late answer to a dismissed card into a new user request.
+      if (jarvisStreamService.readyApprovalId === approvalId)
+        await jarvisStreamService.streamAudioQuery(hasBlob ? blob : null, {});
+      return;
+    }
     if (!hasBlob && !jarvisStreamService.hasPending()) {
       setAssistantState('idle');
       return;
@@ -636,16 +646,36 @@ export default function App() {
     await runVoicePipeline(hasBlob ? blob : null);
   }, [runVoicePipeline]);
 
-  // Inicia a escuta direta do microfone
-  useEffect(()=>window.electronAPI?.onDesktopApproval?.((id,ready,voice)=>{
-    if(id && ready && voice && !orbSessionController.sessionActive && modeRef.current==='orb')
-      void startVoiceListeningRef.current(false);
-  }),[]);
+  // A typed request and a spoken request use the same approval card in HUD and orb.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = jarvisStreamService.onApprovalListening(id => {
+      clearTimeout(timer);
+      if (!id) {
+        if (approvalRecordingRef.current) cancelVoiceListening();
+        return;
+      }
+      // The continuous orb session already captures its own voice segments.
+      const listen = () => {
+        if (jarvisStreamService.readyApprovalId !== id || orbSessionController.sessionActive) return;
+        if (jarvisStreamService.approvalPlaybackActive || isProcessingVoiceRef.current) {
+          timer = setTimeout(listen, 250);
+          return;
+        }
+        void startVoiceListeningRef.current(false);
+      };
+      timer = setTimeout(listen, 250);
+    });
+    return () => { clearTimeout(timer); unsubscribe(); };
+  }, [cancelVoiceListening]);
 
   const startVoiceListening = useCallback(async (isInterruption = false) => {
     if (wakeWordService.enrollingVoice || orbSessionController.sessionActive || dictation.isActive()) return;
     // Checagem síncrona rigorosa para impedir múltiplos disparos concorrentes
     if (isRecordingOrStartingRef.current || isProcessingVoiceRef.current) return;
+    if (jarvisStreamService.awaitingDesktopApproval &&
+        (!jarvisStreamService.readyApprovalId || jarvisStreamService.approvalPlaybackActive)) return;
+    approvalRecordingRef.current = jarvisStreamService.readyApprovalId;
     isRecordingOrStartingRef.current = true;
 
     if (assistantStateRef.current === 'speaking' || isInterruption) {
@@ -678,6 +708,7 @@ export default function App() {
       },
       onError: (err) => {
         console.warn('Erro ao acessar microfone:', err);
+        approvalRecordingRef.current = 0;
         isRecordingOrStartingRef.current = false;
         setIsVoiceRecording(false);
         setAssistantState('idle');
@@ -686,6 +717,7 @@ export default function App() {
     });
 
     if (!started) {
+      approvalRecordingRef.current = 0;
       isRecordingOrStartingRef.current = false;
       setIsVoiceRecording(false);
       setAssistantState('idle');

@@ -341,6 +341,49 @@ function present(
     ],
   };
 }
+function sameWindowAndFrame(a: Frame, b: Frame) {
+  return a.choice.hwnd === b.choice.hwnd && a.choice.pid === b.choice.pid && a.choice.tid === b.choice.tid &&
+    a.frame.x === b.frame.x && a.frame.y === b.frame.y && a.frame.width === b.frame.width &&
+    a.frame.height === b.frame.height && a.frame.dpi === b.frame.dpi;
+}
+
+// Compare contours at the actual click position, without searching for a shifted match.
+// A hover tint can change every pixel while leaving icon strokes in place.
+function stablePoint(before: Frame, after: Frame, [x, y]: [number, number]) {
+  const { width, height, dpi } = before.frame;
+  if (after.controls.some(({box:[l,t,r,b]}) => l <= x && x < r && t <= y && y < b)) return false;
+  const radius = Math.ceil(14 * dpi / 96);
+  const left = Math.max(0, x - radius), top = Math.max(0, y - radius);
+  const w = Math.min(width, x + radius + 1) - left, h = Math.min(height, y + radius + 1) - top;
+  const patch = (frame: Frame) => {
+    const image = nativeImage.createFromBuffer(Buffer.from(frame.png, 'base64'));
+    const size = image.getSize();
+    if (size.width !== width || size.height !== height) return;
+    return image.crop({x:left, y:top, width:w, height:h}).toBitmap();
+  };
+  const a = patch(before), b = patch(after);
+  if (!a || !b || a.length !== w * h * 4 || b.length !== a.length) return false;
+  const edge = (pixels: Buffer, i: number, j: number) => {
+    const contrast = Math.max(Math.abs(pixels[i] - pixels[j]), Math.abs(pixels[i+1] - pixels[j+1]),
+      Math.abs(pixels[i+2] - pixels[j+2]));
+    return Math.min(1, Math.max(0, (contrast - 16) / 48));
+  };
+  let overlap = 0, original = 0, current = 0;
+  for (let row = 0; row < h - 1; row++) {
+    for (let col = 0; col < w - 1; col++) {
+      const i = 4 * (row * w + col);
+      for (const j of [i + 4, i + 4 * w]) {
+        const u = edge(a, i, j), v = edge(b, i, j);
+        original += u * u;
+        current += v * v;
+        overlap += u * v;
+      }
+    }
+  }
+  // Blank or obscured patches cannot establish that the target is still there.
+  return original >= 4 && current >= 4 && overlap >= 0.86 * Math.sqrt(original * current);
+}
+
 function signature(view: Frame) {
   return createHash('sha256')
     .update(view.png)
@@ -351,7 +394,7 @@ export type Context = {
   initial?: number;
   context?: TaskContext;
   compose?: boolean;
-  onAction?: () => void;
+  onAction?: (step: string, risk?: string) => void;
   onApp?: (app: string) => void;
   hands?: ReturnType<typeof createHands>;
   exe: string;
@@ -597,7 +640,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         const target = windows[Number(args.window)];
         if (!target) continue;
         await hands.focus(target.choice);
-        ctx.onAction?.();
+        ctx.onAction?.('coloquei a janela em primeiro plano');
         preferred = target.choice.hwnd;
         history.push(entry + ' ' + target.app);
         editor = false;
@@ -628,7 +671,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         }
         signal.throwIfAborted();
         await startCatalogApp(app, false, profile ? { profile, signal } : undefined);
-        ctx.onAction?.();
+        ctx.onAction?.('solicitei a abertura do aplicativo');
         launched.add(requested);
         preferred = 0;
         editor = false;
@@ -658,7 +701,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
           continue;
         const [px, py] = data.point(x, y);
         const fresh = await observe(window.choice);
-        if (!fresh || JSON.stringify(fresh.frame) !== JSON.stringify(view.frame)) continue;
+        if (!fresh || !sameWindowAndFrame(view, fresh)) continue;
         const origin = cursor ? undefined : ctx.origin?.();
         cursor ??= await takeCursor(ctx.exe, signal);
         await cursor.move(view.frame.x + px, view.frame.y + py, origin);
@@ -666,6 +709,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
           feedback = 'Pointer no longer over the target. Check position and focus.';
           continue;
         }
+        ctx.onAction?.('posicionei o ponteiro sobre o alvo');
         await sleep(850, undefined, { signal });
         history.push('hover ' + x + ',' + y);
         continue;
@@ -768,18 +812,26 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         a?.point[0] === b?.point[0] &&
         a?.point[1] === b?.point[1];
       if (
-        JSON.stringify(view.frame) !== JSON.stringify(fresh.frame) ||
+        !sameWindowAndFrame(view, fresh) ||
         ('point' in action
           ? target
             ? !fresh.controls.some((c) => match(target, c))
-            : fresh.png !== view.png
+            : !stablePoint(view, fresh, action.point)
           : !match(focus(view), focus(fresh)))
       ) {
         feedback = 'Target moved or focus changed. Observe again.';
         continue;
       }
       await hands.act(action);
-      ctx.onAction?.();
+      // Report only dispatched input. Never include the draft or a label supplied by the screen.
+      const description = action.action === 'key' ? 'pressionei ' + action.key : {
+        text: 'digitei o texto',
+        click: 'cliquei no alvo',
+        double: 'dei um clique duplo no alvo',
+        up: 'rolei para cima',
+        down: 'rolei para baixo',
+      }[action.action];
+      ctx.onAction?.(description, risk);
       if (action.action === 'text') {
         typed = action.text;
         textWindow = window.choice.hwnd;

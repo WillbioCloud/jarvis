@@ -43,14 +43,15 @@ export function voiceDecision(text: string, owner: boolean, echo: boolean, actio
   )
     return 'approve';
   const verb = clean(action);
+  if (verb === 'enviar' && ['pode mandar', 'envia', 'manda'].includes(reply)) return 'approve';
   return ['pode ' + verb, 'sim pode ' + verb, 'confirmo ' + verb].includes(reply) ? 'approve' : 'wait';
 }
 type ApprovalAudio = (wav: ArrayBuffer, localOnly: boolean) => Promise<{ text: string; owner: boolean }>;
-export function reason(error: unknown) {
+type DesktopProgress = { lastStep?: string; dispatched?: string };
+export function reason(error: unknown, progress?: DesktopProgress) {
   const code = error instanceof Error ? error.message : '';
-  if (code === 'unverified') return 'Fiz a ação, mas não consegui confirmar, senhor.';
   const messages: Record<string, string> = {
-    unverified: 'não confirmei o resultado e evitei repetir a ação',
+    unverified: 'não consegui verificar o resultado na tela',
     stalled: 'a tela não avançou em duas tentativas',
     project: 'não encontrei evidência suficiente no código disponível',
     steps: 'atingi o limite de passos',
@@ -68,9 +69,16 @@ export function reason(error: unknown) {
     captureOff: 'a captura automática para o modelo externo está desativada',
   };
   console.info('[Desktop] fim', messages[code] || 'falha do agente');
-  return code === 'escape' || code === 'stop' || code === 'stopped' || code === 'Tarefa interrompida, senhor.'
-    ? 'Tarefa interrompida, senhor.'
-    : 'Não consegui, senhor. ' + (messages[code] || 'O modelo ou o controle local falhou') + '.';
+  if (['escape', 'stop', 'stopped', 'Tarefa interrompida, senhor.'].includes(code))
+    return 'Tarefa interrompida, senhor.';
+  if (progress?.dispatched && ['send', 'delete', 'publish', 'buy', 'push'].includes(progress.dispatched))
+    return 'Fiz a ação, mas não consegui confirmar, senhor.';
+  const cause = messages[code] || 'o modelo ou o controle local falhou';
+  if (progress || code === 'unverified') {
+    const step = progress?.lastStep ? 'Por último, ' + progress.lastStep : 'Nenhum passo foi executado';
+    return 'Não concluí, senhor. ' + step + '. ' + cause[0].toUpperCase() + cause.slice(1) + '.';
+  }
+  return 'Não consegui, senhor. ' + cause + '.';
 }
 export function registerAgent(
   main: () => BrowserWindow | null,
@@ -162,8 +170,8 @@ export function registerAgent(
     const controller = (active = new AbortController());
     const timer = setTimeout(() => controller.abort(Error('timeout')), 178000);
     let view: Display | undefined;
-    let acted = false,
-      started = false,
+    const execution: DesktopProgress = {};
+    let started = false,
       appName = '';
     let outcome = 'failed';
     try {
@@ -228,8 +236,9 @@ export function registerAgent(
         ignore: [process.pid],
         progress,
         context,
-        onAction: () => {
-          acted = true;
+        onAction: (step, risk) => {
+          execution.lastStep = step;
+          if (risk) execution.dispatched = risk;
         },
         onApp: (name) => {
           appName = name;
@@ -303,8 +312,8 @@ export function registerAgent(
       const interrupted = ['escape', 'stop', 'stopped', 'Tarefa interrompida, senhor.'].includes(
         failure?.message,
       );
-      outcome = interrupted ? 'cancelled' : acted ? 'unverified' : 'failed';
-      return { message: reason(outcome === 'unverified' ? Error('unverified') : failure) };
+      outcome = interrupted ? 'cancelled' : execution.dispatched ? 'unverified' : 'failed';
+      return { message: reason(failure, started ? execution : undefined) };
     } finally {
       if (started && active === controller && outcome !== 'cancelled') {
         recentTasks.push({ goal: goal.slice(0, 1200), app: appName, result: outcome });

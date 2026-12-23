@@ -2025,9 +2025,24 @@ export class JarvisStreamService {
 
   private desktopApproval?: {id:number;ready:boolean};
   public get awaitingDesktopApproval(){return !!this.desktopApproval}
+  private approvalListener?: (id: number) => void;
+  public get readyApprovalId() {
+    return this.desktopApproval?.ready && vaults.active.vault_id === 'owner' ? this.desktopApproval.id : 0;
+  }
+  public get approvalPlaybackActive() {
+    return this.audioPlayer.playing || this.ttsSink.isSpeaking();
+  }
+  public onApprovalListening(listener: (id: number) => void) {
+    this.approvalListener = listener;
+    if (this.readyApprovalId) listener(this.readyApprovalId);
+    return () => { if (this.approvalListener === listener) this.approvalListener = undefined; };
+  }
   constructor() {
     if(typeof window!=='undefined')window.electronAPI?.onDesktopApproval?.((id,ready)=>{
+      const previous = this.desktopApproval;
       this.desktopApproval=id?{id,ready}:undefined;
+      if (previous?.ready && (previous.id !== id || !ready)) this.approvalListener?.(0);
+      if (this.readyApprovalId) this.approvalListener?.(id);
     });
     this.loadKeys();
     memoryCompressor.onMutation((evt) => this.syncMemoryMutation(evt));
@@ -6655,13 +6670,17 @@ export class JarvisStreamService {
     if(pending){
       console.info('[Rota] aprovação pendente');
       try{
-        if(!pending.ready || !audioBlob || vaults.active.vault_id!=='owner' ||
-           this.audioPlayer.playing || this.ttsSink.isSpeaking() || typeof window==='undefined')return;
+        if(!this.readyApprovalId || !audioBlob || this.approvalPlaybackActive || typeof window==='undefined')return;
         const wav=audioBlob.type==='audio/wav' ? await audioBlob.arrayBuffer() : await convertBlobTo16kWav(audioBlob);
-        if(this.desktopApproval!==pending || this.audioPlayer.playing || this.ttsSink.isSpeaking())return;
+        if(this.desktopApproval!==pending || !this.readyApprovalId || this.approvalPlaybackActive)return;
         const started=wake?.metrics?.startedAtEpochMs ?? Date.now()-Math.ceil((wav.byteLength-44)/32);
         await window.electronAPI?.desktopApprovalAudio?.(pending.id,wav,started,!!wake?.localOnly);
       }catch{console.warn('[Desktop] Falha ao verificar confirmação de voz')}
+      finally {
+        // An accepted, cancelled or expired card is cleared by the main process.
+        if (this.desktopApproval === pending && this.readyApprovalId && !wake?.manualSession)
+          this.approvalListener?.(pending.id);
+      }
       return;
     }
     const tAudioStart = performance.now();
