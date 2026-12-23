@@ -5,6 +5,7 @@ import { probe, synthesize, transcribe } from './providers';
 import { MemoryIndex, download, benchmark, compatibility } from './semantic';
 import { liveSession } from './realtime';
 
+import { cheaperModels, cheaperDraft, cheaperSession } from './cheaper';
 export function registerEngines(main: () => BrowserWindow | null) {
   const store = new EngineCatalog(app.getPath('userData'), safeStorage);
   const index = new MemoryIndex();
@@ -16,9 +17,17 @@ export function registerEngines(main: () => BrowserWindow | null) {
     if (!trusted(event)) throw Error('Janela inválida.');
     let message: string | undefined;
     let testing = false;
+    let ciController: AbortController | undefined;
     try {
       const prev = store.view();
-      if (command.op === 'save') await store.save(command.draft);
+      if (command.op === 'cheaper-list')
+        return { catalog: store.view(), listed: await cheaperModels(store, command.draft) };
+      if (command.op === 'save') {
+        const d = command.draft;
+        const validated = d.provider === 'cheaper' ? cheaperDraft(d, await cheaperModels(store, d)) : d;
+        if (store.view().revision !== prev.revision) throw new EngineError('A seleção mudou. Salve novamente.');
+        await store.save(validated);
+      }
       if (command.op === 'remove') store.remove(command.id);
       if (command.op === 'assign') store.assign(command.choices, command.approve);
       const state = store.view();
@@ -37,14 +46,20 @@ export function registerEngines(main: () => BrowserWindow | null) {
       if (command.op === 'test') {
         const m = store.model(command.id);
         const cap = command.cap;
+        const ci = cap === 'realtime' && m.provider === 'cheaper' && m.audio?.includes('realtime');
         if (
           !cap ||
-          (cap === 'stt' || cap === 'tts' || cap === 'realtime' ? !supports(m, cap) : !m.caps.includes(cap))
+          (cap === 'stt' || cap === 'tts' || cap === 'realtime' ? !ci && !supports(m, cap) : !m.caps.includes(cap))
         )
           throw new EngineError('Capacidade indisponível.');
         const start = Date.now();
-        const detail =
-          cap === 'realtime'
+        if (ci) {
+          if (realtime) throw new EngineError('Outra sessão está ativa.');
+          ciController = realtime = new AbortController();
+        }
+        const detail = ciController
+          ? await cheaperSession(m, await store.key(m), 'Diga apenas OK.', ciController.signal)
+          : cap === 'realtime'
             ? await liveSession(m, await store.key(m), null, () => {}, new AbortController().signal)
             : await probe(m, await store.key(m), cap);
         message = detail + ' · ' + (Date.now() - start) + ' ms';
@@ -60,6 +75,7 @@ export function registerEngines(main: () => BrowserWindow | null) {
     } catch (e) {
       return { catalog: store.view(), error: errorText(e) };
     } finally {
+      if (ciController && realtime === ciController) realtime = undefined;
       if (testing) activeTest = false;
     }
   });

@@ -37,6 +37,14 @@ function parseDraft(d: Draft, id: string): Engine {
     !d.caps.every((c) => Object.hasOwn(capabilities, c))
   )
     throw new EngineError('Confira nome, ID e capacidades.');
+  if (d.provider === 'cheaper' && d.base !== defaults.cheaper)
+    throw new EngineError('URL do CheaperInference inválida.');
+  const limit = d.maxSessionUsd ?? 0.1;
+  if (
+    d.provider === 'cheaper' &&
+    (!Number.isFinite(limit) || limit < 0.01 || limit > 25 || Number(limit.toFixed(2)) !== limit)
+  )
+    throw new EngineError('Informe entre US$ 0,01 e US$ 25,00 com até duas casas decimais.');
   const url = new URL(d.base.trim());
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (
@@ -64,6 +72,7 @@ function parseDraft(d: Draft, id: string): Engine {
     id,
     name: d.name.trim(),
     provider: d.provider,
+    maxSessionUsd: d.provider === 'cheaper' ? limit : undefined,
     base: url.href.replace(/\/+$/, ''),
     model: d.model,
     caps: [...new Set(d.caps)],

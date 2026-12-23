@@ -16,6 +16,7 @@ export const capabilities = {
   embedding: 'Embedding',
 };
 export const providers = {
+  cheaper: 'CheaperInference',
   openai: 'OpenAI compatível',
   gemini: 'Gemini',
   local: 'Servidor local',
@@ -33,12 +34,14 @@ export type Engine = {
   caps: Cap[];
   audio?: ('stt' | 'tts' | 'realtime')[];
   voice?: string;
+  maxSessionUsd?: number;
   hasKey: boolean;
 };
 export type Draft = Omit<Engine, 'hasKey'> & { key?: string; clearKey?: boolean };
 export type Choices = Partial<Record<Role, string>>;
 export type Catalog = { models: Engine[]; choices: Choices; revision: number; approved?: string };
 export const defaults: Record<Provider, string> = {
+  cheaper: 'https://api.cheaperinference.com/v1',
   openai: 'https://api.openai.com/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
   local: 'http://127.0.0.1:11434/v1',
@@ -98,12 +101,17 @@ export function warning(m: Engine) {
     return 'Gratuito com limites. O provedor registra o conteúdo enviado. Não envie dados pessoais ou confidenciais.';
   return 'API externa · o provedor pode cobrar pelo uso e aplicar limites.';
 }
+export type CheaperModel = { id: string; endpoints: string[]; tools: boolean };
+export const cheaperLiveIds = ['gemini-3.8-live', 'muse-realtime-voice-1.0'];
+export const cheaperLive = (m: CheaperModel) =>
+  m.endpoints.includes('/v1/realtime') && cheaperLiveIds.includes(m.id);
 export type EngineCommand =
+  | { op: 'cheaper-list'; draft: Draft }
   | { op: 'read' | 'compare' | 'compatibility' }
   | { op: 'save'; draft: Draft }
   | { op: 'remove' | 'pull' | 'test'; id: string; cap?: Cap | 'stt' | 'tts' | 'realtime' }
   | { op: 'assign'; choices: Choices; approve?: string };
-export type EngineResult = { catalog: Catalog; message?: string; error?: string };
+export type EngineResult = { listed?: CheaperModel[]; catalog: Catalog; message?: string; error?: string };
 export type MemoryRow = { id: string; text: string };
 export type MemoryRequest = { vault: string; rows: MemoryRow[]; query: string };
 export type LiveResult = { text?: string; error?: string; active: boolean };

@@ -5,7 +5,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "guide:build": "cargo build --locked --release --manifest-path native/window-guide/Cargo.toml",
-    "engines:test": "npx tsx tests/unit/engines.test.ts",
+    "engines:test": "npx tsx tests/unit/engines.test.ts && npx tsx tests/unit/cheaper.test.ts",
     "engines:test:windows": "tsc -p tsconfig.electron.json --outDir node_modules/.cache/jarvis-engines && node tests/guide/engine-panel.mjs && electron tests/guide/engines.cjs",
     "ui:test": "tsc -p tsconfig.ui.json && node --permission --allow-fs-read=* node_modules/.cache/jarvis-ui/tests/unit/desktopCycle.test.js",
     "ui:test:windows": "npm run guide:build && tsc -p tsconfig.electron.json --outDir native/window-guide/target/ui-test && electron tests/guide/ui-task.cjs",

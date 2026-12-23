@@ -36,24 +36,40 @@ function toggle<T>(list: T[], v: T) {
   return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
 }
 
+import { cheaperLive, type CheaperModel } from '../../electron/engines/schema';
 export function EnginePanel() {
   const [catalog, setCatalog] = useState<Catalog>();
   const [draft, setDraft] = useState<Draft>();
   const [status, setStatus] = useState('');
+  const [testingLive, setTestingLive] = useState(false);
+  const [listed, setListed] = useState<CheaperModel[]>([]);
   const [busy, setBusy] = useState(false);
   const [tests, setTests] = useState<Record<string, string>>({});
   async function run(command: EngineCommand) {
+    setTestingLive(
+      command.op === 'test' &&
+        command.cap === 'realtime' &&
+        catalog?.models.find((m) => m.id === command.id)?.provider === 'cheaper',
+    );
     setBusy(true);
     setStatus(command.op === 'pull' ? 'Baixando no Ollama…' : command.op === 'read' ? '' : 'Aguarde…');
     try {
       const result = await window.electronAPI?.engineCommand?.(command);
       if (!result) throw Error();
+      if (result.listed) {
+        setListed(result.listed);
+        const selected = result.listed.find((m) => m.id === draft?.model) || result.listed.find(cheaperLive);
+        if (selected) choose(selected);
+      }
       setCatalog(result.catalog);
-      setStatus(result.error || result.message || '');
+      setStatus(
+        result.error || result.message || (result.listed ? result.listed.length + ' modelos no catálogo.' : ''),
+      );
       if (!result.error && command.op === 'save') setDraft(undefined);
     } catch {
       setStatus('Não consegui acessar os motores.');
     } finally {
+      setTestingLive(false);
       setBusy(false);
     }
   }
@@ -90,6 +106,16 @@ export function EnginePanel() {
     }
   }
   const update = (patch: Partial<Draft>) => setDraft({ ...draft!, ...patch });
+  function choose(m: CheaperModel) {
+    const live = cheaperLive(m);
+    update({
+      model: m.id,
+      name: !draft?.name || draft.name === draft.model ? m.id : draft.name,
+      caps: live ? ['audio'] : m.tools ? ['text', 'tools'] : ['text'],
+      audio: live ? ['realtime'] : undefined,
+    });
+  }
+  const ci = draft?.provider === 'cheaper';
   const saved = models.find((m) => m.id === draft?.id);
   const live = !!choices.realtime;
   return (
@@ -100,6 +126,11 @@ export function EnginePanel() {
       >
         {status}
       </p>
+      {testingLive && (
+        <button type="button" className={btn} onClick={() => window.electronAPI?.cancelEngineLive?.()}>
+          Encerrar sessão
+        </button>
+      )}
       {draft ? (
         <fieldset className={card} disabled={busy}>
           <h3 className="text-sm font-semibold text-white">{draft.id ? 'Editar modelo' : 'Adicionar modelo'}</h3>
@@ -114,7 +145,16 @@ export function EnginePanel() {
               value={draft.provider}
               onChange={(e) => {
                 const provider = e.target.value as Provider;
-                update({ provider, base: defaults[provider], key: '' });
+                setListed([]);
+                update({
+                  provider,
+                  base: defaults[provider],
+                  key: '',
+                  model: '',
+                  caps: ['text'],
+                  audio: undefined,
+                  maxSessionUsd: 0.1,
+                });
               }}
             >
               {Object.entries(providers).map(([v, n]) => (
@@ -124,18 +164,79 @@ export function EnginePanel() {
               ))}
             </select>
           </label>
-          <label className="block">
-            ID do modelo
-            <input
-              className={field}
-              value={draft.model}
-              onChange={(e) => update({ model: e.target.value.trim() })}
-            />
-          </label>
+          {ci ? (
+            <div className="space-y-2">
+              <button type="button" className={btn} onClick={() => run({ op: 'cheaper-list', draft })}>
+                Listar modelos com a chave
+              </button>
+              <label className="block">
+                ID do modelo
+                <select
+                  className={field}
+                  value={draft.model}
+                  onChange={(e) => {
+                    const row = listed.find((m) => m.id === e.target.value);
+                    if (row) choose(row);
+                  }}
+                >
+                  <option value={listed.length ? '' : draft.model}>
+                    {listed.length ? 'Escolha um modelo' : draft.model || 'Informe a chave e liste os modelos'}
+                  </option>
+                  {listed.map((m) => (
+                    <option
+                      key={m.id}
+                      value={m.id}
+                      disabled={!cheaperLive(m) && !m.endpoints.includes('/v1/chat/completions')}
+                    >
+                      {m.id} ·{' '}
+                      {cheaperLive(m)
+                        ? 'Tempo real'
+                        : m.tools
+                          ? 'Texto e ferramentas'
+                          : m.endpoints.includes('/v1/chat/completions')
+                            ? 'Texto'
+                            : 'Indisponível'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {draft.audio?.includes('realtime') && (
+                <>
+                  <label className="block">
+                    Limite por sessão em USD
+                    <input
+                      className={field}
+                      type="number"
+                      min="0.01"
+                      max="25"
+                      step="0.01"
+                      value={draft.maxSessionUsd ?? 0.1}
+                      onChange={(e) => update({ maxSessionUsd: Number(e.target.value) })}
+                    />
+                  </label>
+                  <p>
+                    O provedor reserva o limite ao conectar. A sessão termina ao esgotar o saldo reservado ou após
+                    cerca de 13 minutos. Teste por texto disponível. Microfone e delegação sem protocolo
+                    confirmado.
+                  </p>
+                </>
+              )}
+            </div>
+          ) : (
+            <label className="block">
+              ID do modelo
+              <input
+                className={field}
+                value={draft.model}
+                onChange={(e) => update({ model: e.target.value.trim() })}
+              />
+            </label>
+          )}
           <label className="block">
             URL base
             <input
               className={field}
+              readOnly={ci}
               value={draft.base}
               onChange={(e) => update({ base: e.target.value, key: '' })}
             />
@@ -169,6 +270,7 @@ export function EnginePanel() {
               <label key={k}>
                 <input
                   type="checkbox"
+                  disabled={ci}
                   checked={draft.caps.includes(k)}
                   onChange={() => update({ caps: toggle(draft.caps, k) })}
                 />{' '}
@@ -183,6 +285,7 @@ export function EnginePanel() {
                   <label key={k}>
                     <input
                       type="checkbox"
+                      disabled={ci}
                       checked={!!draft.audio?.includes(k)}
                       onChange={() => update({ audio: toggle(draft.audio || [], k) })}
                     />{' '}
@@ -217,7 +320,14 @@ export function EnginePanel() {
           <fieldset className={card} disabled={busy}>
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-white">Modelos por função</h3>
-              <button className={btn} type="button" onClick={() => setDraft(blank)}>
+              <button
+                className={btn}
+                type="button"
+                onClick={() => {
+                  setListed([]);
+                  setDraft(blank);
+                }}
+              >
                 + Adicionar modelo
               </button>
             </div>
@@ -304,7 +414,7 @@ export function EnginePanel() {
           {models.map((m) => {
             const kinds = [
               ...m.caps.filter((k) => k !== 'audio'),
-              ...(m.audio || []).filter((k) => supports(m, k)),
+              ...(m.audio || []).filter((k) => supports(m, k) || (m.provider === 'cheaper' && k === 'realtime')),
             ];
             const cap = kinds.find((k) => k === tests[m.id]) || kinds[0];
             return (
@@ -318,10 +428,23 @@ export function EnginePanel() {
                 </p>
                 <p className={isLocal(m) ? '' : 'text-amber-200'}>{warning(m)}</p>
                 {m.audio?.includes('realtime') && !supports(m, 'realtime') && (
-                  <p>Tempo real indisponível. ID ou protocolo não confirmado.</p>
+                  <p>
+                    {m.provider === 'cheaper'
+                      ? 'Teste WebSocket por texto · reserva de US$ ' +
+                        m.maxSessionUsd?.toFixed(2) +
+                        ' por sessão. Microfone e delegação indisponíveis.'
+                      : 'Tempo real indisponível. ID ou protocolo não confirmado.'}
+                  </p>
                 )}
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className={btn} onClick={() => setDraft({ ...m })}>
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={() => {
+                      setListed([]);
+                      setDraft({ ...m });
+                    }}
+                  >
                     Editar
                   </button>
                   <button
