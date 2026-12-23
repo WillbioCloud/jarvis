@@ -79,6 +79,7 @@ function parseDraft(d: Draft, id: string): Engine {
     d.model.includes('..') ||
     !Array.isArray(d.caps) ||
     !d.caps.length ||
+    (d.caps.includes('decision') && d.caps.length !== 1) ||
     !d.caps.every((c) => Object.hasOwn(capabilities, c))
   )
     throw new EngineError('Confira nome, ID e capacidades.');

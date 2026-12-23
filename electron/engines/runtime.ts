@@ -26,6 +26,7 @@ export function registerEngines(
   const trusted = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
     !!main() && event.senderFrame === main()?.webContents.mainFrame;
   let realtime: AbortController | undefined;
+  let liveClosed: Promise<void> | undefined;
   app.once('before-quit', () => realtime?.abort());
   let activeTest = false;
   ipcMain.handle('engines:command', async (event, command: EngineCommand): Promise<EngineResult> => {
@@ -141,16 +142,30 @@ export function registerEngines(
   ipcMain.handle('engines:live', async (event, id: string, audio: ArrayBuffer) => {
     const m = store.selected('realtime');
     if (!trusted(event) || !m || !supports(m, 'realtime')) return { active: false };
+    const endBy = performance.now() + 20000;
+    const previous = liveClosed;
     realtime?.abort();
     const controller = (realtime = new AbortController());
+    let release!: () => void;
+    const closed = liveClosed = new Promise<void>(resolve => { release = resolve; });
     const cancel = () => controller.abort();
     event.sender.once('destroyed', cancel);
     event.sender.once('render-process-gone', cancel);
     const done = traceEngine('Tempo real', m);
     try {
+      if (previous) await previous;
+      controller.signal.throwIfAborted();
+      const stream = (chunk: string) => {
+        if (!controller.signal.aborted && !event.sender.isDestroyed())
+          event.sender.send('engines:pcm', id, chunk);
+      };
       if (m.provider === 'cheaper') {
         if (!(audio instanceof ArrayBuffer)) throw new EngineError('Áudio inválido.');
-        const turn = await gptLive(m, await store.key(m), Buffer.from(audio), controller.signal);
+        const key = await store.key(m);
+        const remaining = endBy - performance.now();
+        if (remaining <= 0) throw new EngineError('Tempo da sessão Live esgotado.');
+        const turn = await gptLive(m, key, Buffer.from(audio), controller.signal,
+          undefined, undefined, stream, remaining);
         controller.signal.throwIfAborted();
         done();
         return { active: true, ...turn };
@@ -159,10 +174,7 @@ export function registerEngines(
         m,
         await store.key(m),
         Buffer.from(audio),
-        (chunk) => {
-          if (!controller.signal.aborted && !event.sender.isDestroyed())
-            event.sender.send('engines:pcm', id, chunk);
-        },
+        stream,
         controller.signal,
       );
       done();
@@ -174,6 +186,8 @@ export function registerEngines(
       event.sender.removeListener('destroyed', cancel);
       event.sender.removeListener('render-process-gone', cancel);
       if (realtime === controller) realtime = undefined;
+      if (liveClosed === closed) liveClosed = undefined;
+      release();
     }
   });
   return {

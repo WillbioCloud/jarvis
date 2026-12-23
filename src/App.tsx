@@ -219,7 +219,8 @@ export default function App() {
     if (!list) return;
     let follow = true;
     const remember = () => { follow = list.scrollHeight - list.scrollTop - list.clientHeight < 8; };
-    const view = list.ownerDocument.defaultView!;
+    const view = list.ownerDocument.defaultView;
+    if (view === null) return;
     const observer = new view.ResizeObserver(() => {
       if (follow) list.scrollTo({ top: list.scrollHeight, behavior: 'instant' });
     });

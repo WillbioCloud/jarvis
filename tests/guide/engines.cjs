@@ -99,6 +99,31 @@ app
     assert.equal(store.selected('planner')?.id, m.id);
     await until('document.querySelector("select").closest("label").innerText.includes("Salvo")');
     assert.equal(new EngineCatalog(profile, safeStorage).selected('planner')?.id, m.id);
+    await run(`var router = [...document.querySelectorAll("select")].find(el =>
+      el.closest("label")?.innerText.includes("Decisor / Roteador"))`);
+    assert.equal(await run('router.value'), '');
+    assert.equal(await run('router.options.length'), 1);
+    const decision = await command({
+      op: 'save',
+      draft: {
+        id: '', name: 'Decisão simulada', model: 'simulado', provider: 'openai',
+        base: 'https://integrate.api.nvidia.com/v1', caps: ['decision'],
+      },
+    });
+    assert.ok(!decision.error, decision.error);
+    const id = decision.catalog.models.at(-1).id;
+    await until('router.options.length === 2');
+    assert.equal(await run('router.value'), '');
+    assert.equal(await run('pick.textContent.includes("Decisão simulada")'), false);
+    await run('router.selectedIndex=1;router.dispatchEvent(new Event("change",{bubbles:true}))');
+    await until('router.closest("label").innerText.includes("Salvo")');
+    const persisted = new EngineCatalog(profile, safeStorage);
+    assert.equal(persisted.selected('decision')?.id, id);
+    assert.equal(persisted.selected('planner')?.id, m.id);
+    await run('router.selectedIndex=0;router.dispatchEvent(new Event("change",{bubbles:true}))');
+    await until('!router.closest("label").innerText.includes("Salvo")');
+    assert.equal(store.selected('decision'), undefined);
+    assert.ok(!(await command({ op: 'remove', id })).error);
     assert.ok(!(await run('document.body.textContent.includes(' + JSON.stringify(secret) + ')')));
     assert.ok(!(await command({ op: 'assign', choices: {} })).error);
     assert.ok(!(await command({ op: 'remove', id: m.id })).error);

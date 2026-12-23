@@ -250,9 +250,18 @@ export function VaultPanel({
   const [confirmDeleteVault, setConfirmDeleteVault] = useState(false);
 
   const [autoCapture,setAutoCapture]=useState(false);
+  const [hudPrints, setHudPrints] = useState(true);
+  const [printsBusy, setPrintsBusy] = useState(true);
+  const [printsError, setPrintsError] = useState(false);
   const [captureError,setCaptureError]=useState(false);
   useEffect(()=>{
     window.electronAPI?.desktopCaptureSetting?.().then(setAutoCapture).catch(()=>setCaptureError(true));
+    let active = true;
+    window.electronAPI?.hudPrintSetting?.()
+      .then(visible => { if (active) setHudPrints(visible); })
+      .catch(() => { if (active) setPrintsError(true); })
+      .finally(() => { if (active) setPrintsBusy(false); });
+    return () => { active = false; };
   },[]);
   const [guideModel, setGuideModel] = useState<{ provider: string; model: string } | null>(null);
   const [diagnosis, setDiagnosis] = useState('');
@@ -819,6 +828,28 @@ export function VaultPanel({
                 <span>Permitir captura automática da janela alvo
                   <small className="block text-slate-400">Se o controle não for encontrado, a imagem da janela será enviada ao provedor de visão sem nova pergunta.</small>
                   {captureError && <small role="alert">Não consegui confirmar a preferência.</small>}
+                </span>
+              </label>
+            )}
+            {window.electronAPI?.hudPrintSetting && (
+              <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer">
+                <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={hudPrints}
+                  disabled={printsBusy} onChange={async event => {
+                    const save = window.electronAPI?.hudPrintSetting;
+                    if (!save) return;
+                    setPrintsBusy(true);
+                    try {
+                      setHudPrints(await save(event.target.checked));
+                      setPrintsError(false);
+                    } catch {
+                      setPrintsError(true);
+                    } finally {
+                      setPrintsBusy(false);
+                    }
+                  }}/>
+                <span>Mostrar o HUD em prints
+                  <small className="block text-slate-400">Durante tarefas do agente, o HUD fica fora das capturas. O orbe e o cartão de confirmação ficam sempre ocultos nos prints.</small>
+                  {printsError && <small role="alert">Não consegui confirmar a preferência de prints.</small>}
                 </span>
               </label>
             )}

@@ -1995,7 +1995,7 @@ function setupIPC() {
     desktopTools?: boolean;
     voiceId?: string;
     route: 'vision' | 'chat' | 'vision-fallback';
-    model?: string; role?: 'router' | 'fast' | 'heavy' | 'consolidator';
+    model?: string; role?: 'router' | 'planner' | 'fast' | 'heavy' | 'consolidator';
     messages: ChatCompletionMessageParam[];
     maxTokens: number;
   }) => {

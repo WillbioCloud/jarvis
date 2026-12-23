@@ -1,4 +1,39 @@
-import { globalShortcut, screen, type BrowserWindow } from 'electron';
+import { app, globalShortcut, screen, type BrowserWindow } from 'electron';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const hudWindows = new Set<BrowserWindow>();
+const printPreference = () => join(app.getPath('userData'), 'hud-prints.json');
+let protectedTasks = 0;
+
+function showHudInPrints(): boolean {
+  try {
+    return JSON.parse(readFileSync(printPreference(), 'utf8')).visible === true;
+  } catch (error) {
+    // Default on first use. If an existing preference cannot be read, keep the HUD private.
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+function refreshProtection() {
+  const protect = protectedTasks > 0 || !showHudInPrints();
+  for (const hud of hudWindows) if (!hud.isDestroyed()) hud.setContentProtection(protect);
+}
+
+// A cancelled task may still be unwinding when its replacement starts.
+export function protectHudForTask() {
+  protectedTasks++;
+  try {
+    refreshProtection();
+  } catch (error) {
+    protectedTasks--;
+    throw error;
+  }
+  return () => {
+    protectedTasks--;
+    refreshProtection();
+  };
+}
 
 // about:blank precisa compartilhar o processo do Orb para receber o portal React.
 export const portalPreferences = {
@@ -24,7 +59,7 @@ export function registerHudShortcut(getHud: () => BrowserWindow | null, open: ()
 
 export function configureHudWindow(win: BrowserWindow, enabled: boolean) {
   if (!enabled && win.isMaximized()) win.unmaximize();
-  win.setContentProtection(true);
+  win.setContentProtection(!enabled || protectedTasks > 0 || !showHudInPrints());
   win.setResizable(enabled);
   win.setMaximizable(enabled);
   // No Windows setResizable(false) congela os dois limites no tamanho atual.
@@ -72,6 +107,14 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
   win.on('maximize', report);
   win.on('unmaximize', report);
   const ipc = owner.webContents.ipc;
+  ipc.handle('hud:prints', (event, visible?: boolean) => {
+    if (event.senderFrame !== owner.webContents.mainFrame || !isHud()) throw Error('HUD indisponível');
+    if (typeof visible === 'boolean') {
+      writeFileSync(printPreference(), JSON.stringify({ visible }));
+      refreshProtection();
+    }
+    return showHudInPrints();
+  });
   ipc.handle('hud:window', (event, action: string) => {
     if (event.senderFrame !== owner.webContents.mainFrame || !isHud()) return;
     if (action === 'show') {
@@ -90,7 +133,10 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
     return win.isVisible() && !win.isMinimized() && onDisplay(win);
   });
   win.once('closed', () => {
-    if (!owner.isDestroyed()) ipc.removeHandler('hud:window');
+    if (!owner.isDestroyed()) {
+      ipc.removeHandler('hud:window');
+      ipc.removeHandler('hud:prints');
+    }
   });
 }
 
@@ -114,9 +160,9 @@ export function attachHudWindow(win: BrowserWindow) {
     hudWindow = child;
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     child.webContents.on('will-navigate', event => event.preventDefault());
-    child.once('closed', () => { hudWindow = null; });
+    hudWindows.add(child);
+    child.once('closed', () => { hudWindows.delete(child); hudWindow = null; });
     configureHudWindow(child, true);
-    child.setContentProtection(true);
     bindHudWindow(child, () => hudWindow === child, win);
     // A solicitação de exibição vem do renderer após obter o documento do portal.
   });

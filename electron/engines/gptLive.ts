@@ -6,7 +6,18 @@ import { resample } from './realtime';
 type Connect = (url: string, headers: Record<string, string>) => WebSocket;
 const connect: Connect = (url, headers) =>
   new WebSocket(url, { headers, handshakeTimeout: 9000, followRedirects: false, maxPayload: 1024 * 1024 });
-export type Turn = { input: string; text: string; audio: string[]; delegated: boolean };
+export type Turn = { input: string; text: string; delegated: boolean; partial?: boolean };
+const types = new Set(['session.started', 'session.closed', 'session.error', 'error',
+  'session.delegation.created', 'session.input_transcript.delta', 'session.output_transcript.delta',
+  'session.output_audio.delta', 'session.output_audio.done', 'session.usage']);
+const limited = (code: unknown) => ['budget_reached', 'budget_exceeded', 'session_expired',
+  'max_session_usd', 'timeout', 'time_limit'].includes(String(code));
+
+function audible(pcm: Buffer) {
+  let energy = 0;
+  for (let i = 0; i < pcm.length; i += 2) energy += pcm.readInt16LE(i) ** 2;
+  return energy > (pcm.length / 2) * 48 ** 2;
+}
 
 // One bounded microphone utterance per connection. Never replay a partial turn or
 // dispatch an event payload as an instruction. Only the user's transcript can be routed.
@@ -17,6 +28,8 @@ export async function gptLive(
   signal: AbortSignal,
   open = connect,
   idleMs = 2200,
+  onAudio: (chunk: string) => void = () => {},
+  deadlineMs = 20000,
 ): Promise<Turn> {
   const limit = m.maxSessionUsd ?? 0.1;
   if (
@@ -37,7 +50,19 @@ export async function gptLive(
     Authorization: 'Bearer ' + key,
   });
   return new Promise((resolve, reject) => {
-    const result: Turn = { input: '', text: '', audio: [], delegated: false };
+    const result: Turn = { input: '', text: '', delegated: false };
+    const start = performance.now();
+    const counts = new Map<string, number>();
+    const log = (type: string) => {
+      const count = (counts.get(type) ?? 0) + 1;
+      counts.set(type, count);
+      if (count === 1 || count % 100 === 0)
+        console.info('[Live]', type, count, Math.round(performance.now() - start), 'ms');
+    };
+    let seconds: number | undefined;
+    let heard = false;
+    let failure: string | undefined;
+    const hasContent = () => heard || !!result.input.trim() || !!result.text.trim();
     let started = false,
       finishing = false,
       settled = false,
@@ -56,40 +81,46 @@ export async function gptLive(
       settled = true;
       stopTimers();
       signal.removeEventListener('abort', abort);
-      if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
-      else if (socket.readyState === WebSocket.OPEN) socket.close();
+      console.info('[Live] fim', Math.round(performance.now() - start), 'ms, segundos cobrados informados',
+        seconds ?? 'indisponíveis');
       if (error) reject(new EngineError(error));
-      else if (!result.input.trim() && !result.audio.length && !result.text.trim())
+      else if (!hasContent())
         reject(new EngineError('A sessão não devolveu resposta.'));
       else resolve(result);
     };
-    const close = (error?: string) => {
+    let acknowledged = false;
+    const close = (error?: string, partial = false) => {
       if (settled) return;
-      if (!finishing) {
-        finishing = true;
-        clearTimeout(next);
-        clearTimeout(idle);
-        if (socket.readyState === WebSocket.OPEN) {
-          try {
-            socket.send(JSON.stringify({ type: 'session.close' }));
-          } catch {
-            settle('Falha ao fechar a sessão.');
-            return;
-          }
+      if (partial) result.partial = true;
+      if (error && !(partial && hasContent())) failure = error;
+      if (finishing) return;
+      finishing = true;
+      stopTimers();
+      // Hold the session slot until the underlying WebSocket has actually closed.
+      grace = setTimeout(() => socket.terminate(), 1000);
+      if (socket.readyState === WebSocket.OPEN) {
+        try {
+          log('session.close');
+          socket.send(JSON.stringify({ type: 'session.close' }));
+          if (error || partial) socket.close();
+        } catch {
+          socket.terminate();
         }
-      }
-      if (error) settle(error);
-      else grace = setTimeout(() => settle('O provedor não confirmou o encerramento da sessão.'), 4000);
+      } else if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
     };
     const abort = () => close('Sessão de voz interrompida.');
-    const timeout = setTimeout(() => close('Duração máxima da sessão atingida.'), 240000);
+    const expire = () => close('Duração máxima da sessão atingida.', true);
+    // The microphone turn is already complete. Count connection and paced upload
+    // against the same cap, independently of silence, output and event traffic.
+    // Leave room for Windows timer granularity and flushing session.close.
+    const timeout = setTimeout(expire, Math.max(0, Math.min(20000, deadlineMs) - 250));
     const handshake = setTimeout(() => close('Tempo esgotado ao iniciar a sessão.'), 10000);
     const resetIdle = () => {
       if (finishing || offset < pcm.length + 48000) return;
       clearTimeout(idle);
       idle = setTimeout(
         () => close(),
-        result.audio.length || result.text || result.delegated ? idleMs : Math.max(5000, idleMs),
+        heard || result.text.trim() || result.delegated ? idleMs : Math.max(5000, idleMs),
       );
     };
     const send = (payload: object) => {
@@ -101,7 +132,7 @@ export async function gptLive(
         socket.send(JSON.stringify(payload));
         return true;
       } catch {
-        settle('Falha no envio de áudio.');
+        close('Falha no envio de áudio.');
         return false;
       }
     };
@@ -115,6 +146,9 @@ export async function gptLive(
       const chunk = offset < pcm.length ? pcm.subarray(offset, offset + 1920) : Buffer.alloc(1920);
       if (!send({ type: 'session.input_audio.append', audio: chunk.toString('base64') })) return;
       offset += chunk.length;
+      if (offset === pcm.length) {
+        log('input.end');
+      }
       next = setTimeout(pump, chunk.length / 48);
     };
     signal.addEventListener('abort', abort, { once: true });
@@ -129,21 +163,32 @@ export async function gptLive(
         },
       }),
     );
-    socket.on('error', () => settle('Falha de conexão com a sessão Live.'));
-    socket.on('close', () => settle('Sessão encerrada sem confirmação.'));
+    socket.on('error', () => close('Falha de conexão com a sessão Live.'));
+    socket.on('close', (_, reason) => {
+      if (!acknowledged) result.partial = true;
+      if (!finishing && !limited(reason.toString())) failure = 'Sessão encerrada sem confirmação.';
+      settle(failure);
+    });
     socket.on('message', (raw) => {
       if (settled) return;
       try {
         const event = JSON.parse(raw.toString());
+        log(types.has(event.type) ? event.type : 'unknown');
+        if (Number.isFinite(event.usage?.seconds)) seconds = event.usage.seconds;
+        const limitHit = limited(event.error?.code ?? event.code ?? event.reason);
         if (event.type === 'error' || event.type === 'session.error')
-          return close('Erro no serviço Live. Confira o limite e o saldo.');
+          return close('Erro no serviço Live. Confira o limite e o saldo.', limitHit);
         if (event.type === 'session.closed') {
-          console.info('[Live] segundos de voz', Number(event.usage?.seconds) || 0);
-          return settle(
-            finishing && offset >= pcm.length
-              ? undefined
-              : 'Sessão encerrada antes da conclusão. Confira o limite.',
-          );
+          acknowledged = true;
+          if (!finishing || limitHit) {
+            result.partial = true;
+            if (!hasContent()) failure = 'Sessão encerrada antes da conclusão. Confira o limite.';
+          }
+          finishing = true;
+          stopTimers();
+          grace = setTimeout(() => socket.terminate(), 1000);
+          socket.close();
+          return;
         }
         if (event.type === 'session.started') {
           if (started || finishing) return;
@@ -152,10 +197,13 @@ export async function gptLive(
           pump();
           return;
         }
-        if (!started) return;
-        if (event.type === 'session.delegation.created') result.delegated = true;
-        else if (typeof event.delta !== 'string') return;
-        else if (event.type === 'session.input_transcript.delta') result.input += event.delta;
+        if (!started || finishing) return;
+        if (event.type === 'session.delegation.created') {
+          result.delegated = true;
+          return;
+        }
+        if (typeof event.delta !== 'string' || !event.delta) return;
+        if (event.type === 'session.input_transcript.delta') result.input += event.delta;
         else if (event.type === 'session.output_transcript.delta') result.text += event.delta;
         else if (event.type === 'session.output_audio.delta') {
           const audio = Buffer.from(event.delta, 'base64');
@@ -167,10 +215,13 @@ export async function gptLive(
             audio.toString('base64') !== event.delta
           )
             throw Error();
-          result.audio.push(event.delta);
+          if (!audible(audio)) return;
+          heard = true;
+          onAudio(event.delta);
         } else return;
         if (result.input.length > 12000 || result.text.length > 24000) throw Error();
-        resetIdle();
+        if (event.type === 'session.output_audio.delta' ||
+            (event.type === 'session.output_transcript.delta' && event.delta.trim() && !heard)) resetIdle();
       } catch {
         close('Resposta Live inválida.');
       }

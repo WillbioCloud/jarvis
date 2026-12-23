@@ -9,6 +9,7 @@ export const roles = {
   tts: 'TTS · síntese',
   realtime: 'Tempo real',
   embedding: 'Embedding',
+  decision: 'Decisor / Roteador',
 };
 export const capabilities = {
   text: 'Texto',
@@ -16,6 +17,7 @@ export const capabilities = {
   vision: 'Visão',
   audio: 'Áudio',
   embedding: 'Embedding',
+  decision: 'Decisão',
 };
 export const providers = {
   cheaper: 'CheaperInference',
@@ -25,6 +27,7 @@ export const providers = {
   ollama: 'Ollama local',
 };
 export type Role = keyof typeof roles;
+export type AnswerRole = 'fast' | 'planner' | 'heavy';
 export type Cap = keyof typeof capabilities;
 export type Provider = keyof typeof providers;
 export type Engine = {
@@ -118,6 +121,10 @@ export const initial: Engine[] = [
 ];
 export const isLocal = (m: Engine) => m.provider === 'ollama' || m.provider === 'local';
 export function supports(m: Engine, r: Role) {
+  if (r === 'decision')
+    return m.caps.length === 1 && m.caps[0] === 'decision' &&
+      m.provider === 'openai' && m.base === 'https://integrate.api.nvidia.com/v1';
+  if (m.caps.includes('decision')) return false;
   if (r === 'realtime')
     return (
       m.caps.includes('audio') &&

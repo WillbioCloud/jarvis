@@ -185,7 +185,7 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:execute', toolName, args);
   },
 
-  desktopAgent:(goal:string,voice=false)=>ipcRenderer.invoke('desktop:agent',goal,voice),
+  desktopAgent:(goal:string,voice=false,classify=false)=>ipcRenderer.invoke('desktop:agent',goal,voice,classify),
   clearDesktopContext:()=>ipcRenderer.send('desktop:clear-context'),
   desktopApprovalAudio:(id:number,wav:ArrayBuffer,started:number,localOnly:boolean)=>ipcRenderer.invoke('desktop:approval-audio',id,wav,started,localOnly),
   onDesktopApproval:(cb:(id:number,ready:boolean,voice:boolean)=>void)=>{
@@ -194,6 +194,7 @@ const electronAPI = {
     return ()=>ipcRenderer.removeListener('desktop:approval',listener);
   },
   desktopCaptureSetting: (enabled?:boolean)=>ipcRenderer.invoke('ui:capture-setting',enabled),
+  hudPrintSetting: (visible?:boolean)=>ipcRenderer.invoke('hud:prints',visible),
   uiDecision:(id:string,decision:string)=>ipcRenderer.send('ui:decision',id,decision),
   endUiTask:(id:string,reason:string)=>ipcRenderer.send('ui:end',id,reason),
   beginUiTask: (query:string,cycle?:boolean) => ipcRenderer.invoke('ui:begin',query,cycle),

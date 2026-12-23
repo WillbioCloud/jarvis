@@ -48,7 +48,7 @@ export interface ToolResult<T = unknown> {
   error?: string;
 }
 
-import type {Catalog,EngineCommand,EngineResult,MemoryRequest,LiveResult} from '../../electron/engines/schema';
+import type {AnswerRole,Catalog,EngineCommand,EngineResult,MemoryRequest,LiveResult} from '../../electron/engines/schema';
 export interface ElectronAPI {
   engineDefaults?:()=>Promise<Record<string,string> & {available:Record<string,boolean>}>;
   engineCommand?: (command:EngineCommand)=>Promise<EngineResult>;
@@ -99,8 +99,9 @@ export interface ElectronAPI {
   onDesktopApproval?:(cb:(id:number,ready:boolean,voice:boolean)=>void)=>()=>void;
   desktopApprovalAudio?:(id:number,wav:ArrayBuffer,started:number,localOnly:boolean)=>Promise<void>;
   clearDesktopContext?:()=>void;
-  desktopAgent?:(goal:string,voice?:boolean)=>Promise<{message?:string;unavailable?:boolean}|null>;
+  desktopAgent?:(goal:string,voice?:boolean,classify?:boolean)=>Promise<{message?:string;unavailable?:boolean;answerRole?:AnswerRole}|null>;
   desktopCaptureSetting?:(enabled?:boolean)=>Promise<boolean>;
+  hudPrintSetting?:(visible?:boolean)=>Promise<boolean>;
   uiDecision?:(id:string,decision:string)=>void;
   endUiTask?:(id:string,reason:string)=>void;
   beginUiTask?: (query:string,cycle?:boolean) => Promise<string|null>;
@@ -320,7 +321,7 @@ export interface ElectronAPI {
     desktopTools?: boolean;
     voiceId?: string;
     route: 'vision' | 'chat' | 'vision-fallback';
-    model?: string; role?: 'router' | 'fast' | 'heavy' | 'consolidator';
+    model?: string; role?: 'router' | AnswerRole | 'consolidator';
     messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string | Array<
       { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
     > }>;

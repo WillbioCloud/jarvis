@@ -1,4 +1,5 @@
 import {hybridMemory} from './hybridMemory';
+import type { AnswerRole } from '../../electron/engines/schema';
 import { assistantPersona } from './assistantPersona';
 import { memoryCompressor as memory, type MemoryAtom } from './memoryCompressor';
 import { isConversationFact, normalizeAtoms, rank, vaults, type Kind } from './vaults';
@@ -16,7 +17,8 @@ export const models = Object.assign({router:'',fast:'',heavy:'',consolidator:''}
       return Object.fromEntries(Object.entries(raw).filter(([k,v])=>['router','fast','heavy','consolidator'].includes(k) && typeof v==='string'));
     } catch { return {}; }
   })()) as Record<'router'|'fast'|'heavy'|'consolidator', string>;
-export const routes = { FAST_MEMORY: 'Memória', HEAVY_REASONING: 'Pesada', WEB_SEARCH_HEAVY: 'Web + Pesada' };
+const legacyRoutes = { FAST_MEMORY: 'Memória', HEAVY_REASONING: 'Pesada', WEB_SEARCH_HEAVY: 'Web + Pesada' };
+export const routes = { ...legacyRoutes, PLANNER: 'Planejador' };
 type Route = keyof typeof routes;
 export const decision = {route: 'FAST_MEMORY' as Route, reason: '', vault: '', status: ''};
 
@@ -195,7 +197,7 @@ export async function prepare(
   query: string,
   tool: string | undefined,
   current: () => boolean,
-  options?: { consultation?: ReturnType<typeof consultProfile>; recentDecisionsBlock?: string; sessionTurnsCount?: number; channel?: 'orb' | 'hud' | 'system'; mutatedInSession?: boolean }
+  options?: { answerRole?: AnswerRole; consultation?: ReturnType<typeof consultProfile>; recentDecisionsBlock?: string; sessionTurnsCount?: number; channel?: 'orb' | 'hud' | 'system'; mutatedInSession?: boolean }
 ) {
   await memory.ready;
   const vault = vaults.active;
@@ -230,13 +232,16 @@ export async function prepare(
   const epistemic = discovery
     ? { destination: 'profile_memory' as KnowledgeDestination, personal: true, currentExternal: false }
     : classifyQueryEpistemics(query, hits.length, recentDecisionsCount, tool);
-  const answer = !tool && current() && epistemic.destination !== 'ask_missing_personal' ? await json('router',
+  const answerRole = !tool && !epistemic.personal && !epistemic.currentExternal ? options?.answerRole : undefined;
+  const answer = !answerRole && !tool && current() && epistemic.destination !== 'ask_missing_personal' ? await json('router',
     'Classifique {"route":"FAST_MEMORY|HEAVY_REASONING|WEB_SEARCH_HEAVY","reason":"motivo curto"}. FAST_MEMORY se simples ou respondida pelos fatos. HEAVY_REASONING para código, criação ou análise complexa. WEB_SEARCH_HEAVY para fatos externos ausentes ou atuais. Nunca busque dados pessoais na web.',
     {query, facts:hits.map(a=>a.v.slice(0,220))}) : null;
-  const valid = typeof answer?.route === 'string' && Object.hasOwn(routes,answer.route)
+  const valid = typeof answer?.route === 'string' && Object.hasOwn(legacyRoutes,answer.route)
     && typeof answer.reason === 'string' && answer.reason.trim() && Object.keys(answer).length === 2;
   let route: Route = tool === 'search_web' ? 'WEB_SEARCH_HEAVY' : tool ? (tool === 'search_memory' ? 'FAST_MEMORY' : 'HEAVY_REASONING')
     : epistemic.destination === 'ask_missing_personal' ? 'FAST_MEMORY'
+    : answerRole === 'planner' ? 'PLANNER'
+    : answerRole ? (answerRole === 'fast' ? 'FAST_MEMORY' : 'HEAVY_REASONING')
     : valid ? answer.route : fallback(query,hits.length);
   const personal = epistemic.personal;
   const protectedQuery = !tool && personal && route === 'WEB_SEARCH_HEAVY';
@@ -255,6 +260,7 @@ export async function prepare(
   });
   const reason = protectedQuery || destination === 'ask_missing_personal'
     ? 'Consulta pessoal sem busca externa'
+    : answerRole ? 'Decisor → ' + ({ fast: 'Resposta rápida', planner: 'Planejador', heavy: 'Pesado' })[answerRole]
     : tool || (valid ? answer.reason.slice(0,140) : 'Classificação local');
   if (current() && vault === vaults.active) {
     Object.assign(decision,{route,reason,vault:vault.vault_id,status:''});
@@ -263,13 +269,14 @@ export async function prepare(
   return {
     vault,
     route,
+    answerRole,
     block,
     query,
     hits: hits.map(a => ({ ...a })),
     totalAtoms: allFactAtoms.length,
     recentDecisionsCount,
     destination,
-    model: route === 'FAST_MEMORY' ? models.fast : models.heavy,
+    model: answerRole ? undefined : route === 'FAST_MEMORY' ? models.fast : models.heavy,
   };
 }
 

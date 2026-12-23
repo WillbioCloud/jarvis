@@ -197,6 +197,7 @@ export function EnginePanel({
     return 'Local · Whisper';
   }
   function current(role: Role) {
+    if (role === 'decision') return 'Desligado';
     if (role === 'embedding') return 'Apenas palavras';
     if (role === 'realtime' || role === 'verifier') return 'Desligado';
     if (configured) return 'Sem modelo';
@@ -218,7 +219,7 @@ export function EnginePanel({
   const renderModel = (m: Engine) => {
     const provider = catalog.connections?.find((p) => connectionId(p) === connectionId(m));
     const kinds = [
-      ...m.caps.filter((k) => k !== 'audio'),
+      ...m.caps.filter((k) => k !== 'audio' && k !== 'decision'),
       ...(m.audio || []).filter((k) => supports(m, k) || (m.provider === 'cheaper' && k === 'realtime')),
     ];
     const cap = kinds.find((k) => k === tests[m.id]) || kinds[0];
@@ -232,6 +233,7 @@ export function EnginePanel({
         <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-1 items-start">
           <div>
             <h4 className="font-semibold text-white break-all">{m.name}</h4>
+            {m.caps.includes('decision') && <p>{capabilities.decision}</p>}
             {m.model !== m.name && <p className="text-slate-400 break-all">{m.model}</p>}
             <p className="text-slate-400">
               {page === 'Salvos' && providerName(catalog, m) + ' · '}
@@ -510,7 +512,7 @@ export function EnginePanel({
               </label>
             )}
           </details>
-          <p>Confira as capacidades antes de salvar. Para o planejador, marque texto e ferramentas.</p>
+          <p>Para o planejador, marque Texto e Ferramentas. Para APIs de decisão estruturada, marque apenas Decisão.</p>
           {!draft.caps.length && (
             <p className="text-amber-200">Selecione pelo menos uma capacidade para salvar.</p>
           )}
@@ -519,9 +521,11 @@ export function EnginePanel({
               <label key={k}>
                 <input
                   type="checkbox"
-                  disabled={ci}
+                  disabled={ci || (k !== 'decision' && draft.caps.includes('decision'))}
                   checked={draft.caps.includes(k)}
-                  onChange={() => update({ caps: toggle(draft.caps, k) })}
+                  onChange={(e) =>
+                    update({ caps: k === 'decision' && e.target.checked ? [k] : toggle(draft.caps, k) })
+                  }
                 />{' '}
                 {capabilities[k]}
               </label>
@@ -685,6 +689,12 @@ export function EnginePanel({
                     {r === 'realtime' && unavailableLive.length > 0 && (
                       <span className="block text-slate-300">Há modelos sem suporte confirmado ao microfone.</span>
                     )}
+                      {r === 'decision' && (
+                        <span className="block text-slate-300">
+                          Opcional · NVIDIA NIM com Decisão. Envia o pedido de texto para classificação.
+                          Requer acesso a /systemone e pode gerar custos.
+                        </span>
+                      )}
                   </label>
                 );
               })}

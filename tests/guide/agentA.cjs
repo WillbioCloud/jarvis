@@ -83,6 +83,74 @@ app
     };
     const yes = tool('verify', { complete: true }),
       no = tool('verify', { complete: false });
+    await test('HUD print preference, recreation and concurrent agent protection', async () => {
+      const { EventEmitter } = require('node:events');
+      const { attachHudWindow, configureHudWindow, protectHudForTask } = require(path.join(out, 'hudWindow'));
+      const handlers = new Map();
+      const fakeWindow = () => Object.assign(new EventEmitter(), {
+        webContents: Object.assign(new EventEmitter(), {
+          mainFrame: {}, setWindowOpenHandler() {},
+          ipc: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+        }),
+        setContentProtection(value) { this.protected = value; },
+        isDestroyed: () => false, isVisible: () => false, isMaximized: () => false,
+        getBounds: () => ({x:0,y:0,width:800,height:600}),
+        setResizable() {}, setMaximizable() {}, setMinimumSize() {}, setMaximumSize() {},
+        setBounds() {}, setAlwaysOnTop() {},
+      });
+      const owner = fakeWindow();
+      configureHudWindow(owner, false);
+      attachHudWindow(owner);
+      const create = () => {
+        const win = fakeWindow();
+        owner.webContents.emit('did-create-window', win);
+        return win;
+      };
+      let hud = create();
+      const set = value => handlers.get('hud:prints')({senderFrame:owner.webContents.mainFrame}, value);
+      assert.equal(hud.protected, false);
+      assert.equal(set(), true);
+      set(false);
+      assert.equal(hud.protected, true);
+      hud.emit('closed');
+      hud = create();
+      assert.equal(hud.protected, true);
+      set(true);
+      assert.equal(hud.protected, false);
+      const end = protectHudForTask();
+      assert.equal(hud.protected, true);
+      configureHudWindow(hud, true);
+      assert.equal(hud.protected, true);
+      const next = protectHudForTask();
+      end();
+      hud.emit('closed');
+      hud = create();
+      assert.equal(hud.protected, true);
+      set(false);
+      next();
+      assert.equal(hud.protected, true);
+      const finish = protectHudForTask();
+      set(true);
+      assert.equal(hud.protected, true);
+      finish();
+      assert.equal(hud.protected, false);
+      assert.equal(owner.protected, true);
+      hud.emit('closed');
+    });
+    await test('chat scroll observer tolerates a detached HUD document', () => {
+      const source = fs.readFileSync('src/App.tsx', 'utf8');
+      const start = source.indexOf('const list = messagesContainerRef.current;', source.indexOf('// Ao redimensionar'));
+      const body = source.slice(start, source.indexOf('}, [hud.container, activeTab]', start));
+      const mount = new Function('messagesContainerRef', body);
+      assert.equal(mount({current:{ownerDocument:{defaultView:null}}}), undefined);
+      const calls = [];
+      class ResizeObserver {
+        observe() { calls.push('observe'); }
+        disconnect() { calls.push('disconnect'); }
+      }
+      mount({current:{ownerDocument:{defaultView:{ResizeObserver}},addEventListener(){},removeEventListener(){}}})();
+      assert.deepEqual(calls, ['observe','disconnect']);
+    });
     await test('already open + visual evidence', async () => {
       let f = fixture([done, yes]);
       await f.run();
@@ -191,6 +259,15 @@ app
       assert.match(q.messages[1].content, /Client.exe/);
       assert.match(q.messages[1].content, /unverified/);
       assert.match(q.messages[0].content, /correç/i);
+    });
+    await test('decision suggestions cannot grant desktop intent or permissions', async () => {
+      for (const suggestion of ['vision', 'execution']) {
+        const intent = await agent.route('Explique o conceito de janela', async q => {
+          assert.equal(JSON.parse(q.messages[1].content).suggestedRoute, suggestion);
+          return tool('chat', { category: 'question' });
+        }, new AbortController().signal, { app: '', recent: [] }, suggestion);
+        assert.equal(intent, null);
+      }
     });
     await test('normalized text', async () => {
       assert(agent.authorizedText('Digite: OLÁ, mundo!', 'ola mundo'));

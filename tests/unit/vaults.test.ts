@@ -31,7 +31,16 @@ async function run() {
   assert(context('cafe').includes('Prefere café curto'));
   assert(!applyAction({action:'UPDATE',id:'inexistente',type:'factual',content:'x'},hits));
   let answer='{"route":"FAST_MEMORY","reason":"fato"}';
-  Object.assign(globalThis,{window:{electronAPI:{completeModel:async()=>({text:answer})}}});
+  let calls = 0;
+  Object.assign(globalThis,{window:{electronAPI:{completeModel:async()=>{ calls++; return {text:answer}; }}}});
+  for (const answerRole of ['fast', 'heavy', 'planner'] as const) {
+    const routed = await prepare('Explique a teoria das cores', undefined, () => true, {answerRole});
+    assert.equal(routed.answerRole, answerRole);
+    assert.equal(routed.route, {fast: 'FAST_MEMORY', heavy: 'HEAVY_REASONING', planner: 'PLANNER'}[answerRole]);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await prepare('Qual meu endereço?', undefined, () => true, {answerRole:'heavy'})).answerRole, undefined);
+  assert.equal((await prepare('Pesquise este assunto', 'search_web', () => true, {answerRole:'fast'})).route, 'WEB_SEARCH_HEAVY');
   for(const route of ['FAST_MEMORY','HEAVY_REASONING','WEB_SEARCH_HEAVY']) {
     answer=JSON.stringify({route,reason:'ok'});
     assert.equal((await prepare('teste',undefined,()=>true)).route,route);

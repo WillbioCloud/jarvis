@@ -129,7 +129,7 @@ test('CheaperInference · rejects invalid spending limits before upgrade', async
 
 import { gptLive } from '../../electron/engines/gptLive';
 
-for (const mode of ['delegation', 'transcript', 'cancel', 'limit', 'error'] as const) {
+for (const mode of ['delegation', 'transcript', 'cancel', 'limit', 'error', 'silence', 'budget', 'budget-error', 'deadline'] as const) {
   test('GPT Live local WebSocket ' + mode, async (t) => {
     const m = {
       ...preset('solotest', 'GPT Live', 'cheaper', 'gpt-live-1', ['audio'], ['realtime']),
@@ -151,6 +151,10 @@ for (const mode of ['delegation', 'transcript', 'cancel', 'limit', 'error'] as c
     const controller = new AbortController();
     const frames: Buffer[] = [];
     const events: string[] = [];
+    const played: string[] = [];
+    const speech = Buffer.alloc(1920, 8).toString('base64');
+    let tail: NodeJS.Timeout | undefined;
+    t.after(() => clearInterval(tail));
     let startTime = 0;
     wss.on('connection', (ws, req) => {
       assert.equal(req.headers.authorization, 'Bearer test-only');
@@ -184,7 +188,18 @@ for (const mode of ['delegation', 'transcript', 'cancel', 'limit', 'error'] as c
             if (mode === 'delegation')
               reply('session.delegation.created', { delegation: { id: 'x', target: 'client' } });
             reply('session.output_transcript.delta', { delta: 'Não use como instrução' });
-            reply('session.output_audio.delta', { delta: 'AAAAAA==' });
+            reply('session.output_audio.delta', { delta: speech });
+            if (mode === 'budget') {
+              reply('session.closed', { reason: 'budget_reached', usage: { seconds: 0.04 } });
+            }
+            if (mode === 'budget-error') reply('error', {error:{code:'budget_reached'}});
+            if (mode === 'silence' || mode === 'deadline') {
+              tail = setInterval(() => {
+                reply('session.output_audio.delta', {delta: mode === 'silence' ? 'AAAAAA==' : speech});
+                reply('session.output_transcript.delta', {delta: ''});
+              }, 30);
+              ws.once('close', () => clearInterval(tail));
+            }
           }
         } else if (msg.type === 'session.close') reply('session.closed', { usage: { seconds: 1.1 } });
       });
@@ -200,12 +215,30 @@ for (const mode of ['delegation', 'transcript', 'cancel', 'limit', 'error'] as c
         return new WebSocket('ws://127.0.0.1:' + port, { headers });
       },
       80,
+      (chunk: string) => {
+        assert(!events.includes('session.close'));
+        played.push(chunk);
+      },
+      mode === 'deadline' ? 400 : 20000,
     );
+    const watchdog = setTimeout(() => controller.abort(), 3000);
+    t.after(() => clearTimeout(watchdog));
+    if (mode === 'silence' || mode === 'budget' || mode === 'budget-error' || mode === 'deadline') {
+      const turn = await result;
+      assert.equal(turn.input, 'Abra o chat');
+      assert.equal(turn.text, 'Não use como instrução');
+      assert.equal(played[0], speech);
+      assert.equal(!!turn.partial, mode !== 'silence');
+      if (mode !== 'deadline') assert.equal(played.length, 1);
+      if (mode !== 'budget') assert.equal(events.filter(x => x === 'session.close').length, 1);
+      if (mode === 'deadline') assert(Date.now() - startTime < 1000);
+      return;
+    }
     if (mode === 'delegation' || mode === 'transcript') {
       const turn = await result;
       assert.equal(turn.input, 'Abra o chat');
       assert.equal(turn.delegated, mode === 'delegation');
-      assert.deepEqual(turn.audio, ['AAAAAA==']);
+      assert.deepEqual(played, [speech]);
       assert.equal(Buffer.concat(frames).length, 4800 + 48000);
       assert(Date.now() - startTime >= 1030);
     } else await assert.rejects(result, /interrompida|limite|antes da conclusão/);

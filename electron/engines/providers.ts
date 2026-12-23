@@ -69,6 +69,7 @@ function geminiPart(p: any) {
   return { inlineData: { mimeType: media[1], data: media[2] } };
 }
 export async function chat(m: Engine, key: string, q: Chat, signal?: AbortSignal) {
+  if (m.caps.includes('decision')) throw new EngineError('Modelo de decisão incompatível com chat.');
   const maxTokens = Math.min(q.maxTokens, m.maxOutput ?? q.maxTokens);
   const tools = q.agentTools ?? (q.desktopTools
     ? uiTools.map(({ name, description, argsSchema }) => ({ name, description, parameters: argsSchema }))
@@ -288,6 +289,8 @@ export async function vectors(m: Engine, key: string, input: string[], signal?: 
 }
 export async function probe(m: Engine, key: string, cap?: Cap | 'stt' | 'tts' | 'realtime') {
   const kind = cap || m.caps[0];
+  if (kind === 'decision' || m.caps.includes('decision'))
+    throw new EngineError('Teste de decisão estruturada indisponível.');
   if (kind === 'embedding') return (await vectors(m, key, ['Teste em português.']))[0].length + ' dimensões';
   if (kind === 'tts') {
     await synthesize(m, key, 'Teste de voz.');

@@ -4,10 +4,12 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { app, ipcMain, screen, type BrowserWindow } from 'electron';
 import { createHands } from './agentHands';
+import { protectHudForTask } from './hudWindow';
 import { automaticCapture, Display, html } from './uiTask';
 import { decideWith, route, runAgent, type TaskContext } from './desktopAgent';
 import { executable } from './windowGuide';
 import type { EngineCatalog } from './engines/catalog';
+import { chooseNext } from './engines/decision';
 import { isLocal, type Engine } from './engines/schema';
 
 export function voiceDecision(text: string, owner: boolean, echo: boolean, action = 'Enviar') {
@@ -149,7 +151,7 @@ export function registerAgent(
   ipcMain.on('ui:stop', (e) => {
     if (e.senderFrame === main()?.webContents.mainFrame) stop();
   });
-  ipcMain.handle('desktop:agent', async (e, goal: unknown, voice = false) => {
+  ipcMain.handle('desktop:agent', async (e, goal: unknown, voice = false, classify = false) => {
     const owner = main();
     if (
       !owner ||
@@ -165,16 +167,25 @@ export function registerAgent(
       !!m && m.caps.includes('tools') && m.caps.includes('vision') && m.caps.includes('text');
     // A desktop turn must not load another local model or switch providers by itself.
     const model = [store.selected('vision'), store.selected('planner')].find(capable);
-    if (!model) return { unavailable: true };
+    const advisory = !voice && classify === true && !!store.selected('decision');
+    if (!model && !advisory) return { unavailable: true };
     stop();
     const controller = (active = new AbortController());
     const timer = setTimeout(() => controller.abort(Error('timeout')), 178000);
     let view: Display | undefined;
+    let restoreHud: (() => void) | undefined;
     const execution: DesktopProgress = {};
     let started = false,
       appName = '';
     let outcome = 'failed';
     try {
+      const next = advisory ? await chooseNext(store, goal, controller.signal) : undefined;
+      controller.signal.throwIfAborted();
+      if (next === 'fast' || next === 'planner' || next === 'heavy')
+        return { answerRole: next };
+      if (!model) return { unavailable: true };
+      // Both screen inspection and execution require the normal desktop intent
+      // check. A recommendation never supplies a tool, effect or permission.
       const exe = executable();
       const hands = createHands(exe, controller);
       const { windows, active: foreground } = await hands.list();
@@ -197,9 +208,10 @@ export function registerAgent(
       };
       appName = other.find((w) => w.choice.hwnd === initial)?.app || '';
       const context: TaskContext = { app: appName, recent: recentTasks.slice(-3) };
+      const suggestion = next === 'vision' && model !== store.selected('vision') ? undefined : next;
       let intent: string | null;
       try {
-        intent = await route(goal, decide, controller.signal, context);
+        intent = await route(goal, decide, controller.signal, context, suggestion);
       } catch {
         controller.signal.throwIfAborted();
         intent = await route(goal, decide, controller.signal, context);
@@ -218,9 +230,10 @@ export function registerAgent(
         }
         return { message };
       }
-      console.info('[Desktop] rota', intent ? 'agent' : 'chat', appName);
+      console.info('[Desktop] rota', intent ? 'agent' : 'chat');
       if (!intent) return null;
       started = true;
+      restoreHud = protectHudForTask();
       if (!local(model) && !automaticCapture()) throw Error('captureOff');
       view = new Display(owner, controller);
       view.win.setContentProtection(true);
@@ -315,6 +328,11 @@ export function registerAgent(
       outcome = interrupted ? 'cancelled' : execution.dispatched ? 'unverified' : 'failed';
       return { message: reason(failure, started ? execution : undefined) };
     } finally {
+      try {
+        restoreHud?.();
+      } catch {
+        console.warn('[HUD] Falha ao restaurar a preferência de prints');
+      }
       if (started && active === controller && outcome !== 'cancelled') {
         recentTasks.push({ goal: goal.slice(0, 1200), app: appName, result: outcome });
         if (recentTasks.length > 3) recentTasks.shift();

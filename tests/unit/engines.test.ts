@@ -8,10 +8,11 @@ import type WebSocket from 'ws';
 import { discover } from '../../electron/engines/discovery';
 import { connections } from '../../electron/engines/schema';
 import { EngineCatalog } from '../../electron/engines/catalog';
+import { chooseNext } from '../../electron/engines/decision';
 import { traceCommand } from '../../electron/engines/log';
 import { complete } from '../../electron/engines/completion';
 import { defaults, initial, preset, supports, warning } from '../../electron/engines/schema';
-import { probe, transcribe, synthesize } from '../../electron/engines/providers';
+import { chat, probe, transcribe, synthesize } from '../../electron/engines/providers';
 import { MemoryIndex, benchmark, compatibility, download } from '../../electron/engines/semantic';
 import { liveSession } from '../../electron/engines/realtime';
 import { hybridMemory } from '../../src/services/hybridMemory';
@@ -32,6 +33,146 @@ function setup(t: test.TestContext) {
 }
 const llm = preset('', 'Teste', 'local', 'modelo', ['text', 'tools', 'vision']);
 const json = (value: unknown) => Response.json(value);
+
+async function decisionFixture(t: test.TestContext) {
+  const { c } = setup(t);
+  await c.save(llm);
+  const chat = c.view().models.at(-1)!.id;
+  const nim = connections.find(p => p.name === 'NVIDIA NIM')!;
+  await c.save({ ...llm, ...nim, model: 'simulated', caps: ['decision'] });
+  const decision = c.view().models.at(-1)!.id;
+  assert.throws(() => c.assign({ decision: chat }));
+  assert.throws(() => c.assign({ fast: decision }));
+  c.assign({ fast: chat, heavy: chat, vision: chat, planner: chat, decision });
+  t.mock.method(c, 'key', async () => 'fixture-only');
+  return c;
+}
+
+function choice(choice: string, confidence = 0.95) {
+  const labels = ['fast', 'heavy', 'planner', 'vision', 'execution', 'defer'];
+  const probabilities = Object.fromEntries(labels.map(k => [k, k === choice ? confidence : (1-confidence)/5]));
+  return { type: 'choice', choice, probabilities, confidence };
+}
+
+test('System One routes text without sending history, chat messages or credentials to logs', async t => {
+  const c = await decisionFixture(t);
+  const logs: string[] = [];
+  t.mock.method(console, 'info', (line: string) => logs.push(line));
+  const calls: {url: string; options: RequestInit}[] = [];
+  let answer: unknown;
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    calls.push({ url, options });
+    return json({ answers: { route: answer } });
+  });
+  const signal = new AbortController().signal;
+  for (const [goal, role] of [
+    ['Qual a capital da França?', 'fast'],
+    ['Compare a complexidade de três algoritmos de ordenação', 'heavy'],
+    ['Planeje uma migração por etapas', 'planner'],
+    ['O que aparece nesta janela?', 'vision'],
+    ['Abra o navegador', 'execution'],
+  ]) {
+    answer = choice(role);
+    assert.equal(await chooseNext(c, goal, signal), role);
+    const {url, options} = calls.at(-1)!;
+    assert.equal(url, 'https://integrate.api.nvidia.com/v1/systemone');
+    assert.equal(options.method, 'POST');
+    const body = JSON.parse(String(options.body));
+    assert.deepEqual(Object.keys(body).sort(), ['model', 'questions', 'state']);
+    assert.equal(body.state, goal);
+    assert.equal(body.questions.route.type, 'choice');
+    assert.ok(Object.hasOwn(body.questions.route.criteria, role));
+    assert.ok(!logs.join('').includes(goal));
+  }
+  assert.ok(!logs.join('').includes('fixture-only'));
+  assert.equal(calls.length, 5);
+  const prompt = 'Explique a teoria das cores';
+  for (answer of [null, choice('unknown'), choice('heavy', 0.55), choice('defer'),
+    {...choice('fast'), type: 'score'}, {...choice('heavy'), confidence: 0.99},
+    {...choice('fast'), probabilities: { fast: 0.95 }}]) {
+    assert.equal(await chooseNext(c, prompt, signal), undefined);
+  }
+  answer = choice('fast');
+  c.assign({ decision: c.selected('decision')!.id });
+  assert.equal(await chooseNext(c, prompt, signal), undefined);
+  const count = calls.length;
+  for (const text of ['Oi', 'Muito obrigado!', 'A senha é privada'])
+    assert.equal(await chooseNext(c, text, signal), undefined);
+  c.assign({});
+  assert.equal(await chooseNext(c, prompt, signal), undefined);
+  assert.equal(calls.length, count);
+});
+
+test('decision selects an existing answer model and preserves independent verification', async t => {
+  const c = await decisionFixture(t);
+  const choices = c.view().choices;
+  for (const role of ['fast', 'planner', 'heavy', 'verifier'] as const) {
+    await c.save({ ...llm, model: role });
+    choices[role] = c.view().models.at(-1)!.id;
+  }
+  c.assign(choices);
+  const calls: string[] = [];
+  let next = 'fast';
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: RequestInit) => {
+    const { model } = JSON.parse(String(opts.body));
+    calls.push(model);
+    if (url.endsWith('/systemone')) return json({model, answers: {route: choice(next)}});
+    return json({choices: [{message: {content: model === 'verifier' ? 'OK' : 'Resposta'}}]});
+  });
+  const goal = 'Explique a teoria das cores';
+  for (next of ['fast', 'planner', 'heavy']) {
+    const role = await chooseNext(c, goal, new AbortController().signal);
+    const result = await complete(c, {
+      route: 'chat', role, verify: true, messages: [{role: 'user', content: goal}], maxTokens: 100,
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(result && 'text' in result && result.text === 'Resposta');
+    assert.deepEqual(calls.splice(0), ['simulated', next, 'verifier']);
+  }
+});
+
+test('System One fails closed on preview denial and timeout, with no retry', async t => {
+  const goal = 'Analise este problema de lógica';
+  const signal = new AbortController().signal;
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, opts: RequestInit) => {
+    if (++calls === 1) return new Response(null, {status: 403});
+    return new Promise((_resolve, reject) => {
+      opts.signal!.addEventListener('abort', () => reject(opts.signal!.reason), { once: true });
+    });
+  });
+  const denied = await decisionFixture(t);
+  assert.equal(await chooseNext(denied, goal, signal), undefined);
+  assert.equal(await chooseNext(denied, goal, signal), undefined);
+  assert.equal(calls, 1);
+  const timer = setTimeout(() => {}, 3000);
+  try {
+    assert.equal(await chooseNext(await decisionFixture(t), goal, signal), undefined);
+    assert.equal(calls, 2);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test('structured decision survives edits without chat roles or chat probes', async (t) => {
+  const { dir, c } = setup(t);
+  const nim = connections.find((p) => p.name === 'NVIDIA NIM')!;
+  const model = 'nvidia/nemotron-3.5-decision-8b';
+  assert.ok(!c.view().models.some((m) => m.model === model));
+  await c.save({ ...llm, ...nim, model, caps: ['decision'] });
+  const saved = c.view().models.at(-1)!;
+  await c.save({ ...saved, name: 'Decisão NIM' });
+  const edited = new EngineCatalog(dir, fakeStorage).view().models.find(m => m.id === saved.id)!;
+  assert.equal(edited.name, 'Decisão NIM');
+  assert.deepEqual(edited.caps, ['decision']);
+  assert.equal(supports(edited, 'fast'), false);
+  assert.equal(supports(edited, 'planner'), false);
+  assert.equal(supports(edited, 'decision'), true);
+  assert.equal(supports({...edited, base: defaults.openai}, 'decision'), false);
+  await assert.rejects(chat(edited, '', { messages: [], maxTokens: 1 }), /incompatível com chat/);
+  await assert.rejects(c.save({ ...edited, caps: ['decision', 'text'] }));
+  await assert.rejects(probe(edited, '', 'decision'), /decisão estruturada/);
+});
 
 test('shared provider secret survives reload and cannot follow a changed URL or protocol', async (t) => {
   const { dir, c } = setup(t);

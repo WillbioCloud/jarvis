@@ -27,7 +27,7 @@ import {
 import type { ChatAttachment } from './chatAttachment';
 import { requestedFormality, updateFormality, vocabulary } from './assistantPersona';
 import { vaults, recognizedProfile, type Vault } from './vaults';
-import { consultProfile, prepare, explicitMemoryRequest, context, isPersonalQuery, type KnowledgeDestination } from './memoryFirst';
+import { consultProfile, prepare, explicitMemoryRequest, context, isPersonalQuery, isCurrentExternalQuery, isUserDiscoveryQuery, type KnowledgeDestination } from './memoryFirst';
 import { GoogleGenAI } from '@google/genai';
 import { VoiceRecorder, voiceRecorder, convertBlobTo16kWav } from './voiceRecorder';
 import { memoryCompressor } from './memoryCompressor';
@@ -2283,8 +2283,12 @@ export class JarvisStreamService {
     const api=typeof window!=='undefined'?window.electronAPI:undefined;
     if(!api?.desktopAgent){console.info('[Rota] legado indisponibilidade IPC');return 'legacy'}
     if(!this.authorizedOwner(voice)){console.info('[Rota] conversa restrita');return 'chat'}
-    const result=await api.desktopAgent(query,voice).catch(()=>({message:'Não consegui, senhor. O agente local falhou.'}));
+    const classify = !voice && !isPersonalQuery(query) && !isCurrentExternalQuery(query) &&
+      !isUserDiscoveryQuery(query) && !toolRegistry.hasPendingConfirmation() &&
+      !desktopRequest(query) && !directDesktop(query) && !commandClauses(query).length;
+    const result=await api.desktopAgent(query,voice,classify).catch(()=>({message:'Não consegui, senhor. O agente local falhou.'}));
     if(!current())return 'handled';
+    if(result && 'answerRole' in result && result.answerRole) return result.answerRole;
     console.info('[Rota]',voice?'voz':'texto',result && 'unavailable' in result && result.unavailable?'legado sem modelo compatível':result?.message?'agente':'conversa');
     if(result&&'unavailable' in result&&result.unavailable)return 'legacy';
     if(!result?.message)return 'chat';
@@ -4212,7 +4216,7 @@ export class JarvisStreamService {
 
     const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
     let visionError: string | undefined;
-    if (api?.completeModel && (attachment || hasImage || this.hasOpenRouterChat || (codeForChat && this.hasNvidia) || routing?.model || (routing && this.hasNvidia && routing.route === "FAST_MEMORY"))) {
+    if (api?.completeModel && (attachment || hasImage || this.hasOpenRouterChat || (codeForChat && this.hasNvidia) || routing?.answerRole || routing?.model || (routing && this.hasNvidia && routing.route === "FAST_MEMORY"))) {
       const messages = contents.map((entry) => ({
         role: entry.role === 'model' ? 'assistant' as const : 'user' as const,
         content: entry.parts.flatMap((part: {
@@ -4235,7 +4239,7 @@ export class JarvisStreamService {
       const requestVault = vaults.active.vault_id;
       let partial = '';
       const result = await api.completeModel({ route: hasImage ? 'vision' : 'chat', messages: system ? [{role:'system',content:system}, ...messages] : messages, maxTokens,
-        verify: !hasImage, model: routing?.model, role: routing?.route === 'FAST_MEMORY' ? 'fast' : 'heavy', voiceId },
+        verify: !hasImage, model: routing?.model, role: routing?.answerRole ?? (routing?.route === 'FAST_MEMORY' ? 'fast' : 'heavy'), voiceId },
         voiceId ? token => {
           if (voiceId === this.voiceRequestId) voiceProgress?.(partial += token);
         } : undefined);
@@ -5818,7 +5822,9 @@ export class JarvisStreamService {
 
     // FASE -1: Confirmação vocal de ações sensíveis pendentes (Etapa 5 - SDD v2 §T3)
     if (orb && !isSystemMessage) this.orbSessionMemory.recordUserTurn(profile.vault_id, prompt);
-    const agentMode=isSystemMessage?'chat':await this.visualAgent(prompt,false,cb,isCurrent);
+    const nextStep=isSystemMessage?'chat':await this.visualAgent(prompt,false,cb,isCurrent);
+    const answerRole = nextStep === 'fast' || nextStep === 'heavy' || nextStep === 'planner' ? nextStep : undefined;
+    const agentMode = answerRole ? 'chat' : nextStep;
     if(agentMode==='handled')return;
     if (agentMode==='legacy' && !isSystemMessage && !wantsCode(prompt) && await this.runCommandSequence(prompt,false,cb)) return;
     const chatBridgeOutcome = isSystemMessage ? 'none' : await this.handleHudChatBridgeTurn(prompt, cb, isCurrent, orb);
@@ -5916,6 +5922,7 @@ export class JarvisStreamService {
       isCurrent,
       {
         consultation,
+        answerRole,
         recentDecisionsBlock: recentDecisionsForPrepare,
         sessionTurnsCount: sessionHistoryForPrepare.length,
         channel,
@@ -6814,9 +6821,17 @@ export class JarvisStreamService {
         });
         if (!isCurrent()) return;
         if (!result.active || result.error) throw Error(result.error || 'O modo de voz mudou.');
-        if(result.audio){
+        if(result.input !== undefined || result.audio){
           const input=result.input?.trim();
-          if(!input)throw Error('Não recebi a transcrição da sua fala, senhor.');
+          // Never route a truncated microphone transcript as a desktop instruction.
+          if (('partial' in result && result.partial) || !input) {
+            if (input) cb.onTranscriptDetected?.(input);
+            const text = result.text || (this.receivedAudioChunks ? '' : 'A sessão terminou sem resposta, senhor.');
+            if (text) cb.onToken?.(text, text);
+            cb.onComplete?.(text, input);
+            this.audioPlayer.markStreamFinished();
+            return;
+          }
           if(this.isLikelyEchoOfRecentOutput(input,wake?.metrics?.startedAtEpochMs))throw Error('Descartei um possível eco, senhor.');
           cb.onTranscriptDetected?.(input);
           this.liveInProgress=false;
@@ -6826,17 +6841,12 @@ export class JarvisStreamService {
             if(receipt?.message){
               cb.onToken?.(receipt.message,receipt.message);
               cb.onComplete?.(receipt.message,input);
-              cb.onAudioEnd?.();
+              this.audioPlayer.markStreamFinished();
               return;
             }
             if(receipt?.unavailable && result.delegated)throw Error('Agente indisponível, senhor.');
           }else if(result.delegated)throw Error('Não foi possível autorizar a tarefa, senhor.');
           if(result.delegated)throw Error('A tarefa delegada não foi confirmada, senhor.');
-          for(const chunk of result.audio){
-            if(!isCurrent())return;
-            if(this.receivedAudioChunks++===0)cb.onAudioStart?.();
-            void this.audioPlayer.playPcmChunk(chunk);
-          }
         }
         if (result.text) cb.onToken?.(result.text,result.text);
         cb.onComplete?.(result.text||'');
