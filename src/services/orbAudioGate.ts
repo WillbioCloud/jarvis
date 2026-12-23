@@ -609,6 +609,7 @@ export class OrbAudioGate {
     metrics?: VoiceSegmentMetrics;
     isEcho: boolean;
     passiveSpeaker?: PassiveSpeakerCheckResult;
+    matchedSecondary?: boolean;
   }): { accept: boolean; reason: OrbGateReason } {
     const now = Date.now();
     const clean = (params.transcript || '').trim();
@@ -654,7 +655,7 @@ export class OrbAudioGate {
     }
 
     const passive = params.passiveSpeaker;
-    if (passive?.ownerEnrolled === true) {
+    if (passive?.ownerEnrolled === true && !params.matchedSecondary) {
       if (passive.verified === true) {
         this.stats.acceptedRequestCount += 1;
         this.recordDiagnostic('filter_post_stt', {

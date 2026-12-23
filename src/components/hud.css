@@ -1,230 +1,480 @@
+/* Shadcn Assistant · shared surfaces for the Electron HUD and tool panels. */
 .hud {
-  --signal: #1d4ed8;
-  --ice: #04caff;
-  --line: #105383;
-  --gap: clamp(7px, .7vw, 13px);
-  --pad: clamp(10px, 1.1vw, 20px);
-  --top: clamp(62px, 10.5vh, 100px);
-  --bar: clamp(38px, 6vh, 58px);
-  --rail: clamp(208px, 15.5vw, 270px);
-  --chat: clamp(338px, 27vw, 500px);
+  --surface: #141313;
+  --low: #1c1b1c;
+  --panel: #201f20;
+  --high: #2b2a2a;
+  --lowest: #0e0e0e;
+  --line: #46464b;
+  --outline: #919095;
+  --fg: #e5e2e1;
+  --muted: #c7c6cb;
+  --primary: #c8c6c9;
+  --success: #22c55e;
+  --signal: var(--muted);
+  --mono: 'Red Hat Mono Variable', monospace;
+  --body: 'Instrument Sans Variable', 'Segoe UI', sans-serif;
   display: grid;
-  grid-template-rows: var(--top) minmax(0, 1fr) var(--bar);
+  grid-template-rows: 56px minmax(0, 1fr) 36px;
   height: 100%;
-  padding: 4px var(--gap);
-  gap: var(--gap);
-  color: #f1f7ff;
-  background: radial-gradient(ellipse at 38% 30%, #001d42, #000b1c 74%);
-  font: clamp(14px, .98vw, 17px)/1.42 "Segoe UI", system-ui, sans-serif;
+  width: 100%;
+  color: var(--fg);
+  background: var(--surface);
   color-scheme: dark;
+  font: 14px/21px var(--body);
+  -webkit-font-smoothing: antialiased;
 }
-.hud[data-state=listening] { --signal: #00f5ff }
-.hud[data-state=thinking] { --signal: #f59e0b }
-.hud[data-state=speaking] { --signal: #10b981 }
-.hud :is(button,input) { -webkit-app-region: no-drag }
-.hud button { cursor: pointer; transition: color .15s, background-color .15s, border-color .15s }
-.hud button:disabled { cursor: default }
-.hud button:focus-visible { outline: 2px solid #67f8ff; outline-offset: -2px }
+.hud :is(button, input, textarea, select, summary, a) {
+  -webkit-app-region: no-drag;
+}
+.hud button,
+.hud summary {
+  cursor: pointer;
+  transition:
+    color 0.1s,
+    background-color 0.1s,
+    border-color 0.1s;
+}
+.hud :is(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--outline);
+  outline-offset: -2px;
+}
+.hud button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.hud ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.hud ::-webkit-scrollbar-thumb {
+  background: var(--line);
+}
+.hud ::-webkit-scrollbar-thumb:hover {
+  background: var(--outline);
+}
+.hud :is(.font-mono, time, kbd, code, pre) {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.hud .material-symbols-outlined {
+  flex: none;
+  color: var(--muted);
+  font-variation-settings:
+    'wght' 400,
+    'opsz' 20;
+}
 .hud-frame {
+  position: relative;
   min-width: 0;
   min-height: 0;
-  position: relative;
-  border: 1px solid #008dd8;
-  border-radius: clamp(12px, 1.1vw, 19px);
-  background: linear-gradient(145deg, #021833, #000e20 40%, #02142b);
-  box-shadow: inset 0 0 22px #0075ea24, 0 0 9px #006eff38;
+  background: var(--low);
 }
-.hud-frame::before {
-  content: "";
-  position: absolute;
-  inset: -1px 9% auto;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, #00ceff 26%, #a4faff 33%, #00b3ff 43%, transparent 92%);
-  filter: drop-shadow(0 0 5px #00aeff);
-  pointer-events: none;
-  z-index: 1;
-}
-.hud-head, .hud-voice {
+.hud-head,
+.hud-brand,
+.hud-status,
+.hud-actions,
+.hud-window,
+.hud-head button,
+.hud-tools h2,
+.hud-tools button,
+.hud-chat-head,
+.hud-chat-head h2,
+.hud-disclosure button,
+.hud-compose,
+.hud-record,
+.hud-voice,
+.hud-message header {
   display: flex;
   align-items: center;
-  gap: clamp(12px, 1.8vw, 36px);
-  padding: 0 var(--pad);
-  border-color: #00baff;
-  background: linear-gradient(135deg, #03295580, transparent 27%), linear-gradient(#00142b, #000e20);
-  box-shadow: inset 0 0 20px #007bff38, 0 0 9px #008cff55;
+  gap: 8px;
 }
-.hud-head::before { inset: auto 4% -1px 15% }
-.hud-brand, .hud-status, .hud-actions, .hud-window, .hud-actions button,
-.hud h2, .hud-tools button, .hud-chat-head, .hud-disclosure button, .hud-compose, .hud-record {
-  display: flex;
-  align-items: center;
+.hud-head,
+.hud-voice {
+  padding: 0 16px;
 }
-.hud-brand { gap: clamp(9px, 1.25vw, 23px); padding-right: calc(3.5vw + var(--top) * .5); position: relative; margin-right: calc(var(--top) * -.5) }
-.hud-brand::after {
-  content: "";
-  position: absolute;
-  right: calc(var(--top) * .5);
-  height: var(--top);
-  width: 1px;
-  transform: skew(42deg);
-  background: linear-gradient(transparent, #005696 20%, #00cfff);
-  box-shadow: 6px 0 0 #007bee30, 0 0 8px #009dff;
+.hud-head {
+  gap: 16px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
 }
-.hud-reactor { width: calc(var(--top) * .74); filter: drop-shadow(0 0 6px #008cffaa); flex-shrink: 0 }
-.hud[data-state=listening] .hud-brand .hud-reactor { filter: drop-shadow(0 0 9px #00f5ff) }
-.hud-brand strong { display: block; color: #15bcff; font-size: clamp(21px, 2.2vw, 38px); line-height: 1.1; letter-spacing: .045em; text-shadow: 0 0 14px #007fff55 }
-.hud-brand small { color: #cbe1ff; font-size: .98em }
-.hud-status {
-  min-width: 16vw;
-  gap: 13px;
-  padding: .5em 1.15em;
-  margin-left: 1.9vw;
-  border: 1px solid #005590;
-  border-radius: 15px;
-  box-shadow: inset 0 0 18px #00468a33;
+.hud-brand {
+  gap: 12px;
 }
-.hud-status i { width: 1em; height: 1em; border-radius: 50%; background: #ffbe40; box-shadow: 0 0 15px #f59e0b80 }
-.hud-status i[data-online=true] { background: #00fc87; box-shadow: 0 0 15px #00ff8490 }
-.hud-status b { display: block; color: #ffbe40 }
-.hud-status i[data-online=true] + div b { color: #19fd93 }
-.hud-status small { color: #bedcff; display: block }
-.hud-actions { margin-left: auto; gap: 1vw }
-.hud-actions button {
-  border: 1px solid var(--line);
-  padding: 0 1.1em;
-  height: clamp(38px, 5vh, 48px);
-  border-radius: 13px;
-  gap: .65em;
-  font-weight: 500;
-  font-size: .94em;
-}
-.hud-actions svg, .hud-tools svg, .hud-chat-head h2 svg, .hud-disclosure svg, .hud-voice > svg {
-  color: var(--ice);
-  filter: drop-shadow(0 0 5px #007cff66);
-  flex-shrink: 0;
-}
-.hud-actions button:is(:hover,[aria-pressed=true]), .hud-pop button:hover,
-.hud-window button:hover, .hud-chat-head button:hover, .hud-compose button:hover,
-.hud-extras > button:hover { background-color: #06315d; border-color: #00caff; color: white }
-.hud-window { border-left: 1px solid #103054; padding-left: 1vw; color: #bfdcff }
-.hud-window button, .hud-chat-head button, .hud-compose button, .hud-scene button {
+.hud-reactor {
   display: grid;
   place-items: center;
-  width: clamp(34px, 2.8vw, 48px);
-  height: clamp(34px, 2.8vw, 48px);
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
 }
-.hud-window svg, .hud-compose svg { width: 1.35em; height: 1.35em }
-.hud-window button:last-child:hover { background: #932030 }
-.hud-body { display: grid; position: relative; min-height: 0; min-width: 0; grid-template-columns: var(--rail) minmax(0,1fr) var(--chat); gap: var(--gap) }
-.hud-tools { overflow-y: auto; padding: 0 0 8px }
-.hud :is(.hud-tools,.hud-chat-head) h2 { gap: .7em; font-size: 1.13em; font-weight: 600 }
-.hud-tools h2, .hud-chat-head {
-  border-bottom: 1px solid var(--line);
-  height: clamp(48px, 7.5vh, 76px);
-  padding: 0 var(--pad);
+.hud-brand strong,
+.tool-heading h1,
+.graph-heading h1 {
+  display: block;
+  font:
+    400 15px/20px Alatsi,
+    sans-serif;
+}
+.hud-brand small,
+.hud-status small,
+.hud-tools small,
+.hud-empty,
+.hud-voice {
+  display: block;
+  color: var(--muted);
+  font: 400 12px/16px var(--body);
+}
+.hud-status {
+  padding: 4px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.hud-status div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hud-status b,
+.hud-extras button {
+  font: 500 12px/14px var(--body);
+  letter-spacing: 0.2px;
+}
+.hud-status b:after {
+  content: '·';
+  margin-left: 8px;
+  color: var(--line);
+}
+.hud-status i {
+  width: 8px;
+  height: 8px;
+  background: #ffb4ab;
+  border-radius: 50%;
+}
+.hud-status i[data-online='true'] {
+  background: var(--success);
+}
+.hud-actions {
+  margin-left: auto;
+}
+.hud-actions button,
+.hud .tool-heading button,
+.hud .graph-heading button,
+.hud .tool-form button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 12px;
+  background: var(--low);
+  font: 500 13px/18px var(--body);
+}
+.hud-window {
+  position: relative;
+  gap: 4px;
+  padding-left: 12px;
+}
+.hud-window:before {
+  content: '';
+  width: 1px;
+  height: 20px;
+  position: absolute;
+  left: 0;
+  background: var(--line);
+}
+.hud-window button,
+.hud-chat-head button,
+.hud-compose button,
+.hud-scene button,
+.hud .tool-heading button[title] {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
   flex: none;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 0;
 }
-.hud-tools h2 { margin-bottom: .7em }
+.hud-window svg,
+.hud-compose svg,
+.hud-disclosure svg {
+  width: 16px;
+  height: 16px;
+}
+.hud-head button:is(:hover, [aria-pressed='true']),
+.hud-disclosure button:hover,
+.hud-compose button:hover,
+.hud-tools button:hover,
+.hud-scene button:hover,
+.hud .tool-heading button:hover {
+  background: var(--high);
+}
+.hud-window button:last-child:hover {
+  background: #93000a;
+  color: white;
+}
+.hud-body {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr) 368px;
+  min-height: 0;
+}
+.hud-tools {
+  padding: 12px;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.hud-tools h2,
+.hud-chat-head h2 {
+  font: 600 14px/20px var(--body);
+  letter-spacing: -0.1px;
+}
+.hud-tools h2 {
+  padding: 0 4px;
+  margin-bottom: 12px;
+}
+.hud-tools h2 small,
+.hud-tools button b,
+.hud-voice kbd,
+.hud-message time,
+.hud .count-chip {
+  font: 500 12px/16px var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.hud-tools h2 small {
+  margin-left: auto;
+}
 .hud-tools button {
+  position: relative;
   width: 100%;
-  gap: .8em;
+  align-items: flex-start;
+  gap: 12px;
+  border-radius: 8px;
+  padding: 8px 12px;
   text-align: left;
   border: 1px solid transparent;
-  padding: 1em var(--pad);
-  border-radius: 11px;
-  font-size: 1em;
-  font-weight: 600;
-  position: relative;
+  margin-bottom: 4px;
+  font: 500 13px/18px var(--body);
 }
-.hud-tools button svg, .hud-chat-head h2 svg { width: 1.85em; height: 1.85em; stroke-width: 2.35 }
-.hud-tools button:hover { background: #002852 }
-.hud-tools button[aria-pressed=true] {
-  border-color: #00adff;
-  background: linear-gradient(110deg, #006ad4aa, #00347277);
-  box-shadow: inset 3px 0 #55f3ff, inset 8px 0 20px #0088ffa3, 0 0 14px #0077ff50;
+.hud-tools button .material-symbols-outlined {
+  margin-top: 2px;
 }
-.hud-tools button b { position: absolute; right: 8px; top: 5px; color: #6eefff; font-size: 12px; background: #003965; min-width: 1.55em; text-align: center; line-height: 1.55; border-radius: 10px }
-.hud-tools small { display: block; font-size: .82em; color: #accdf2; margin-top: 4px; font-weight: 400 }
+.hud-tools button[aria-pressed='true'] {
+  background: var(--high);
+  border-color: var(--line);
+}
+.hud-tools button small {
+  margin-top: 4px;
+}
+.hud-tools button b {
+  position: absolute;
+  right: 8px;
+  top: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+}
 .hud-stage {
   display: flex;
   flex-direction: column;
   overflow: hidden;
   overflow-wrap: anywhere;
-  background: radial-gradient(ellipse at 45% 42%, #031b37, transparent 72%), linear-gradient(155deg, #021833, #000e21 40%, #001531);
-  border-color: #006aac;
+  background: var(--surface);
+  container-type: inline-size;
 }
-.hud-chat::after {
-  content: "";
-  pointer-events: none;
+.hud-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  margin: auto;
+  width: min(320px, 90%);
+}
+.hud-empty .material-symbols-outlined {
+  color: var(--outline);
+}
+.hud-scene {
   position: absolute;
-  inset: auto 0 0;
-  height: 32%;
-  background: url('./hudWave.svg') center bottom / 100% 100% no-repeat;
-  opacity: .65;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  background: var(--surface);
 }
-.hud-scene { position: absolute; inset: 0; display: grid; place-items: center; z-index: 1; background: #000e21 }
-.hud-scene :is(canvas,video,img) { position: absolute; width: 100%; height: 100%; object-fit: contain }
-.hud-scene button { position: absolute; right: 10px; top: 10px; background: #011732de; border: 1px solid #0876bc }
-.hud-memory > div > div.flex:not(.flex-col), .hud-graph > div > div:first-child > div { flex-wrap: wrap }
-.hud-memory > div > div.flex:not(.flex-col) > * { max-width: 100% }
-.hud-memory { font-family: "Segoe UI", system-ui, sans-serif; color-scheme: dark }
-.hud-memory select, .hud-memory textarea, .hud-memory input, .hud-memory button { -webkit-app-region: no-drag }
-.hud-memory details > summary { list-style: none }
-.hud-memory details > summary::-webkit-details-marker { display: none }
-.hud-memory details > summary::before { content: "▸ "; color: #38bdf8 }
-.hud-memory details[open] > summary::before { content: "▾ " }
-.hud-graph > div > div:first-child { max-height: 52%; overflow-y: auto; flex-shrink: 0 }
-.hud-graph > div > div:last-child { min-height: 0 }
-.hud-graph > div > div.grid { overflow-y: auto; max-height: 32%; grid-template-columns: 1fr }
-.hud-graph canvas ~ div { max-width: 100% }
+.hud-scene :is(canvas, video, img) {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.hud-scene button {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  background: var(--low);
+  border: 1px solid var(--line);
+}
 .hud-conversation {
   display: flex;
   flex-direction: column;
-  border-color: #00c8ff;
-  box-shadow: inset 0 0 23px #0069ea22, 0 0 13px #008cff55;
+  border-left: 1px solid var(--line);
 }
-.hud-chat-head { justify-content: space-between }
-.hud-alerts { overflow: auto; max-height: 33%; flex: none; overflow-wrap: anywhere }
-.hud-alerts > div, .hud-alerts > div > div { flex-wrap: wrap }
+.hud-chat-head {
+  justify-content: space-between;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.hud-chat-head .hud-disclosure > button {
+  width: 28px;
+  height: 28px;
+}
+.hud-alerts {
+  overflow: auto;
+  max-height: 33%;
+  flex: none;
+  overflow-wrap: anywhere;
+}
+.hud-alerts > div,
+.hud-alerts > div > div,
+.hud-bubble .flex {
+  min-width: 0;
+  flex-wrap: wrap;
+}
 .hud-messages {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--pad);
+  padding: 12px;
   user-select: text;
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
+  border-bottom: 1px solid var(--line);
 }
-.hud-message { display: flex; align-items: flex-start; gap: .65em; margin-bottom: 1.45em }
-.hud-message:last-child { margin-bottom: 0 }
-.hud-message .hud-reactor { width: 2.65em; --signal: #007bff }
-.hud-message-content { min-width: 0; max-width: 85% }
-.hud-message header { display: flex; align-items: baseline; gap: .7em; font-weight: 650; font-size: .93em; margin-bottom: .36em }
-.hud-message time { font-size: .8em; color: #97bae5; font-weight: 400 }
-.hud-bubble { padding: .63em .92em; border: 1px solid #13345a; background: linear-gradient(120deg, #0a203e, #081932); border-radius: 15px; line-height: 1.55 }
-.hud-bubble .flex { min-width: 0; flex-wrap: wrap }
-.hud-message.user { flex-direction: row-reverse }
-.hud-message.user > svg { fill: #008aff; color: #008aff; width: 1.85em; height: 1.85em; flex-shrink: 0 }
-.user .hud-bubble { background: linear-gradient(125deg, #0057c9, #003ca8); border-color: #0065d9; box-shadow: 0 3px 13px #003cff25 }
-.system .hud-bubble { color: #ffdb91; border-color: #845327 }
-.hud-message.user time { display: block; text-align: right; margin-top: 3px }
-.hud-thumbnails { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 4px; margin-top: 8px }
-.hud-thumbnails img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px }
-.hud-record { padding: 4px var(--pad); justify-content: flex-end; gap: 1em; color: #58fbff }
-.hud-compose { padding: 4px; margin: 6px var(--pad) var(--pad); border: 1px solid #0076b4; background: #000e22; border-radius: 16px; color: #bad9ff; gap: 3px }
-.hud-compose input[type=text] { flex: 1; min-width: 0; background: none; color: white; outline: none; font-size: .94em }
-.hud-compose input::placeholder { color: #a0bbdf }
-.hud-compose:focus-within { border-color: #01cfff; box-shadow: 0 0 12px #008aff33 }
-.hud-compose button[aria-pressed=true] { background: #00f5ff; color: #00182e; box-shadow: 0 0 14px #00f5ff }
-.hud-compose button[type=submit] { background: linear-gradient(140deg, #005ad9, #0098ff); border: 1px solid #12dcff; box-shadow: 0 0 8px #008cff80; color: white }
-.hud-compose button:disabled { opacity: .72 }
-.hud-disclosure { position: relative }
-.hud-extras { order: 1; border-top: 1px solid #103658; flex: none }
-.hud-extras > button { font-size: .9em; width: 100%; justify-content: center; gap: .65em; height: clamp(36px, 5.3vh, 52px); border-radius: 0 0 15px 15px }
-.hud-extras span { height: 1em; width: 1px; background: #115286; margin: 0 4px }
-.hud-extras svg, .hud-pop svg { width: 1.36em; height: 1.36em }
-.hud-extras > button[aria-expanded=true] svg:last-child { transform: rotate(180deg) }
+.hud-message {
+  margin-bottom: 12px;
+}
+.hud-message:last-child {
+  margin-bottom: 0;
+}
+.hud-message:not(.user) {
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 8px;
+}
+.hud-message header {
+  margin-bottom: 8px;
+  font: 500 13px/18px var(--body);
+}
+.hud-message .hud-reactor {
+  width: 20px;
+  height: 20px;
+  background: var(--high);
+  border-radius: 4px;
+}
+.hud-message .hud-reactor span {
+  font-size: 13px !important;
+}
+.hud-message time {
+  margin-left: auto;
+}
+.hud-bubble {
+  line-height: 21px;
+}
+.hud-message.user {
+  width: fit-content;
+  margin-left: auto;
+  max-width: 88%;
+}
+.user .hud-bubble {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: #303033;
+}
+.hud-message.user time {
+  display: block;
+  text-align: right;
+  margin-top: 4px;
+}
+.hud-thumbnails {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 8px;
+}
+.hud-thumbnails img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.hud-record,
+.hud-notice {
+  margin: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  max-height: 5em;
+  overflow: auto;
+}
+.hud-compose {
+  padding: 4px 8px;
+  margin: 12px 12px 0;
+  border: 1px solid var(--line);
+  background: var(--lowest);
+  border-radius: 8px;
+}
+.hud-compose input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+  color: var(--fg);
+}
+.hud-compose input::placeholder {
+  color: var(--muted);
+}
+.hud-compose:focus-within {
+  border-color: var(--outline);
+}
+.hud-compose button[aria-pressed='true'],
+.hud-compose button[type='submit'],
+.hud .tool-heading .tool-primary,
+.hud .tool-form .tool-primary,
+.hud .graph-heading .tool-primary {
+  background: var(--primary);
+  color: #303033;
+  border-color: transparent;
+  opacity: 1;
+}
+.hud-compose button[type='submit'] span,
+.hud .tool-primary .material-symbols-outlined {
+  color: inherit;
+}
+.hud-compose button[type='submit']:enabled:hover,
+.hud .tool-primary:hover {
+  background: var(--fg);
+}
+.hud-disclosure {
+  position: relative;
+}
+.hud-extras {
+  order: 1;
+  flex: none;
+  padding: 12px;
+}
+.hud-extras > button {
+  width: 100%;
+  justify-content: center;
+  gap: 4px;
+  color: var(--muted);
+}
+.hud-extras i {
+  margin: 0 12px;
+  color: var(--line);
+}
 .hud-pop {
   position: absolute;
   top: 100%;
@@ -232,56 +482,112 @@
   z-index: 20;
   width: max-content;
   padding: 5px;
-  border: 1px solid #008cdf;
-  border-radius: 13px;
-  background: #031832;
-  box-shadow: 0 8px 30px #000a;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 6px 20px #0004;
 }
-.hud-extras .hud-pop { top: auto; bottom: 0; right: calc(100% + var(--gap)); max-width: 280px }
-.hud-pop button { display: flex; width: 100%; gap: 10px; padding: 9px 12px; border-radius: 8px; height: auto; font-size: 14px; text-align: left }
-.hud-voice { font-size: .92em; gap: 11px; color: #bdddff }
-.hud-voice > svg { color: #00f5ff }
-.hud-voice span { border-left: 1px solid #105383; padding-left: 11px }
-.hud-voice output { min-width: 0; flex: 1; color: white; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; padding-left: 1em; user-select: text }
-.hud-voice kbd { font: inherit; color: #a6caee }
-@media (max-width: 1150px) {
-  .hud { --rail: 88px; --chat: clamp(322px, 37vw, 370px) }
-  .hud-tools h2 span, .hud-tools small, .hud-actions span { display: none }
-  .hud-tools button, .hud-tools h2 { justify-content: center; padding-inline: 0 }
-  .hud-tools button { flex-direction: column; padding: 10px 6px; gap: 6px; text-align: center; font-size: 12px; line-height: 1.25 }
-  .hud-tools button b { right: 3px; font-size: 10px }
-  .hud-tools button span { text-wrap: balance }
-  .hud-actions button { padding: 0 11px }
-  .hud-brand { padding-right: calc(5vw + var(--top) * .5) }
-  .hud-status { padding: 4px 12px; gap: 9px }
-  .hud-status small { max-width: 155px; line-height: 1.12 }
+.hud-extras .hud-pop {
+  top: auto;
+  bottom: 100%;
+  right: 12px;
+  max-width: 280px;
 }
-@media (max-width: 1000px) {
-  .hud { --rail: 80px; --chat: min(45vw, 355px) }
-  .hud-graph > div > div:first-child { padding: 8px; gap: 6px }
-  .hud-graph > div > div:first-child > div { gap: 4px }
-  .hud-memory > div > .grid { grid-template-columns: 1fr }
-  .hud-memory .flex:not(.flex-col) { flex-wrap: wrap }
-  .hud-compose button { width: 34px; height: 36px }
-  .hud-brand small { font-size: 12px }
-  .hud-actions button { padding-inline: 8px }
-  .hud-actions svg { width: 20px }
-  .hud-window { padding-left: 4px }
-  .hud-voice { font-size: 13px }
+.hud-pop button {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  height: auto;
+  font-size: 14px;
+  text-align: left;
 }
-@media (max-width: 820px) {
-  .hud-status { border: none; padding: 0; box-shadow: none }
-  .hud-brand { padding-right: calc(24px + var(--top) * .5) }
-  .hud-head { gap: 10px }
-  .hud-status small { max-width: 120px }
-  .hud-notes > div > div:nth-child(2) > div:first-child { width: 105px }
+.hud-voice {
+  display: flex;
+  border-top: 1px solid var(--line);
+}
+.hud-voice output {
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  user-select: text;
+}
+.hud-voice small {
+  max-width: 38%;
+  font-size: 12px;
+}
+.hud-voice kbd,
+.hud .count-chip {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.hud .count-chip {
+  border-radius: 99px;
+}
+.hud:has(.hud-voice-warning) {
+  grid-template-rows: 56px auto minmax(0, 1fr) 36px;
+}
+.hud-voice-warning {
+  grid-row: 2;
+  justify-self: center;
+  max-width: 95%;
+  padding: 6px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.hud-voice-warning button {
+  margin-left: 12px;
+  text-decoration: underline;
+}
+@media (max-width: 1100px) {
+  .hud-body {
+    grid-template-columns: 184px minmax(0, 1fr) 324px;
+  }
+  .hud-tools button {
+    padding-inline: 6px;
+    gap: 8px;
+  }
+}
+@media (max-width: 970px) {
+  .hud-body {
+    grid-template-columns: 64px minmax(0, 1fr) 300px;
+  }
+  .hud-tools :is(h2, button) > :not(.material-symbols-outlined),
+  .hud-actions button span:not(.material-symbols-outlined) {
+    display: none;
+  }
+  .hud-tools button,
+  .hud-tools h2 {
+    justify-content: center;
+  }
+  .hud-head {
+    gap: 10px;
+    padding: 0 10px;
+  }
+  .hud-status small,
+  .hud-status b:after {
+    display: none;
+  }
+  .hud-compose {
+    gap: 3px;
+  }
+}
+@media (max-width: 720px) {
+  .hud-status {
+    display: none;
+  }
+  .hud-body {
+    grid-template-columns: 52px minmax(0, 1fr) 268px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hud *, .hud *::before, .hud *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important }
+  .hud * {
+    animation: none !important;
+    transition: none !important;
+  }
 }
-
-.hud-notice { margin: 4px var(--pad); color: #a5eeff; font-size: .86em; overflow-wrap: anywhere; max-height: 5em; overflow: auto }
-
-.hud:has(.hud-voice-warning) { grid-template-rows: var(--top) auto minmax(0, 1fr) var(--bar); }
-.hud-voice-warning { grid-row:2; justify-self:center; width:max-content; max-width:95%; background:#091525; color:#ffcd75; padding:8px 12px; border:1px solid #f59e0b; border-radius:8px; font-size:13px; overflow-wrap:anywhere; }
-.hud-voice-warning button { margin-left:12px; color:#00f5ff; cursor:pointer; text-decoration:underline; }

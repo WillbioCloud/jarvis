@@ -1,3 +1,4 @@
+import { categories, organizeAtom } from '../services/memoryCategories';
 import { MemoryAtom, MemoryCategory } from '../services/memoryCompressor';
 
 export interface GraphNode {
@@ -33,6 +34,16 @@ export const CATEGORY_CONFIG: Record<
   MemoryCategory,
   { label: string; color: string; glow: string; border: string; bg: string; description: string }
 > = {
+  perfil: {
+    label: 'Perfil do usuário', color:'#67e8f9', glow:'rgba(103,232,249,0.5)',
+    border:'border-cyan-300/40', bg:'bg-cyan-300/10 text-cyan-200',
+    description:'Identidade, localização, profissão, datas e características pessoais',
+  },
+  relacoes: {
+    label: 'Relações', color:'#c4b5fd', glow:'rgba(196,181,253,0.5)',
+    border:'border-violet-300/40', bg:'bg-violet-300/10 text-violet-200',
+    description:'Familiares, amigos e outros vínculos do perfil',
+  },
   preferencias: {
     label: 'Preferências',
     color: '#10b981',
@@ -95,7 +106,7 @@ export const CATEGORY_CONFIG: Record<
     glow: 'rgba(20, 184, 166, 0.5)',
     border: 'border-teal-500/40',
     bg: 'bg-teal-500/10 text-teal-400',
-    description: 'Perfis vocais, similaridade biométrica ECAPA-TDNN e controle de acesso',
+    description: 'Rosto e voz associados ao perfil. A autenticação depende do mecanismo de reconhecimento.',
   },
   comercial: {
     label: 'Comercial',
@@ -137,7 +148,8 @@ function deterministicHash(str: string): number {
 export function computeStaticNeuralLayout(
   rawAtoms: MemoryAtom[],
   width: number,
-  height: number
+  height: number,
+  profileName?: string
 ): { nodes: GraphNode[]; links: GraphLink[] } {
   const centerX = width / 2;
   const centerY = height / 2;
@@ -146,7 +158,7 @@ export function computeStaticNeuralLayout(
 
   const rootNode: GraphNode = {
     id: 'root',
-    label: 'NÚCLEO JARVIS',
+    label: 'Núcleo Central',
     sublabel: `${rawAtoms.length} Fatos Sinápticos`,
     type: 'root',
     category: 'all',
@@ -161,19 +173,8 @@ export function computeStaticNeuralLayout(
   };
   nodes.push(rootNode);
 
-  const categories: MemoryCategory[] = [
-    'preferencias',
-    'projetos',
-    'decisoes',
-    'ferramentas',
-    'sistema',
-    'conhecimentos',
-    'comportamento',
-    'biometria',
-    'comercial',
-  ];
-
-  const activeCats = categories.filter((cat) => rawAtoms.some((a) => (a.c || 'sistema') === cat));
+  rawAtoms = rawAtoms.map(a=>organizeAtom({...a}));
+  const activeCats = categories.filter(cat=>rawAtoms.some(a=>a.c===cat || (cat==='perfil' && (a.c==='biometria'||a.c==='relacoes'))));
   if (activeCats.length === 0) {
     return { nodes, links };
   }
@@ -195,6 +196,8 @@ export function computeStaticNeuralLayout(
     const sectorCenterAngle = currentSectorStart + sectorSpan / 2;
     currentSectorStart += sectorSpan;
 
+    const personal = cat==='biometria' || cat==='relacoes';
+    const parentId = personal ? 'cat_perfil' : 'root';
     const catDist = 145 * baseRadiusScale;
     const catX = centerX + Math.cos(sectorCenterAngle) * catDist;
     const catY = centerY + Math.sin(sectorCenterAngle) * catDist;
@@ -206,7 +209,7 @@ export function computeStaticNeuralLayout(
 
     const catNode: GraphNode = {
       id: catId,
-      label: config.label.toUpperCase(),
+      label: cat==='perfil' && profileName ? 'Perfil · '+profileName.split(' ')[0] : config.label,
       sublabel: `${catAtoms.length} fatos`,
       type: 'category',
       category: cat,
@@ -218,12 +221,12 @@ export function computeStaticNeuralLayout(
       radius: 9,
       color: config.color,
       glowColor: config.glow,
-      parentId: 'root',
+      parentId,
     };
     nodes.push(catNode);
 
     links.push({
-      sourceId: 'root',
+      sourceId: parentId,
       targetId: catId,
       type: 'tree',
       length: catDist,
@@ -326,6 +329,17 @@ export function computeStaticNeuralLayout(
   // Conexões sinápticas cruzadas (Cross-links por tags em comum)
   const atomNodes = nodes.filter((n) => n.type === 'atom' && n.originalAtom);
   const crossMap = new Map<string, number>();
+  const byKey = new Map(atomNodes.map(n=>[n.originalAtom!.k,n]));
+  const explicitLinks = new Set<string>();
+  for (const child of atomNodes) {
+    const parent = byKey.get(child.originalAtom!.parentKey || '');
+    if (!parent || parent===child || parent.originalAtom!.vault_id!==child.originalAtom!.vault_id) continue;
+    const pair = [parent.id,child.id].sort().join('|');
+    if (explicitLinks.has(pair)) continue;
+    explicitLinks.add(pair);
+    links.push({sourceId:parent.id,targetId:child.id,type:'cross',length:120,strength:0,
+      color:hexToRgba(parent.color,0.55),curvature:12});
+  }
 
   for (let i = 0; i < atomNodes.length; i++) {
     const a1 = atomNodes[i];
@@ -333,9 +347,11 @@ export function computeStaticNeuralLayout(
 
     for (let j = i + 1; j < atomNodes.length; j++) {
       const a2 = atomNodes[j];
+      if (a1.category==='biometria'||a2.category==='biometria'||explicitLinks.has([a1.id,a2.id].sort().join('|'))) continue;
       const count1 = crossMap.get(a1.id) || 0;
       const count2 = crossMap.get(a2.id) || 0;
-      if (count1 >= 2 || count2 >= 2) continue;
+      if (count1 >= 2) break;
+      if (count2 >= 2) continue;
 
       const tags2 = a2.originalAtom!.tags || [];
       const common = tags1.filter((t) => tags2.includes(t));
@@ -366,16 +382,22 @@ export function computeStaticNeuralLayout(
   const nodeMap = new Map<string, GraphNode>();
   nodes.forEach((n) => nodeMap.set(n.id, n));
 
-  for (let iter = 0; iter < 150; iter++) {
+  // Reuse constant bounds and reject disjoint labels before computing distances.
+  const halfWidths = nodes.map(pillHalfWidth);
+  const halfHeights = nodes.map(pillHalfHeight);
+  const iterations = Math.min(150, Math.max(36, Math.ceil(16000 / nodes.length)));
+  for (let iter = 0; iter < iterations; iter++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const n1 = nodes[i];
         const n2 = nodes[j];
 
         const dx = n2.x - n1.x;
+        const minReqX = (halfWidths[i] + halfWidths[j]) * 0.72 + 10;
+        if (Math.abs(dx) >= minReqX) continue;
         const dy = n2.y - n1.y;
-        const minReqX = (pillHalfWidth(n1) + pillHalfWidth(n2)) * 0.72 + 10;
-        const minReqY = pillHalfHeight(n1) + pillHalfHeight(n2) + 8;
+        const minReqY = halfHeights[i] + halfHeights[j] + 8;
+        if (Math.abs(dy) >= minReqY) continue;
 
         const normDist = Math.hypot(dx / minReqX, dy / minReqY);
         if (normDist < 1.0) {

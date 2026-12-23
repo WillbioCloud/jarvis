@@ -1,4 +1,4 @@
-import { matching, webUrl } from '../../electron/uiTools';
+import { matching, webUrl, browserDestination } from '../../electron/uiTools';
 import {directDesktop} from '../../src/services/localIntent';
 import {DesktopCycle} from '../../src/services/desktopCycle';
 import { chromeProfiles, matchesFor, openInstalled } from '../../electron/windowsApps';
@@ -213,6 +213,40 @@ test('texto digitado não volta ao modelo no pedido, controles ou histórico',as
   assert((await sim.run('Digite privada123 no campo Pesquisa'))?.ok);
   assert.equal(sim.prompts.length,1);
   assert(!JSON.stringify(sim.prompts).includes('privada123'));
+});
+
+test('nova aba com destino usa o navegador indicado sem perguntar por janela ou controle',async()=>{
+  const f=fixture();
+  window.electronAPI!.completeModel=async()=>{throw Error('Modelo desnecessário');};
+  for(const text of [
+    'Abra uma aba no Chrome com o Instagram.',
+    'Abre uma nova guia no Google Chrome e acesse o Instagram',
+    'Jarvis, abra o Instagram em uma nova aba no Chrome',
+    'Acesse o Instagram pelo Chrome',
+    'Abra uma aba do Chrome e abra o site instagram.com',
+  ]){
+    assert.equal(browserDestination(text)?.chrome,true,text);
+    await f.ask(text);
+    assert.deepEqual(f.calls.splice(0),[{name:'open_browser',args:{url:'https://instagram.com/',browser:'chrome'}}],text);
+  }
+  await f.voice('Abra uma aba no Chrome com o Instagram.',true);
+  assert.deepEqual(f.calls.splice(0),[{name:'open_browser',args:{url:'https://instagram.com/',browser:'chrome'}}]);
+  await f.ask('Abra uma aba no Chrome com https://exemplo.org/Teste?ID=ABC');
+  assert.deepEqual(f.calls,[{name:'open_browser',args:{url:'https://exemplo.org/Teste?ID=ABC',browser:'chrome'}}]);
+  for(const q of ['Abra o Chrome','Não abra o Instagram','Como abrir o Instagram no Chrome?',
+    'Abra as configurações do Chrome','Abra o perfil Ana no Chrome','Abra uma aba no Chrome com javascript:alert(1)',
+    'Abra uma aba no Chrome com https://user:pass@example.org','Abra o Instagram ou o Google',
+    'Abra uma aba no Chrome com o Instagram e envie uma mensagem'])assert.equal(browserDestination(q),undefined,q);
+});
+
+test('navegação sem recibo não anuncia sucesso nem usa a janela atual como reserva',async()=>{
+  const f=fixture('open_browser');
+  await f.ask('Abra uma aba no Chrome com o Instagram.');
+  assert.deepEqual(f.calls.map(c=>c.name),['open_browser']);
+  assert.match(f.replies[0],/Sem efeito/);
+  const passive=fixture();
+  await passive.voice('Abra uma aba no Chrome com o Instagram.',false);
+  assert.equal(passive.calls.length,0);
 });
 
 test('Chrome, perfil e URL usam a memória e recibos em ordem',async()=>{

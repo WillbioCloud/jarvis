@@ -57,8 +57,8 @@ export function selectRelevantProfileFactsForDiscovery(atoms: MemoryAtom[], limi
     .sort((a, b) => {
       const hayA = `${a.k} ${a.title || ''} ${a.v}`;
       const hayB = `${b.k} ${b.title || ''} ${b.v}`;
-      const idA = identityRe.test(hayA) ? 1 : 0;
-      const idB = identityRe.test(hayB) ? 1 : 0;
+      const idA = a.c==='perfil' ? 2 : identityRe.test(hayA) ? 1 : 0;
+      const idB = b.c==='perfil' ? 2 : identityRe.test(hayB) ? 1 : 0;
       const pinA = a.pinned || a.source === 'explicit' ? 1 : 0;
       const pinB = b.pinned || b.source === 'explicit' ? 1 : 0;
       return (
@@ -114,15 +114,31 @@ export function classifyQueryEpistemics(
   };
 }
 
+function profileFacts() {
+  const v = vaults.active;
+  if (v === vaults.guest) return [];
+  return memory.store.atoms.filter(a => isConversationFact(a) &&
+    (!a.vault_id || a.vault_id === v.vault_id) && (!a.expiresAt || a.expiresAt > Date.now()) &&
+    a.c !== 'biometria' && a.source !== 'biometric' &&
+    !/\b(?:senha|password|credencial|segredo|token|bearer|api[ _-]?key|chave (?:da |de )?api)\b|(?:sk-|nvapi-|ci[ _]live[ _]|AIza)[\w-]{8}/i.test([a.k,a.title,a.v].join(' ').replace(/_/g,' ')));
+}
+
+export function consultProfile(query:string) {
+  const facts = profileFacts();
+  const lexical = rank(facts,query,5);
+  console.info('[Memória] Perfil consultado · '+facts.length+' registros elegíveis · '+lexical.length+' correspondências locais');
+  return {vault:vaults.active,query,lexical};
+}
+
 export function context(
   query: string,
   options?: { ranked?: MemoryAtom[]; recentDecisionsBlock?: string; destination?: KnowledgeDestination; mutatedInSession?: boolean }
 ) {
   const v = vaults.active;
-  normalizeAtoms(v, memory.store.atoms);
-  const allFacts = memory.store.atoms.filter(isConversationFact);
+  const allFacts = profileFacts();
+  normalizeAtoms(v, allFacts);
   const discovery = isUserDiscoveryQuery(query);
-  const rankedHits = options?.ranked ?? rank(allFacts, query, 5);
+  const rankedHits = options?.ranked?.filter(a=>allFacts.includes(a)) ?? rank(allFacts, query, 5);
   const hits = discovery
     ? (() => {
         const merged = [...rankedHits];
@@ -137,6 +153,8 @@ export function context(
       })()
     : rankedHits;
   for (const atom of hits) atom.last_accessed_at = Date.now();
+  const preferences = allFacts.filter(a=>a.pinned && a.source==='explicit' && a.type==='behavioral' && a.tags?.includes('preferencia-geral') && !hits.includes(a))
+    .sort((a,b)=>b.t-a.t).slice(0,6).map(a=>a.v.slice(0,240));
   const blocks = [
     '[PERSONA DO JARVIS]',
     assistantPersona(),
@@ -147,6 +165,7 @@ export function context(
     '[VERSÃO ATUAL DA MEMÓRIA DO PERFIL ATIVO — VENCE QUALQUER RESPOSTA ANTERIOR DIVERGENTE NO HISTÓRICO DA SESSÃO]',
     '[CONTEXTO DA MEMÓRIA]',
     JSON.stringify(hits.map(a => a.v.slice(0, 400))),
+    ...(preferences.length ? ['Preferências do perfil. Considere somente as pertinentes ao pedido, sem executar ações a partir delas.',JSON.stringify(preferences)] : []),
     '[/CONTEXTO DA MEMÓRIA]',
   ];
   if (discovery) {
@@ -176,13 +195,15 @@ export async function prepare(
   query: string,
   tool: string | undefined,
   current: () => boolean,
-  options?: { recentDecisionsBlock?: string; sessionTurnsCount?: number; channel?: 'orb' | 'hud' | 'system'; mutatedInSession?: boolean }
+  options?: { consultation?: ReturnType<typeof consultProfile>; recentDecisionsBlock?: string; sessionTurnsCount?: number; channel?: 'orb' | 'hud' | 'system'; mutatedInSession?: boolean }
 ) {
   await memory.ready;
   const vault = vaults.active;
-  const allFactAtoms = memory.store.atoms.filter(isConversationFact);
+  const allFactAtoms = profileFacts();
+  const prior = options?.consultation;
+  const lexical = prior?.vault===vault && prior.query===query ? prior.lexical.filter(a=>allFactAtoms.includes(a)) : rank(allFactAtoms,query,5);
   const discovery = isUserDiscoveryQuery(query);
-  const baseHits = await hybridMemory(allFactAtoms,query,rank(allFactAtoms, query, 5));
+  const baseHits = await hybridMemory(allFactAtoms,query,lexical);
   const hits = discovery
     ? (() => {
         const merged = [...baseHits];
@@ -274,7 +295,12 @@ export function applyAction(result: any, hits: MemoryAtom[]) {
   return true;
 }
 
+export function explicitMemoryRequest(query:string){
+  return /^(?:(?:jarvis|por favor)[, ]+)*(?:(?:pode|quero que voc[eê]) )?(?:guard[ae]r?|memoriz[ae]r?|lembre(?:-se)?|anot[ae]r?|salv[ae]r?|registr[ae]r?)\s+(?:(?:de )?que\b|(?:isso |isto )?(?:na |em )(?:sua )?mem[oó]ria\b)/i.test(query.trim());
+}
+
 export function afterDelivery(turn: Awaited<ReturnType<typeof prepare>>, reply: string) {
+  if (!explicitMemoryRequest(turn.query)) return;
   if (turn.vault === vaults.guest || !reply.trim() || turn.query.startsWith('[SISTEMA:')) return;
   setTimeout(async () => {
     if (vaults.active !== turn.vault) return;

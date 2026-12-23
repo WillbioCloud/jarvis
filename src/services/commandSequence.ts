@@ -1,9 +1,12 @@
+import { browserDestination } from '../../electron/uiTools';
 import { directDesktop } from './localIntent';
 
 const verb = /(?:abr[ae]|abrir|inici[ae]|iniciar|execut[ae]|mostr[ae]|list[ae]|pesquis[ae]|busque|busca|procure|encontr[ae]|apert[ae]|pression[ae]|clique|clicar|clica|tecle|escolha|consult[ae]|vai|vá|ir|entr[ae]|acess[ae]|navegue|selecion[ae]|ativ[ae]|minimiz[ae]|digit[ae]|escrev[ae]|preench[ae]|envi[ae]|mand[ae]|salv[ae]|cri[ae]|criar|faça|faz|fech[ae]|apag[ae]|exclu[ai]|copi[ae]|mov[ae]|rol[ae]|localiz[ae]|toque|toca)(?=\s|$)/i;
 const boundary = new RegExp(/(?:[,;.!]\s*(?:e\s+)?|\s+(?:e|depois|então|em seguida)\s+)(?:(?:depois|então|em seguida)\s+)?/.source + '(?=' + verb.source + ')','i');
 
 export function commandClauses(query: string) {
+  // "Abra uma aba no Chrome e acesse ..." describes one navigation.
+  if (browserDestination(query)?.tab) return [];
   const clauses = query.trim().replace(/^jarvis[, ]+/i,'').split(boundary);
   if (clauses.length < 2 || !verb.test(clauses[0]) || /["“”'\n]|\b(?:se|caso|não|nunca)\b/i.test(query)) return [];
   // These requests already have dedicated executors with their own safety checks.

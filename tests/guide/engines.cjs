@@ -1,5 +1,5 @@
 // Isolated Windows integration test. No credentials, model downloads or network.
-const { app, BrowserWindow, safeStorage, session } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, session } = require('electron');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -18,6 +18,7 @@ app
       { urls: ['http://*/*', 'https://*/*', 'wss://*/*'] },
       (_, cb) => cb({ cancel: true }),
     );
+    ipcMain.handle('engines:defaults', () => ({ available: { local: true } }));
     global.fetch = async () => {
       throw Error('Network disabled');
     };
@@ -38,9 +39,35 @@ app
       }
       throw Error('HUD did not reach state ' + code);
     };
+    await until('document.body.innerText.includes("Por função")');
+    await run('[...document.querySelectorAll("button")].find(b=>b.textContent==="Por função").click()');
     await until('document.querySelectorAll("select").length >= 8');
     const secret = randomUUID();
     const command = (cmd) => run('window.electronAPI.engineCommand(' + JSON.stringify(cmd) + ')');
+    const { cheaperDraft } = require(path.join(out, 'engines/cheaper.js'));
+    const muse = 'muse-realtime-voice-1.0';
+    await store.save(
+      cheaperDraft(
+        {
+          id: '',
+          provider: 'cheaper',
+          base: 'https://api.cheaperinference.com/v1',
+          name: 'Muse',
+          model: muse,
+          caps: [],
+        },
+        [{ id: muse, endpoints: ['/v1/realtime'], tools: false }],
+      ),
+    );
+    await run('window.electronAPI.engineCommand({op:"assign",choices:{}})');
+    await until(
+      `[...document.querySelectorAll("option")].some(o=>o.disabled && o.textContent.includes("muse-realtime-voice-1.0"))`,
+    );
+    await run(
+      `(()=>{const option=[...document.querySelectorAll('option')].find(o=>!o.disabled&&o.textContent==='muse-realtime-voice-1.0');option.selected=true;option.closest('select').dispatchEvent(new Event('change',{bubbles:true}))})()`,
+    );
+    await until('document.body.innerText.includes("Testar WebSocket")');
+    assert.equal(store.selected('realtime'), undefined);
     const before = await command({ op: 'read' });
     assert.equal(before.catalog.choices.embedding, undefined);
     const saved = await command({
@@ -70,6 +97,8 @@ app
     );
     await until('document.querySelectorAll("select")[1].textContent.includes("Herdar de Planejador")');
     assert.equal(store.selected('planner')?.id, m.id);
+    await until('document.querySelector("select").closest("label").innerText.includes("Salvo")');
+    assert.equal(new EngineCatalog(profile, safeStorage).selected('planner')?.id, m.id);
     assert.ok(!(await run('document.body.textContent.includes(' + JSON.stringify(secret) + ')')));
     assert.ok(!(await command({ op: 'assign', choices: {} })).error);
     assert.ok(!(await command({ op: 'remove', id: m.id })).error);

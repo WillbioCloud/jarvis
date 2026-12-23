@@ -1,10 +1,15 @@
 import WebSocket from 'ws';
 import { EngineCatalog, EngineError } from './catalog';
-import { defaults, cheaperLive, cheaperLiveIds, type Draft, type Engine, type CheaperModel } from './schema';
+import { defaults, cheaperLive, type Draft, type Engine, type CheaperModel } from './schema';
 
 export async function cheaperModels(store: EngineCatalog, d: Draft): Promise<CheaperModel[]> {
   const old = d.id ? store.model(d.id) : undefined;
   const key = d.key?.trim() || (!d.clearKey && old?.provider === 'cheaper' ? await store.key(old) : '');
+  return fetchCheaperModels(
+    key || (await store.connectionKey({ provider: 'cheaper', base: defaults.cheaper, name: 'CheaperInference' })),
+  );
+}
+export async function fetchCheaperModels(key: string): Promise<CheaperModel[]> {
   if (!key) throw new EngineError('Informe a chave do CheaperInference para listar modelos.');
   const response = await fetch(defaults.cheaper + '/models', {
     method: 'GET',
@@ -32,11 +37,7 @@ export async function cheaperModels(store: EngineCatalog, d: Draft): Promise<Che
         row.supported_endpoints!.includes(chat) &&
         (row.features?.includes('tool-use') || row.supported_parameters?.[chat]?.includes('tools') || false),
     }))
-    .sort(
-      (a, b) =>
-        (cheaperLive(a) ? cheaperLiveIds.indexOf(a.id) : 2) -
-          (cheaperLive(b) ? cheaperLiveIds.indexOf(b.id) : 2) || a.id.localeCompare(b.id),
-    );
+    .sort((a, b) => Number(cheaperLive(b)) - Number(cheaperLive(a)) || a.id.localeCompare(b.id));
 }
 
 export function cheaperDraft(d: Draft, models: CheaperModel[]): Draft {
@@ -63,7 +64,8 @@ export async function cheaperSession(
     !key ||
     m.provider !== 'cheaper' ||
     m.base !== defaults.cheaper ||
-    !cheaperLiveIds.includes(m.model) ||
+    !/^[\w./:+@-]{1,240}$/.test(m.model) ||
+    m.model.includes('..') ||
     !m.audio?.includes('realtime') ||
     !Number.isFinite(limit) ||
     limit < 0.01 ||

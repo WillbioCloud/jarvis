@@ -127,7 +127,7 @@ function Changed($before,$after) {
   if ($op -eq 'key' -and $request.key -eq 'Ctrl+L') {
     $focus=[System.Windows.Automation.AutomationElement]::FocusedElement
     return (Usable $focus) -and $focus.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and
-      ($focus.Current.AutomationId -match 'address|urlbar|omnibox' -or $focus.Current.Name -match 'endereços|address')
+      ($focus.Current.AutomationId -match 'address|urlbar|omnibox' -or $focus.Current.Name -match 'endereços?|address')
   }
   if ($op -eq 'key' -and $request.key -in 'Ctrl+T','Ctrl+Shift+T') {
     return @($after | Where-Object {$_.role -eq 'TabItem'}).Count -gt @($before | Where-Object {$_.role -eq 'TabItem'}).Count

@@ -1,3 +1,4 @@
+import { organizeAtom } from './memoryCategories';
 import type { OrbNote } from './orbMemory';
 import type { CompressedMemoryStore, MemoryAtom } from './memoryCompressor';
 
@@ -34,6 +35,13 @@ export const vaults = {
     catch { this.error = 'Falha ao salvar perfis. Verifique o espaço disponível.'; }
     this.notify();
   },
+  profileSaved(v:Vault) {
+    try {
+      const list:Vault[]=JSON.parse(storage?.getItem(indexKey)||'[]');
+      const disk=list.find(item=>item.vault_id===v.vault_id);
+      return !!disk&&disk.name===v.name&&disk.description===v.description&&(disk.persona||'')===(v.persona||'');
+    } catch {return false;}
+  },
   create(name: string, description = '', id = crypto.randomUUID() as string) {
     if (invalidIndex || !name.trim() || id === 'guest' || items.some(v => v.vault_id === id)) throw Error('Perfil inválido');
     const v = { vault_id: id, name: name.trim().slice(0,60), description: description.trim().slice(0,900), core_profile: '' };
@@ -64,6 +72,14 @@ export const vaults = {
   }
 };
 
+// SpeakerAuth returns a vault_id only on a match. "verified" specifically means owner.
+export function recognizedProfile(auth?: {vault_id?:string;role?:string;verified:boolean}) {
+  if (!auth?.vault_id || auth.vault_id==='guest') return;
+  if (auth.vault_id===primary) return auth.verified && auth.role==='owner' ? vaults.items[0] : undefined;
+  if (auth.role!=='guest' && auth.role!=='family') return;
+  return vaults.items.find(v=>v.vault_id===auth.vault_id);
+}
+
 // Dados legados continuam editáveis, mas não viram instruções globais de estilo.
 export function isConversationFact(a: MemoryAtom) {
   return !['tom_de_voz','lembrar_sempre_importante','regra_comportamento'].includes(a.k);
@@ -71,6 +87,7 @@ export function isConversationFact(a: MemoryAtom) {
 
 export function normalizeAtoms(v: Vault, atoms: MemoryAtom[]) {
   for (const a of atoms) {
+    organizeAtom(a);
     a.id = a.k;
     a.vault_id = v.vault_id;
     a.type ??= a.c === 'preferencias' || a.c === 'comportamento' || /^(pref|regra|estilo)|comportamento/i.test(a.k) ? 'behavioral' : 'factual';

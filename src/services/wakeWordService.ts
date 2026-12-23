@@ -5,7 +5,6 @@ import { vaults } from './vaults';
  * quando executado dentro do Electron nativo.
  */
 import { downsampleAndEncodeWav } from './voiceRecorder';
-import { memoryCompressor } from './memoryCompressor';
 import { systemOneClient } from './systemOneClient';
 import { isAnyTtsSpeaking, getLastTtsEndedAt } from './ttsSink';
 
@@ -592,18 +591,13 @@ export class WakeWordService {
    * Processa uma transcrição ambiente:
    * 1. Verifica wake word "Jarvis" em qualquer posição da frase;
    * 2. Se dentro da janela de conversa contínua (18s pós-fala), envia follow-ups diretamente sem exigir "Jarvis";
-   * 3. Caso contrário, envia para o funil passivo em RAM (se RAM abaixo do teto).
+   * 3. Avalia dúvidas sem persistir a transcrição.
    */
   public async handleAmbientTranscript(
     transcript: string,
     speakerVerification?: any,
     now: number = Date.now()
   ): Promise<{ isWake: boolean; ingestedPassively: boolean; isFollowUp?: boolean; conversationClosed?: boolean }> {
-    if (speakerVerification?.vault_id === 'owner' && vaults.active.vault_id === 'owner' && speakerVerification?.householdVoiceSummary) {
-      try {
-        memoryCompressor.syncHouseholdVoicesHypothesis(speakerVerification.householdVoiceSummary);
-      } catch {}
-    }
 
     if (isConversationClosingPhrase(transcript)) {
       this.conversationMuted = true;
@@ -640,15 +634,8 @@ export class WakeWordService {
       return { isWake: false, ingestedPassively: false };
     }
 
-    let ingested = false;
-    try {
-      const obsRes = memoryCompressor.ingestAmbientObservation(transcript, speakerVerification);
-      ingested = obsRes.accepted;
-      this.callbacks?.onAmbientSpeechObserved?.(transcript, speakerVerification);
-    } catch {}
-
     this.evaluateAmbientDoubt(transcript);
-    return { isWake: false, ingestedPassively: ingested };
+    return { isWake: false, ingestedPassively: false };
   }
 
   private evaluateAmbientDoubt(transcript: string): boolean {

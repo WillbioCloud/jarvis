@@ -1,4 +1,5 @@
 import { observeEngine, openHud, panels, readHud } from './hudControl';
+import { generateCode, wantsCode } from './chatCode';
 import { htmlArtifact, PARTIAL_HTML } from './hudChatBridge';
 import { OrbMemory, parseOrbNote } from './orbMemory';
 import {
@@ -25,8 +26,8 @@ import {
 } from './orbAudioGate';
 import type { ChatAttachment } from './chatAttachment';
 import { requestedFormality, updateFormality, vocabulary } from './assistantPersona';
-import { vaults, type Vault } from './vaults';
-import { prepare, afterDelivery, context, isPersonalQuery, type KnowledgeDestination } from './memoryFirst';
+import { vaults, recognizedProfile, type Vault } from './vaults';
+import { consultProfile, prepare, explicitMemoryRequest, context, isPersonalQuery, type KnowledgeDestination } from './memoryFirst';
 import { GoogleGenAI } from '@google/genai';
 import { VoiceRecorder, voiceRecorder, convertBlobTo16kWav } from './voiceRecorder';
 import { memoryCompressor } from './memoryCompressor';
@@ -961,6 +962,7 @@ const QUERY_TOOLS = new Set([
   'diagnose_last_failure',
 ]);
 
+class ModelFailure extends Error {}
 export class JarvisStreamService {
   private geminiKey = '';
   private elevenLabsKey = '';
@@ -2352,11 +2354,14 @@ export class JarvisStreamService {
   }
 
   private async runCommandSequence(query: string, voice: boolean, cb: StreamCallbacks) {
+    const intent = parseHudChatIntent(query,vaults.active.name);
+    if (intent?.kind==='remember' || (intent?.kind==='inspect' && intent.query.kind==='memory' && intent.query.preferences)) return false;
     const clauses = commandClauses(query);
     if (!clauses.length) return false;
     const deadline=Date.now()+110000;
     const current = cb.isCurrent ?? (() => true);
-    const running=()=>current() && Date.now()<deadline;
+    const profile=vaults.active;
+    const running=()=>current() && profile===vaults.active && Date.now()<deadline;
     const allowed = this.authorizedOwner(voice);
     const ctx:DesktopContext={};
     const api=typeof window!=='undefined'?window.electronAPI:undefined;
@@ -2365,6 +2370,18 @@ export class JarvisStreamService {
     try {
       message = allowed ? await verifiedSequence(clauses, current, async (clause,index) => {
         if(!running()||!api)return null;
+        const local = parseHudChatIntent(clause,profile.name);
+        if(local?.kind==='open' && (local.panel==='graph'||local.panel==='memory')){
+          const opened = await openHud(local.panel);
+          return {ok:opened,verified:opened,message:opened ? panels[local.panel]+' em exibição, senhor.' : 'Não consegui abrir o painel, senhor.'};
+        }
+        if(local?.kind==='inspect' && local.query.kind==='memory'){
+          await memoryCompressor.ready;
+          if(!running()||!memoryCompressor.isLoaded)return null;
+          const report=await readHud(local.query,profile.vault_id);
+          if(!running()||!report)return null;
+          return {ok:true,verified:true,message:report};
+        }
         ctx.next=clauses[index+1];
         const ui=await this.desktop.run(clause,api,allowed,running,cb.onToolCall,ctx);
         if(ui)return ui;
@@ -2388,7 +2405,7 @@ export class JarvisStreamService {
         return {ok:result.ok,message:result.message,verified:result.data?.verified===true};
       },true) : 'Para executar essa sequência, confirme o pedido por escrito no HUD do proprietário, senhor.';
     } finally {clearTimeout(timer);}
-    if (!current()) return true;
+    if (!current() || profile!==vaults.active) return true;
     cb.onToken?.(message,message);
     cb.onComplete?.(message,query);
     if (cb.textOnly) cb.onAudioEnd?.();
@@ -2632,7 +2649,7 @@ export class JarvisStreamService {
    * - Recupera trechos relevantes de chats antigos do perfil ativo sem misturar vaults nem inventar.
    */
   public isHudRequest(text: string) {
-    return Boolean(parseHudChatIntent(text, vaults.active.name) ||
+    return Boolean(wantsCode(text) || parseHudChatIntent(text, vaults.active.name) ||
       (this.pendingChatWrite && !this.pendingChatWrite.orb && this.pendingChatWrite.vaultId === vaults.active.vault_id));
   }
 
@@ -2670,8 +2687,21 @@ export class JarvisStreamService {
     const intent = parseHudChatIntent(cleanInput, activeVault.name);
     const pending = this.pendingChatWrite;
     this.pendingChatWrite = null;
-    if (!intent && !pending) return 'none';
+    if (!intent && !pending && !wantsCode(cleanInput)) return 'none';
     const owner = this.authorizedOwner(voice);
+    if(intent?.kind==='remember'){
+      if(!owner){await finishWithReply('Confirme o pedido no perfil do proprietário, senhor.');return 'handled';}
+      const value=intent.value;
+      if(!value||value.length>400||/^(?:isso|isto|aquilo)[.!?]*$|\[\[|\b(?:senha|password|pin|token|credencial|segredo|biometria|chave de api|api[_ -]?key|bearer)\b|(?:sk-|nvapi-|ci_live_)\w+/i.test(value)){
+        await finishWithReply('Diga o fato que deseja guardar, em até 400 caracteres e sem credenciais, senhor.');return 'handled';
+      }
+      await memoryCompressor.ready;
+      if(!isCurrent()||activeVault!==vaults.active)return 'handled';
+      const saved=await memoryCompressor.rememberConfirmed(value).catch(()=>false);
+      console.info('[Memória] Gravação explícita · '+(saved?'confirmada':'não confirmada'));
+      await finishWithReply(saved?'Guardei e conferi o registro na memória deste perfil, senhor.':'Não consegui confirmar a gravação da memória, senhor.');
+      return 'handled';
+    }
     const notes = (intent?.kind === 'open' && intent.panel === 'notes') ||
       (intent?.kind === 'inspect' && ['note', 'notes'].includes(intent.query.kind));
     if (notes && !owner) {
@@ -2688,7 +2718,14 @@ export class JarvisStreamService {
       return 'handled';
     }
     if (intent?.kind === 'inspect') {
-      const response = await readHud(intent.query, activeVaultId).catch(() => 'Não consegui consultar esse estado, senhor.');
+      const memory=intent.query.kind==='memory';
+      if(memory && (activeVault===vaults.guest || (activeVaultId==='owner'&&!owner) || (voice&&!owner&&!this.isManualVoiceSessionTurn))){
+        await finishWithReply('Confirme sua identidade no perfil ativo para consultar a memória, senhor.');
+        return 'handled';
+      }
+      const recent=intent.query.kind==='memory'&&intent.query.context?
+        this.getRecentHistory(cleanInput,3).filter(m=>m.role==='user').map(m=>m.content):[];
+      const response = await readHud(intent.query, activeVaultId,recent).catch(() => 'Não consegui consultar esse estado, senhor.');
       await finishWithReply(response);
       return 'handled';
     }
@@ -2714,16 +2751,18 @@ export class JarvisStreamService {
     const generateFormattedForChat = async (task: string, prompt: boolean, dedupeKey?: string) => {
       await this.loadKeys();
       if (!isCurrent() || activeVault !== vaults.active) return;
-      const html = /\bhtml\b/i.test(task);
+      const code = !prompt && (wantsCode(cleanInput)||wantsCode(task)||/\bhtml\b/i.test(task));
+      const html = code && /\b(?:html|site|landing page|p[aá]gina web)\b/i.test(task) && !/\b(?:react|vue|nextjs|python)\b/i.test(task);
       const prevTextOnly = this.textOnly;
       let generated = '';
       let truncated = false;
       try {
         this.textOnly = true;
-        const genPrompt = html ? task : buildGenerateForChatPrompt(task, prompt);
-        const sys = html
-          ? 'Produza um documento HTML autocontido, de <!doctype html> até </html>, em um único bloco de código html. Não execute ações. Entregue só o código.'
-          : this.buildSystemPrompt(genPrompt);
+        const genPrompt = code ? task : buildGenerateForChatPrompt(task, prompt);
+        const instructions = html
+          ? 'Produza um documento HTML autocontido, de <!doctype html> até </html>, em um único bloco de código html. Não use ferramentas ou tags de ação. Entregue só o código.'
+          : code ? 'Entregue o código completo em Markdown para leitura no chat. Sem tags de ação, chamadas de ferramenta ou execução.' : this.buildSystemPrompt(genPrompt);
+        const sys = code ? context(cleanInput)+'\n'+instructions : instructions;
         const history = this.getRecentHistory(cleanInput);
         const fallback = sys + '\n\n' + genPrompt;
         const contents = [
@@ -2731,7 +2770,13 @@ export class JarvisStreamService {
           { role: 'user', parts: [{ text: fallback }] },
         ];
         const ai = this.geminiKey ? new GoogleGenAI({ apiKey: this.geminiKey }) : null;
-        for await (const chunk of this.getStreamResponse(ai, contents, fallback, html ? 8192 : 2048, undefined, undefined, sys)) {
+        if(code){
+          const result=await generateCode(contents,html,items=>this.getStreamResponse(ai,items,
+            items.map(m=>m.parts.map(p=>p.text).join('')).join('\n'),16384,undefined,undefined,sys,undefined,false,true),
+            ()=>isCurrent() && activeVault===vaults.active);
+          generated=result.text;
+          truncated=result.truncated;
+        } else for await (const chunk of this.getStreamResponse(ai, contents, fallback, 2048, undefined, undefined, sys)) {
           if (!isCurrent() || activeVault !== vaults.active) return;
           generated += chunk.text || '';
           truncated ||= Boolean(chunk.truncated);
@@ -2747,8 +2792,8 @@ export class JarvisStreamService {
         return;
       }
       const artifact = html ? htmlArtifact(generated, truncated)
-        : normalizePreservingStructure(stripActionTags(stripThinkBlocks(generated)));
-      if (!artifact || (!html && truncated)) {
+        : code ? (truncated ? PARTIAL_HTML+'\n\n' : '') + generated : normalizePreservingStructure(stripActionTags(stripThinkBlocks(generated)));
+      if (!artifact || (!code && truncated)) {
         await finishWithReply('A geração ficou incompleta, senhor.');
         return;
       }
@@ -2757,7 +2802,7 @@ export class JarvisStreamService {
       else if (!isOrb) await finishWithReply(artifact);
       else await finishWithReply(artifact.startsWith(PARTIAL_HTML)
         ? 'O código ficou parcial, senhor. Quer o trecho no chat?'
-        : 'Preparei o HTML, senhor. Quer que eu coloque no chat?', false);
+        : 'Preparei o código, senhor. Quer que eu coloque no chat?', false);
     };
 
     const saveNote = async (content: string) => {
@@ -2794,6 +2839,10 @@ export class JarvisStreamService {
         else await finishWithReply('Que conteúdo devo colocar no chat, senhor?');
         return 'handled';
       }
+    }
+    if (!intent && wantsCode(cleanInput)) {
+      await generateFormattedForChat(cleanInput,false);
+      return 'handled';
     }
     if (!intent) return 'none';
     if (intent.kind === 'html') {
@@ -2930,8 +2979,8 @@ export class JarvisStreamService {
       effectiveName = 'show_reminders';
     }
 
-    if (this.orbChannel && effectiveName === 'save_memory' &&
-        !/^(?:jarvis[, ]+)?(?:guarde|memorize|lembre(?:-se)?|anote) (?:de )?que /i.test(this.currentQuery.trim())) {
+    if (effectiveName === 'save_memory' && (this.activeTurnInFlight || this.orbChannel || userQuery) &&
+        !explicitMemoryRequest(userQuery)) {
       return ToolOutcome.failure('Confirme explicitamente o que devo guardar.', 'CONFIRMATION_REQUIRED');
     }
     const toolDef = toolRegistry.get(effectiveName);
@@ -3284,7 +3333,7 @@ export class JarvisStreamService {
 
     // === AUTO-CONHECIMENTO E LIMITES (Etapa 6 - SDD T10) ===
     if (
-      /(?:quem\s+[eé]\s+voc[eê]|o\s+que\s+(?:voc[eê]\s+)?[eé]|sua\s+identidade)\b/i.test(text) ||
+      /^(?:jarvis[, ]+)?(?:quem\s+[eé]\s+voc[eê]|o\s+que\s+voc[eê]\s+[eé]|sua\s+identidade)[?!. ]*$/i.test(text) ||
       /(?:o\s+que\s+(?:voc[eê]\s+)?(?:faz|pode\s+fazer)|quais\s+(?:s[aã]o\s+)?(?:as\s+)?(?:suas\s+)?capacidades)\b/i.test(text) ||
       /(?:o\s+que\s+(?:voc[eê]\s+)?n[aã]o\s+(?:faz|pode)|quais\s+(?:s[aã]o\s+)?(?:os\s+)?(?:seus\s+)?limites|suas\s+restri[cç][oõ]es)\b/i.test(text) ||
       /(?:que\s+ferramentas?\s+voc[eê]\s+tem|liste\s+(?:as\s+)?ferramentas?|quais\s+ferramentas?)\b/i.test(text) ||
@@ -4104,7 +4153,8 @@ export class JarvisStreamService {
     routing?: Awaited<ReturnType<typeof prepare>>,
     system?: string,
     voiceProgress?: (text: string) => void,
-    attachment = false
+    attachment = false,
+    codeForChat = false
   ): AsyncGenerator<{ text: string; truncated?: boolean }> {
     // Se a requisição contiver imagem multimodal, filtra modelos para os que suportam visão
     const hasImage = contents.some((c) =>
@@ -4113,7 +4163,7 @@ export class JarvisStreamService {
 
     const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
     let visionError: string | undefined;
-    if (api?.completeModel && (attachment || hasImage || this.hasOpenRouterChat || routing?.model || (routing && this.hasNvidia && routing.route === "FAST_MEMORY"))) {
+    if (api?.completeModel && (attachment || hasImage || this.hasOpenRouterChat || (codeForChat && this.hasNvidia) || routing?.model || (routing && this.hasNvidia && routing.route === "FAST_MEMORY"))) {
       const messages = contents.map((entry) => ({
         role: entry.role === 'model' ? 'assistant' as const : 'user' as const,
         content: entry.parts.flatMap((part: {
@@ -4150,7 +4200,7 @@ export class JarvisStreamService {
         yield { text: result.text, truncated: result.truncated };
         return;
       }
-      if (result.managed) throw new Error(result.error || 'Motor indisponível.');
+      if (result.managed) throw new ModelFailure(result.error || 'Motor indisponível.');
       if (hasImage) {
         if (!result.fallback) throw new Error(result.error || 'Falha na análise visual.');
         if (voiceId) this.voiceRequestId = voiceId;
@@ -5637,13 +5687,14 @@ export class JarvisStreamService {
     addStep('Compreendendo solicitação do Senhor...');
 
     const isSystemMessage = prompt.trim().startsWith('[SISTEMA:');
+    const consultation = consultProfile(prompt);
 
     // Anexos são dados. A resposta não passa pelo executor de tags, aprendizado ou consolidação.
     if (image) {
       try {
         await this.loadKeys();
         if (!isCurrent()) return;
-        const routing = await prepare(prompt, 'attachment', isCurrent);
+        const routing = await prepare(prompt, 'attachment', isCurrent, {consultation});
         if (!isCurrent()) return;
         this.interruptionBlock = this.buildInterruptionDirective(prompt);
         const system = this.buildSystemPrompt(prompt, routing.block, true) +
@@ -5678,7 +5729,7 @@ export class JarvisStreamService {
       const checkVoice = (await winApi?.voicePreferences?.())?.requireBiometrics !== false;
       if (!isCurrent() || (checkVoice && await this.openFirstOwner(prompt,cb))) return;
       if (!isCurrent()) return;
-      if (orb) {
+      if (orb && parseHudChatIntent(prompt,profile.name)?.kind!=='remember') {
         const authorized = profile === vaults.items[0];
         this.orbMemory.remember(prompt, authorized);
         if (parseOrbNote(prompt)?.durable) {
@@ -5714,7 +5765,7 @@ export class JarvisStreamService {
 
     // FASE -1: Confirmação vocal de ações sensíveis pendentes (Etapa 5 - SDD v2 §T3)
     if (orb && !isSystemMessage) this.orbSessionMemory.recordUserTurn(profile.vault_id, prompt);
-    if (!isSystemMessage && await this.runCommandSequence(prompt,false,cb)) return;
+    if (!isSystemMessage && !wantsCode(prompt) && await this.runCommandSequence(prompt,false,cb)) return;
     const chatBridgeOutcome = isSystemMessage ? 'none' : await this.handleHudChatBridgeTurn(prompt, cb, isCurrent, orb);
     if (!isCurrent() || chatBridgeOutcome === 'handled') return;
     if (!isSystemMessage && chatBridgeOutcome === 'none' &&
@@ -5809,6 +5860,7 @@ export class JarvisStreamService {
         : localTool?.toolName,
       isCurrent,
       {
+        consultation,
         recentDecisionsBlock: recentDecisionsForPrepare,
         sessionTurnsCount: sessionHistoryForPrepare.length,
         channel,
@@ -6386,7 +6438,12 @@ export class JarvisStreamService {
         await finishTextDirect(directFallback);
         return;
       }
-      console.error('[Jarvis] Erro:', error);
+      if(error instanceof ModelFailure){
+        cb.onError?.(error.message);
+        if(!cb.textOnly)await this.speakTextFallback(error.message,cb,isCurrent);
+        return;
+      }
+      console.error('[Jarvis] Erro:', error?.name || 'erro');
       cb.onError?.(error?.message || String(error));
       await this.speakOfflineAlert(cb);
     }
@@ -6568,8 +6625,8 @@ export class JarvisStreamService {
 
     this.stopCurrent();
     const myTurn = this.turnId;
-    const mySessionEpoch = this.sessionEpoch;
-    const voiceProfile = vaults.active;
+    let mySessionEpoch = this.sessionEpoch;
+    let voiceProfile = vaults.active;
     const isCurrent = () =>
       myTurn === this.turnId &&
       mySessionEpoch === this.sessionEpoch &&
@@ -6732,25 +6789,12 @@ export class JarvisStreamService {
     await memoryCompressor.ready;
     if (!isCurrent()) return;
     const last = [...this.segments].sort((a, b) => b.seq - a.seq)[0];
+    const recognized = requireBiometrics ? recognizedProfile(last?.auth) : undefined;
     if (last && requireBiometrics) {
-      if (isManualSession) {
-        // Sessão manual contínua:
-        // 1) Não troca o vault ativo nem exige biometria a cada frase normal;
-        // 2) NÃO reutiliza lastSpeakerVerification anterior como autorização automática de proprietário!
-        this.lastAudioBuffer = last.audio;
-        this.lastSpeakerVerification = undefined;
-      } else {
-        const sv = last.auth ?? { verified: false, role: 'unknown' as const, speaker: 'Desconhecido' };
-        const id = sv.vault_id;
-        const matched = id && (id !== 'owner' || (sv.verified && sv.role === 'owner'));
-        const active = matched
-          ? vaults.items.find((v) => v.vault_id === id) ?? vaults.create(sv.speaker || 'Perfil de voz', '', id)
-          : vaults.guest;
-        this.segments = this.segments.filter((s) => s === last || (matched && s.auth?.vault_id === id));
-        this.activateVault(active, 'Voz');
-        this.lastSpeakerVerification = sv;
-        this.lastAudioBuffer = last.audio;
-      }
+      this.lastAudioBuffer = last.audio;
+      this.lastSpeakerVerification = undefined;
+      // Never join a previous speaker's utterance to a different profile.
+      this.segments = this.segments.filter(s=>s===last || (recognized && recognizedProfile(s.auth)===recognized));
     }
     const merged = [...this.segments].sort((a, b) => a.seq - b.seq).map((s) => s.text).join(' ').trim();
     if (!merged) {
@@ -6786,7 +6830,10 @@ export class JarvisStreamService {
         transcript: merged,
         metrics: wake?.metrics,
         isEcho,
+        // An enrolled secondary speaker can access only their matched vault.
+        // Keep owner authorization and the echo/foreground checks independent.
         passiveSpeaker: requireBiometrics ? authForGate : undefined,
+        matchedSecondary: !!recognized && recognized.vault_id!=='owner',
       });
       if (!gateDecision.accept) {
         this.segments = [];
@@ -6795,6 +6842,23 @@ export class JarvisStreamService {
       }
     }
 
+    if (last && requireBiometrics && isCurrent()) {
+      const needsIdentity = !isManualSession || !!last.auth?.ownerEnrolled || (!!audioBlob && !last.auth);
+      const next = recognized || (needsIdentity ? vaults.guest : voiceProfile);
+      if (next !== voiceProfile || recognized || !isManualSession) {
+        this.activateVault(next,'Voz');
+        // Only the switch caused by this accepted segment continues the same turn.
+        mySessionEpoch = this.sessionEpoch;
+        voiceProfile = next;
+        this.orbChannel = isManualSession;
+      }
+      this.lastSpeakerVerification = recognized ? last.auth : undefined;
+      if (isManualSession && needsIdentity && !recognized) {
+        this.segments=[];
+        await this.unverifiedVoice(merged,cb,isCurrent);
+        return;
+      }
+    }
     callbacks.onTranscriptDetected?.(merged);
     console.log(`[Acumulo] Segmentos combinados: ${merged.length} chars`);
     if (!isCurrent()) return;
@@ -6813,7 +6877,8 @@ export class JarvisStreamService {
     }
     if (requireBiometrics && await this.openFirstOwner(merged, cb)) return;
     if (!isCurrent()) return;
-    if (isManualSession) {
+    const consultation = consultProfile(merged);
+    if (isManualSession && parseHudChatIntent(merged,vaults.active.name)?.kind!=='remember') {
       const explicit = parseOrbNote(merged)?.durable;
       const authorized = explicit && vaults.active === vaults.items[0] && (manualOwner || await this.verifyOwnerForPreference());
       if (!isCurrent()) return;
@@ -6925,7 +6990,7 @@ export class JarvisStreamService {
       }
     };
 
-    if (await this.runCommandSequence(merged,true,cb)) { if (isCurrent()) this.segments=[]; return; }
+    if (!wantsCode(merged) && await this.runCommandSequence(merged,true,cb)) { if (isCurrent()) this.segments=[]; return; }
     const audioChatBridgeOutcome = await this.handleHudChatBridgeTurn(merged, cb, isCurrent, isManualSession || this.orbChannel, true);
     if (!isCurrent() || audioChatBridgeOutcome === 'handled' || (audioChatBridgeOutcome === 'none' &&
         await this.desktopTurn(merged,true,cb,isCurrent))) {
@@ -7033,6 +7098,7 @@ export class JarvisStreamService {
       audioChatBridgeOutcome === 'read_context_injected' ? 'search_memory' : localTool?.toolName,
       isCurrent,
       {
+        consultation,
         recentDecisionsBlock: recentDecisionsAudio,
         sessionTurnsCount: sessionHistoryAudio.length,
         channel: 'orb',
@@ -7629,6 +7695,11 @@ export class JarvisStreamService {
       if (preExecutedToolsAudio.has('search_web') && preSearchSnippetAudio) {
         const directFallback = this.buildDirectSearchFallbackReply(preSearchSnippetAudio);
         await finishAudioDirect(directFallback);
+        return;
+      }
+      if(error instanceof ModelFailure){
+        cb.onError?.(error.message);
+        await this.speakTextFallback(error.message,cb,isCurrent);
         return;
       }
       console.error('[Jarvis] Erro no stream de áudio:', error?.name || 'erro');

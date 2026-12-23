@@ -2,7 +2,12 @@ import { EngineError } from './catalog';
 import { type Engine, type Cap } from './schema';
 import { uiTools } from '../uiTools';
 
-export type Chat = { messages: { role: string; content: any }[]; maxTokens: number; desktopTools?: boolean };
+export type Chat = {
+  messages: { role: string; content: any }[];
+  maxTokens: number;
+  desktopTools?: boolean;
+  directAnswer?: boolean;
+};
 export const endpoint = (m: Engine, path: string) => m.base + (m.provider === 'ollama' ? '/v1' : '') + path;
 export async function request(
   m: Engine,
@@ -26,14 +31,32 @@ export async function request(
     signal,
     body: form ? body : JSON.stringify(body),
   });
-  if (!r.ok) throw new EngineError('HTTP ' + r.status + '. Confira o endpoint, a credencial, o ID e os limites.');
+  if (!r.ok) {
+    const reasons: Record<number, string> = {
+      400: 'O provedor recusou o formato ou o tamanho do pedido.',
+      401: 'Confira a chave do provedor.',
+      402: 'Confira o saldo do provedor.',
+      403: 'A chave não tem acesso ao recurso.',
+      404: 'Confira o ID do modelo e a URL base.',
+      413: 'O pedido excede o tamanho permitido.',
+      422: 'O provedor recusou os parâmetros.',
+      429: 'Limite de solicitações ou cota atingido.',
+      503: 'Serviço temporariamente indisponível.',
+    };
+    throw new EngineError('HTTP ' + r.status + ' · ' + (reasons[r.status] || 'Falha no serviço do modelo.'));
+  }
   if (binary) {
     const bytes = Buffer.from(await r.arrayBuffer());
     if (!bytes.length || /json|text\//.test(r.headers.get('content-type') || ''))
       throw new EngineError('O servidor não retornou áudio.');
     return { audioBase64: bytes.toString('base64'), mimeType: r.headers.get('content-type') || 'audio/mpeg' };
   }
-  return (await r.json()) as any;
+  try {
+    return (await r.json()) as any;
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new EngineError('O serviço não retornou uma resposta JSON válida.');
+    throw error;
+  }
 }
 function geminiUrl(m: Engine, op: string) {
   return m.base + '/models/' + encodeURIComponent(m.model.replace(/^models\//, '')) + ':' + op;
@@ -45,6 +68,7 @@ function geminiPart(p: any) {
   return { inlineData: { mimeType: media[1], data: media[2] } };
 }
 export async function chat(m: Engine, key: string, q: Chat, signal?: AbortSignal) {
+  const maxTokens = Math.min(q.maxTokens, m.maxOutput ?? q.maxTokens);
   const tools = q.desktopTools
     ? uiTools.map(({ name, description, argsSchema }) => ({ name, description, parameters: argsSchema }))
     : undefined;
@@ -65,7 +89,7 @@ export async function chat(m: Engine, key: string, q: Chat, signal?: AbortSignal
             role: v.role === 'assistant' ? 'model' : 'user',
             parts: typeof v.content === 'string' ? [{ text: v.content }] : v.content.map(geminiPart),
           })),
-        generationConfig: { maxOutputTokens: q.maxTokens },
+        generationConfig: { maxOutputTokens: maxTokens },
         tools: tools
           ? [
               {
@@ -93,14 +117,25 @@ export async function chat(m: Engine, key: string, q: Chat, signal?: AbortSignal
       .join('');
     truncated = candidate?.finishReason === 'MAX_TOKENS';
   } else {
+    // Match the tested text-only format. Keep multimodal parts intact.
+    const messages = q.messages.map((msg) =>
+      Array.isArray(msg.content) && msg.content.every((p: any) => p.type === 'text')
+        ? { ...msg, content: msg.content.map((p: any) => p.text).join('\n') }
+        : msg,
+    );
+    const direct =
+      m.base === 'https://integrate.api.nvidia.com/v1' &&
+      /^nvidia\/nemotron-3(?:\.5)?-(?:nano-omni|lightning|ultra)-/.test(m.model) &&
+      q.directAnswer;
     const r = await request(
       m,
       key,
       endpoint(m, '/chat/completions'),
       {
         model: m.model,
-        messages: q.messages,
-        max_tokens: q.maxTokens,
+        messages,
+        ...(direct ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+        max_tokens: maxTokens,
         stream: false,
         tools: tools?.map((fn) => ({ type: 'function', function: fn })),
       },
@@ -116,7 +151,12 @@ export async function chat(m: Engine, key: string, q: Chat, signal?: AbortSignal
     text = choice?.message?.content;
     truncated = choice?.finish_reason === 'length';
   }
-  if (!toolCall && (!text || typeof text !== 'string')) throw new EngineError('O modelo não retornou texto.');
+  if (!toolCall && (typeof text !== 'string' || !text.trim()))
+    throw new EngineError(
+      truncated
+        ? 'O limite de tokens acabou antes da resposta. Confira o limite de saída do modelo.'
+        : 'O modelo não retornou texto.',
+    );
   return { text, toolCall, truncated, provider: m.provider, model: m.model };
 }
 export function wav(pcm: Buffer, rate: number) {
@@ -263,6 +303,7 @@ export async function probe(m: Engine, key: string, cap?: Cap | 'stt' | 'tts' | 
   const out = await chat(m, key, {
     messages: [{ role: 'user', content }],
     maxTokens: 256,
+    directAnswer: true,
     desktopTools: kind === 'tools',
   });
   if (kind === 'tools' && out.toolCall?.name !== 'ui_list_windows')

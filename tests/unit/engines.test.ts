@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import type WebSocket from 'ws';
+import { discover } from '../../electron/engines/discovery';
+import { connections } from '../../electron/engines/schema';
 import { EngineCatalog } from '../../electron/engines/catalog';
+import { traceCommand } from '../../electron/engines/log';
 import { complete } from '../../electron/engines/completion';
 import { defaults, initial, preset, supports, warning } from '../../electron/engines/schema';
 import { probe, transcribe, synthesize } from '../../electron/engines/providers';
@@ -29,6 +32,109 @@ function setup(t: test.TestContext) {
 }
 const llm = preset('', 'Teste', 'local', 'modelo', ['text', 'tools', 'vision']);
 const json = (value: unknown) => Response.json(value);
+
+test('shared provider secret survives reload and cannot follow a changed URL or protocol', async (t) => {
+  const { dir, c } = setup(t);
+  const nim = connections.find((p) => p.name === 'NVIDIA NIM')!;
+  await c.saveConnection({ ...nim, key: 'provider-key' });
+  for (const model of ['one', 'two']) await c.save({ ...llm, ...nim, name: 'N'.repeat(95), model });
+  const reload = new EngineCatalog(dir, fakeStorage);
+  const [a, b] = reload.view().models.slice(-2);
+  assert.equal(await reload.key(a), 'provider-key');
+  assert.equal(await reload.key(b), 'provider-key');
+  assert.ok(!JSON.stringify(reload.view()).includes('provider-key'));
+  assert.ok(!readFileSync(join(dir, 'engines.json'), 'utf8').includes('provider-key'));
+  assert.equal(await reload.connectionKey({ ...nim, base: nim.base + '/other' }), '');
+  assert.equal(await reload.connectionKey({ ...nim, provider: 'gemini' }), '');
+  await reload.save({ ...a, key: 'override' });
+  await reload.saveConnection({ ...nim, key: 'replacement' });
+  assert.equal(await reload.key(a), 'override');
+  assert.equal(await reload.key(b), 'replacement');
+  await reload.saveConnection({ ...nim, clearKey: true });
+  assert.equal(await reload.key(b), '');
+  const env = new EngineCatalog(dir, fakeStorage, { NVIDIA_API_KEY: 'env-key' });
+  assert.equal(await env.key(b), 'env-key');
+  assert.equal(await env.connectionKey({ ...nim, base: 'https://another.example/v1' }), '');
+});
+
+test('provider discovery reads metadata, protects secrets, restricts URLs and only uses GET', async (t) => {
+  const { c } = setup(t);
+  const custom = { provider: 'openai' as const, base: 'https://example.org/api/v1', name: 'Empresa' };
+  await c.saveConnection({ ...custom, key: 'abc-private' });
+  assert.ok(c.view().connections?.some((p) => p.name === custom.name));
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: RequestInit) => {
+    calls++;
+    assert.equal(url, custom.base + '/models');
+    assert.equal(opts.method, 'GET');
+    assert.equal(opts.redirect, 'error');
+    assert.equal((opts.headers as Record<string, string>).Authorization, 'Bearer abc-private');
+    return json({
+      data: [
+        {
+          id: 'lab/test',
+          name: 'Texto',
+          architecture: { input_modalities: ['image'], output_modalities: ['text'] },
+          supported_parameters: ['tools'],
+          context_length: 16384,
+          top_provider: { max_completion_tokens: 512 },
+        },
+        { id: 'lab/test2', owned_by: 'lab' },
+        { id: 'lab/test2' },
+        { id: '../other' },
+        { id: 'abc-private' },
+      ],
+    });
+  });
+  const rows = await discover(c, custom);
+  assert.deepEqual(
+    rows.map((m) => m.id),
+    ['lab/test', 'lab/test2'],
+  );
+  assert.deepEqual(rows[0].caps, ['text', 'tools', 'vision']);
+  assert.equal(rows[0].maxOutput, 512);
+  assert.equal(rows[0].contextWindow, 16384);
+  assert.deepEqual(rows[1].caps, []);
+  for (const base of ['http://unsafe.example', 'https://example.org?key=secret', 'https://test:pass@example.org'])
+    await assert.rejects(() => discover(c, { ...custom, base }));
+  assert.equal(calls, 1);
+  await c.saveConnection(custom, true);
+  assert.equal(await c.connectionKey(custom), '');
+});
+
+test('Gemini follows page tokens on same host, Ollama uses tags and authorization errors omit raw bodies', async (t) => {
+  const { c } = setup(t);
+  const gem = { name: 'Gemini', provider: 'gemini' as const, base: defaults.gemini, key: 'secret-1' };
+  let pages = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: RequestInit) => {
+    if (url === defaults.ollama + '/api/tags') return json({ models: [{ model: 'test:q4' }] });
+    if (url.startsWith(gem.base + '/models?')) {
+      pages++;
+      assert.equal((opts.headers as Record<string, string>)['x-goog-api-key'], gem.key);
+      if (!new URL(url).searchParams.has('pageToken'))
+        return json({
+          models: [{ name: 'models/first', supportedGenerationMethods: ['generateContent'] }],
+          nextPageToken: 'A=B',
+        });
+      assert.equal(new URL(url).searchParams.get('pageToken'), 'A=B');
+      return json({ models: [{ name: 'models/second', supportedGenerationMethods: ['embedContent'] }] });
+    }
+    return new Response('unsafe raw body', { status: 401 });
+  });
+  assert.deepEqual(
+    (await discover(c, gem)).map((m) => [m.id, m.caps]),
+    [
+      ['first', ['text']],
+      ['second', ['embedding']],
+    ],
+  );
+  assert.equal(pages, 2);
+  assert.equal((await discover(c, { provider: 'ollama', name: 'local', base: defaults.ollama }))[0].id, 'test:q4');
+  await assert.rejects(
+    () => discover(c, connections[0]),
+    (e) => String(e).includes('401') && !String(e).includes('unsafe'),
+  );
+});
 
 test('catalog saves only ciphertext and drops credentials on endpoint change', async (t) => {
   const { c, dir } = setup(t);
@@ -64,6 +170,17 @@ test('roles validate capabilities and inheritance, including after edits', async
   assert.equal(supports({ ...gemini, base: 'https://bad.invalid' }, 'realtime'), false);
 });
 
+test('saved roles migrate once and heavy, verifier and consolidation are independent', (t) => {
+  const { c } = setup(t);
+  c.migrate({ planner: 'nim:fixture', heavy: 'test-heavy', consolidator: 'test-verify' }, 'groq', 'pocket');
+  c.migrate({}, 'local', 'profiles');
+  assert.equal(c.view().choices.stt, 'groq');
+  assert.equal(c.view().choices.tts, 'builtin');
+  assert.equal(c.route('router').previous, 'nim:fixture');
+  assert.equal(c.route('heavy').previous, 'test-heavy');
+  assert.equal(c.route('consolidator').previous, 'test-verify');
+  assert.equal(c.route('verifier').previous, undefined);
+});
 test('remote memory requires endpoint-specific approval even via inheritance', async (t) => {
   const { c } = setup(t);
   assert.equal(c.selected('embedding'), undefined);
@@ -107,6 +224,111 @@ test('chat uses only selected models and rejects failures without paid fallback'
   assert.equal(calls.length, 3);
   await complete(c, { ...q, route: 'vision' });
   assert.equal(calls.length, 3);
+});
+
+test('NVIDIA · resposta rápida, verificador e mensagens como no canal de voz', async (t) => {
+  const { c } = setup(t);
+  const base = 'https://integrate.api.nvidia.com/v1';
+  const model = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  await c.save({ ...llm, provider: 'openai', base, model, key: 'private-key' });
+  const id = c.view().models.at(-1)!.id;
+  c.assign({ fast: id, verifier: id, heavy: id });
+  const requests: any[] = [];
+  const notices: string[] = [];
+  for (const key of ['info', 'warn'] as const) t.mock.method(console, key, (line: string) => notices.push(line));
+  let verdict = '**OK**';
+  t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    requests.push(body);
+    if (body.max_tokens === 256 && verdict === '429') return new Response('raw secret', { status: 429 });
+    const content = body.max_tokens === 256 ? verdict : 'Resposta privada';
+    return json({ choices: [{ message: { content }, finish_reason: content ? 'stop' : 'length' }] });
+  });
+  const query = {
+    route: 'chat',
+    role: 'fast',
+    verify: true,
+    voiceId: 'test',
+    maxTokens: 600,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'pergunta privada' }] }],
+  };
+  const out = await complete(c, query);
+  assert.equal(out && 'text' in out && out.text, 'Resposta privada');
+  assert.equal(requests[0].messages[0].content, 'pergunta privada');
+  assert.equal(requests[0].chat_template_kwargs.enable_thinking, false);
+  assert.equal(requests[1].chat_template_kwargs.enable_thinking, false);
+  for (const [v, reason] of [
+    ['REVISAR', /revisão/],
+    ['', /limite de tokens/],
+    ['429', /HTTP 429/],
+  ] as const) {
+    verdict = v;
+    const result = await complete(c, query);
+    assert.ok(result && 'error' in result && result.error);
+    assert.match(result.error, /Verificador/);
+    assert.match(result.error, reason);
+    assert.ok(!('text' in result));
+  }
+  assert.equal(requests.length, 10);
+  const report = notices.join(' ');
+  assert.match(report, /Resposta rápida.*voz/);
+  assert.match(report, /FALHA.*Verificador.*429/);
+  assert.doesNotMatch(report, /pergunta privada|Resposta privada|private-key|raw secret/);
+});
+
+test('revisão retorna apenas texto aprovado, sem executar ações ou repetir após cancelamento', async (t) => {
+  const {c}=setup(t);
+  await c.save(llm);
+  const id=c.view().models.at(-1)!.id;
+  c.assign({fast:id, verifier:id});
+  const q={route:'chat',role:'fast',verify:true,maxTokens:600,messages:[{role:'user',content:'pedido'}]};
+  const calls:any[]=[];
+  const controller=new AbortController();
+  let replies=['rascunho','REVISAR INCOMPLETA','corrigida','OK'];
+  t.mock.method(globalThis,'fetch',async(_url:string,options:RequestInit)=>{
+    calls.push(JSON.parse(String(options.body)));
+    const content=replies.shift();
+    if(content==='REVISAR DESVIO')controller.abort();
+    return json({choices:[{message:{content}}]});
+  });
+  const success=await complete(c,q);
+  assert.equal(success && 'text' in success && success.text,'corrigida');
+  assert.equal(calls.length,4);
+  assert.equal(calls[2].messages[0].content,'pedido');
+  assert.equal(JSON.parse(calls[3].messages[1].content).resposta,'corrigida');
+  replies=['rascunho','REVISAR','[[ACTION:save_memory]]'];
+  const unsafe=await complete(c,q);
+  assert.ok(unsafe && 'error' in unsafe && !('text' in unsafe));
+  assert.equal(calls.length,7);
+  replies=['rascunho','REVISAR DESVIO'];
+  const stopped=await complete(c,q,controller.signal);
+  assert.ok(stopped && 'interrupted' in stopped && stopped.interrupted);
+  assert.equal(calls.length,9);
+});
+
+test('logs de configuração projetam apenas metadados de operações e resultado', async (t) => {
+  const { c } = setup(t);
+  const lines: string[] = [];
+  t.mock.method(console, 'info', (line: string) => lines.push(line));
+  const draft = { ...llm, key: 'secret-token', name: 'nome privado', model: 'mock-abc' };
+  const save = traceCommand(c.view(), { op: 'save', draft });
+  await c.save(draft);
+  save?.({ catalog: c.view() });
+  const id = c.view().models.at(-1)!.id;
+  const assign = traceCommand(c.view(), { op: 'assign', choices: { planner: id, fast: '@planner' } });
+  c.assign({ planner: id, fast: '@planner' });
+  assign?.({ catalog: c.view() });
+  traceCommand(c.view(), { op: 'test', id, cap: 'tools' })?.({ catalog: c.view(), message: 'resposta secreta' });
+  traceCommand(c.view(), {
+    op: 'save-connection',
+    connection: { ...draft, base: 'https://custom.example/path-private' },
+  })?.({ catalog: c.view() });
+  assert.equal(lines.length, 8);
+  const log = lines.join('\n');
+  assert.match(log, /Adicionar modelo.*mock-abc/);
+  assert.match(log, /Planejador.*mock-abc.*herdar de Planejador/);
+  assert.match(log, /Testar.*Ferramentas/);
+  assert.doesNotMatch(log, /secret-token|nome privado|resposta secreta|path-private/);
 });
 
 test('Gemini multimodal and tools, OpenAI-compatible STT and TTS', async (t) => {

@@ -50,6 +50,7 @@ export interface ToolResult<T = unknown> {
 
 import type {Catalog,EngineCommand,EngineResult,MemoryRequest,LiveResult} from '../../electron/engines/schema';
 export interface ElectronAPI {
+  engineDefaults?:()=>Promise<Record<string,string> & {available:Record<string,boolean>}>;
   engineCommand?: (command:EngineCommand)=>Promise<EngineResult>;
   engineSearch?: (data:MemoryRequest)=>Promise<{id:string;score:number}[]>;
   onEnginesChanged?: (cb:(catalog:Catalog)=>void)=>()=>void;

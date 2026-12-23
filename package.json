@@ -5,6 +5,7 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "guide:build": "cargo build --locked --release --manifest-path native/window-guide/Cargo.toml",
+    "settings:test:windows": "tsc -p tsconfig.electron.json --outDir node_modules/.cache/jarvis-engines && node tests/guide/settings.mjs && electron tests/guide/settings.cjs",
     "engines:test": "npx tsx tests/unit/engines.test.ts && npx tsx tests/unit/cheaper.test.ts",
     "engines:test:windows": "tsc -p tsconfig.electron.json --outDir node_modules/.cache/jarvis-engines && node tests/guide/engine-panel.mjs && electron tests/guide/engines.cjs",
     "ui:test": "tsc -p tsconfig.ui.json && node --permission --allow-fs-read=* node_modules/.cache/jarvis-ui/tests/unit/desktopCycle.test.js",
@@ -20,8 +21,15 @@
     "dev:pair": "concurrently -k \"npm run dev\" \"npm run electron:dev\""
   },
   "build": {
-    "files": ["!native/**/*"],
-    "extraResources": [{ "from": "native/window-guide/target/release/jarvis-window-guide.exe", "to": "jarvis-window-guide.exe" }]
+    "files": [
+      "!native/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "native/window-guide/target/release/jarvis-window-guide.exe",
+        "to": "jarvis-window-guide.exe"
+      }
+    ]
   },
   "keywords": [],
   "author": "",
@@ -44,9 +52,13 @@
     "vite": "^8.3.5"
   },
   "dependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@fontsource-variable/red-hat-mono": "^5.3.1",
+    "@fontsource/alatsi": "^5.3.1",
     "@google/genai": "^2.31.0",
     "dotenv": "^18.0.9",
     "lucide-react": "^1.61.0",
+    "material-symbols": "^0.51.0",
     "openai": "^7.74.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

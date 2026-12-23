@@ -467,6 +467,70 @@ async function runTests() {
   await askHud('abre o grafo');
   assert.equal(panel, 'graph');
   assert.match(await askHud('Qual painel está aberto?'), /Grafo/);
+  const previousStore=memoryCompressor.store;
+  const savedDescription=vaults.active.description;
+  vaults.active.description='Trabalho com ilustração.';
+  const stamp=Date.now();
+  const item={k:'projeto',title:'Ilustração',v:'Pintura com aquarela',t:stamp,w:5,vault_id:'owner'};
+  memoryCompressor.store={atoms:[item,
+    {...item,k:'tinta',title:'Cor',parentKey:'projeto',v:'Azul ultramarino',tags:['papel']},
+    {...item,k:'secret',v:'Senha: NUNCA'},
+    {...item,k:'exp',v:'NUNCA',expiresAt:stamp-1},
+    {...item,k:'biometria',v:'NUNCA',c:'biometria'},
+    {...item,k:'another',v:'NUNCA',vault_id:'guest'},
+  ],episodicDigest:[]};
+  try {
+    for(const prompt of ['O que tem na memória de contexto?','Jarvis, me diga o que você tem na sua memória de contexto.', 'Leia o grafo da memória', 'O que está salvo na memória?']){
+      const report=await askHud(prompt);
+      assert.match(report,/Pintura com aquarela/,prompt);
+      assert.match(report,/Ilustração › Cor/);
+      assert.doesNotMatch(report,/NUNCA/);
+    }
+    assert.match(await askHud('Leia o meu contexto pessoal'),/Trabalho com ilustração/);
+    const paper=await askHud('O que tem no grafo sobre papel?');
+    assert.match(paper,/Azul ultramarino/);
+    assert.doesNotMatch(paper,/Pintura com aquarela/);
+    assert.match(await askOrb('Leia a memória de contexto'),/aquarela/);
+    assert.equal(await readHud({kind:'memory',context:true},'guest'),'');
+    const original={memorySave:api.memorySave,memoryLoad:api.memoryLoad,engineSearch:api.engineSearch};
+    let disk:any;
+    try {
+      api.memorySave=async(data:any)=>{disk=structuredClone(data);return {success:true}};
+      api.memoryLoad=async()=>({success:true,data:disk});
+      assert.match(await askHud('Analise a memória de contexto'),/Distribuição por categoria/);
+      assert.match(await askHud('Salve na memória de contexto que prefiro cerâmica'),/Guardei e conferi/);
+      assert.ok(disk.atoms.some((a:any)=>a.v==='prefiro cerâmica'));
+      for(const report of [
+        await askOrb('Jarvis, analise sua memória de contexto e me diga quais são minhas preferências.'),
+        await askHud('Consulte o grafo e liste as minhas preferências'),
+        await askOrb('Analisa a sua memória de contexto, e me fala quais são as minhas preferências?'),
+      ]){
+        assert.match(report,/prefiro cerâmica/);
+        assert.doesNotMatch(report,/NUNCA|aquarela|Distribuição por categoria/);
+      }
+      assert.match(await askOrb('Leia sua memória e me diga o que encontrou sobre papel'),/Azul ultramarino/);
+      await askHud('Abra a agenda');
+      assert.equal(panel,'agenda');
+      assert.match(await askOrb('Abra o grafo e liste minhas preferências'),/prefiro cerâmica/);
+      assert.equal(panel,'graph');
+      assert.match(await askOrb('Guarde na memória que uso nanquim'),/Guardei e conferi/);
+      assert.match(await askHud('O que você lembra sobre nanquim?'),/uso nanquim/);
+      api.engineSearch=async()=>{throw Error('offline')};
+      assert.match(await askOrb('Consulte a memória sobre cerâmica'),/prefiro cerâmica/);
+      api.engineSearch=async()=>[{id:'projeto'},{id:'another'}];
+      const similar=await askHud('Pesquise na memória sobre artes');
+      assert.match(similar,/aquarela/);
+      assert.doesNotMatch(similar,/NUNCA/);
+      api.memorySave=async()=>({success:false});
+      assert.match(await askHud('Guarde que gosto de maçã'),/Não consegui confirmar/);
+      api.memorySave=async()=>({success:true});
+      assert.match(await askHud('Memorize que gosto de pêssego'),/Não consegui confirmar/);
+      assert.ok(!memoryCompressor.store.atoms.some((a:any)=>a.v.includes('gosto de')));
+    } finally {Object.assign(api,original);}
+  } finally {
+    memoryCompressor.store=previousStore;
+    vaults.active.description=savedDescription;
+  }
   assert.deepEqual(directDesktop('abre o Bloco de Notas do Windows'), {kind:'launch_app', appName:'Bloco de Notas do Windows'});
   await askOrb('abre o Bloco de Notas do Windows');
   assert.deepEqual(external, [{kind:'launch_app', appName:'Bloco de Notas do Windows'}]);
@@ -495,6 +559,7 @@ async function runTests() {
   internal.getStreamResponse = async function* () { yield {text:html, truncated}; };
   const task = 'Cria o código HTML completo de uma loja de biscoitos';
   assert.equal(await askHud(task), html);
+  assert.equal(await askHud('Jarvis, é crie pra mim, um código de um site de venda de biscoito em HTML com hero, seções e footer completinho.'),html);
   const count = chatHistoryService.loadMessages().length;
   await askOrb(task);
   assert.equal(chatHistoryService.loadMessages().length, count);
@@ -506,6 +571,22 @@ async function runTests() {
   assert.match(incomplete, /parcial/);
   assert.doesNotMatch(incomplete, /pronto|completo|coloquei/i);
   assert.match(await askHud(task), /parcial/);
+  let parts = 0;
+  internal.getStreamResponse = async function* (_ai:unknown, messages:any[], _fallback:string, limit:number) {
+    assert.ok(limit >= 16000);
+    assert.ok(!messages[0]?.parts[0].text.includes('save_note'));
+    parts++;
+    if (parts===1) yield {text:'<html><body>'+ 'x'.repeat(22000) + '<div>[[ACTION:save_note]]',truncated:true};
+    else {
+      assert.equal(messages.at(-2).role,'model');
+      yield {text:'</div></body></html>',truncated:false};
+    }
+  };
+  const continued=await askHud('Pode desenvolver um site HTML completo para mim?');
+  assert.equal(parts,2);
+  assert.match(continued,/x{22000}/);
+  assert.ok(continued.includes('[[ACTION:save_note]]</div></body></html>'));
+  assert.doesNotMatch(continued,/parcial/);
   service.recordEphemeralExchange('Teste', 'Rascunho de viagem');
   assert.match(await askOrb('salva isso'), /chat ativo ou nas Notas/);
   assert.match(await askOrb('sim'), /destino/);
@@ -516,6 +597,27 @@ async function runTests() {
   await askOrb('Clique no botão Detalhes na janela Ensaio');
   assert.equal(external.at(-1), 'uia');
   unbind();
+  // Keep the real text/voice pipeline and mock only provider, transcription and speaker.
+  const originalFetch=globalThis.fetch;
+  globalThis.fetch=async()=>{throw Error('Network disabled in test')};
+  api.getConfig=async()=>({hasOpenRouterChat:true});
+  const voiceService = new JarvisStreamService();
+  const voiceInternal=voiceService as any;
+  voiceInternal.loadKeys=async()=>{};
+  voiceInternal.hasOpenRouterChat=true;
+  const spoken:string[]=[];
+  voiceInternal.speakTextFallback=async (text:string)=>{spoken.push(text);return true};
+  const errors:string[]=[];
+  api.completeModel=async(q:any)=>q.verify?{managed:true,error:'Verificador · HTTP 429 · Cota atingida.'}:{text:'null'};
+  await voiceService.streamAudioQuery(null,{onError:(e)=>errors.push(String(e))},{manualSession:true,text:'Explique a diferença entre uma lua e um planeta'});
+  assert.match(errors.join(' '),/Verificador.*429/);
+  assert.match(spoken.join(' '),/Verificador.*429/);
+  assert.doesNotMatch(spoken.join(' '),/inteligência central/);
+  api.completeModel=async(q:any)=>q.verify?{managed:true,text:'Uma lua orbita um planeta.'}:{text:'null'};
+  await voiceService.streamAudioQuery(null,{onError:(e)=>errors.push(String(e))},{manualSession:true,text:'Explique o que é uma lua'});
+  assert.equal(errors.length,1);
+  globalThis.fetch=originalFetch;
+  assert.match(spoken.at(-1)||'',/Uma lua orbita/);
   console.log('PASS HUD, notas, HTML integral e parcial, motores, aparência e roteamento externo');
 }
 

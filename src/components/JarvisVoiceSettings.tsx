@@ -184,29 +184,11 @@ function VoiceControls({busy}: {busy: boolean}) {
       Exigir biometria vocal
     </label>
     <p className="text-slate-400">Vale a partir da próxima interação. Sem biometria, uma sessão iniciada por clique no perfil do proprietário usa memória, histórico e ferramentas. A escuta ambiente e a palavra de ativação continuam restritas. Ações de risco ainda exigem confirmação.</p>
-    <label className="block">Escuta e transcrição (STT)
-      <select className={field + ' mt-1 w-full'} value={settings.stt}
-        onChange={e => void save({stt:e.target.value as VoicePreferences['stt']})}>
-        {(['local','groq','cloudflare'] as const).map(id =>
-          <option key={id} value={id} disabled={!settings.available[id]}>
-            {{local:'Whisper local',groq:'Groq via API',cloudflare:'Cloudflare via API'}[id]}
-            {!settings.available[id] && ' (indisponível)'}
-          </option>)}
-      </select>
-    </label>
-    <p className="text-slate-400">Na conversa ativa, a opção via API envia o áudio ao provedor escolhido. O ditado do HUD continua local.</p>
-    <label className="block">Voz de resposta (TTS)
-      <select className={field + ' mt-1 w-full'} value={settings.tts}
-        onChange={e => void save({tts:e.target.value as VoicePreferences['tts']})}>
-        <option value="profiles">API do perfil principal abaixo</option>
-        <option value="pocket">Pocket TTS local</option>
-      </select>
-    </label>
     {error && <p role="alert">{error}</p>}
   </fieldset>;
 }
 
-export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
+export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { busy: boolean; modelsOnly?:boolean;onModelSaved?:()=>void }) {
   const runtimeVoice = useSyncExternalStore(voiceChoice.subscribe, voiceChoice.snapshot);
   const [ttsState, setTtsState] = useState<TtsPublicState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -386,6 +368,7 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
     }
     setDraftKey('');
     syncFromBackendState(res.state, res.savedProfileId || draft.id);
+    onModelSaved?.();
     setEditorMsg('Perfil salvo localmente.');
   }
 
@@ -451,6 +434,141 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
 
   const isFishKnownModel = (FISH_MODELS as readonly string[]).includes(draft.model);
   const isElevenKnownModel = (ELEVENLABS_MODELS as readonly string[]).includes(draft.model);
+  if(modelsOnly)return <form onSubmit={handleSaveProfile} className="mt-3 space-y-3 text-xs">
+    <label>Perfil de TTS<select className={field+' w-full'} value={selectedEditId} onChange={e=>syncFromBackendState(ttsState!,e.target.value)}>
+      {ttsState.profiles.map(p=><option key={p.id} value={p.id}>{p.name} · {p.provider}</option>)}
+    </select></label>
+    {draft.provider==='fish_audio'&&(              <label className="block space-y-1 min-w-0">
+                <span className="text-xs font-medium text-slate-300">Modelo Fish Audio</span>
+                {!customModelMode && (isFishKnownModel || !draft.model) ? (
+                  <select
+                    aria-label="Modelo Fish Audio"
+                    className={`${field} w-full`}
+                    value={draft.model || 's3-pro-free'}
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') {
+                        setCustomModelMode(true);
+                      } else {
+                        setDraft({ ...draft, model: e.target.value });
+                      }
+                    }}
+                  >
+                    {FISH_MODELS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value="__custom__">Outro modelo…</option>
+                  </select>
+                ) : (
+                  <div className="flex flex-wrap gap-2 min-w-0">
+                    <input
+                      aria-label="Modelo Fish Audio personalizado"
+                      className={`${field} flex-1 min-w-0`}
+                      value={draft.model}
+                      onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                      placeholder="s3-pro-free"
+                    />
+                    <button
+                      type="button"
+                      className={btn}
+                      onClick={() => {
+                        setCustomModelMode(false);
+                        setDraft({ ...draft, model: 's3-pro-free' });
+                      }}
+                    >
+                      Usar s3-pro-free
+                    </button>
+                  </div>
+                )}
+              </label>)}
+    {draft.provider==='elevenlabs'&&(              <label className="block space-y-1 min-w-0">
+                <span className="text-xs font-medium text-slate-300">Modelo ElevenLabs</span>
+                {!customModelMode && (isElevenKnownModel || !draft.model) ? (
+                  <select
+                    aria-label="Modelo ElevenLabs"
+                    className={`${field} w-full`}
+                    value={draft.model || 'eleven_multilingual_v2'}
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') {
+                        setCustomModelMode(true);
+                      } else {
+                        setDraft({ ...draft, model: e.target.value });
+                      }
+                    }}
+                  >
+                    {ELEVENLABS_MODELS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value="__custom__">Outro modelo…</option>
+                  </select>
+                ) : (
+                  <div className="flex flex-wrap gap-2 min-w-0">
+                    <input
+                      aria-label="Modelo ElevenLabs personalizado"
+                      className={`${field} flex-1 min-w-0`}
+                      value={draft.model}
+                      onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                      placeholder="eleven_multilingual_v2"
+                    />
+                    <button
+                      type="button"
+                      className={btn}
+                      onClick={() => {
+                        setCustomModelMode(false);
+                        setDraft({ ...draft, model: 'eleven_multilingual_v2' });
+                      }}
+                    >
+                      Lista padrão
+                    </button>
+                  </div>
+                )}
+              </label>)}
+    {draft.provider==='cheaperinference'&&(              <label className="block space-y-1 min-w-0">
+                <span className="text-xs font-medium text-slate-300">Modelo CheaperInference</span>
+                <select
+                  aria-label="Modelo CheaperInference"
+                  className={`${field} w-full`}
+                  value={draft.model || 's3-pro'}
+                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                >
+                  {CHEAPER_MODELS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </label>)}
+    {draft.provider==='openrouter'&&(              <label className="block space-y-1 min-w-0">
+                <span className="text-xs font-medium text-slate-300">Modelo OpenRouter</span>
+                <input
+                  list="openrouter-tts-models"
+                  aria-label="Modelo OpenRouter"
+                  className={`${field} w-full`}
+                  required
+                  value={draft.model}
+                  onChange={(e) => {
+                    const nextModel = e.target.value;
+                    const nextCanClone = supportsOpenRouterCloning(nextModel);
+                    setDraft({
+                      ...draft,
+                      model: nextModel,
+                      voice: !nextCanClone && draft.voice === 'clone' ? 'onyx' : draft.voice,
+                    });
+                  }}
+                  placeholder="fish-audio/s3-pro:free"
+                />
+                <datalist id="openrouter-tts-models">
+                  {OPENROUTER_MODELS.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </label>)}
+    <button className={btn} disabled={busy} type="submit">Salvar modelo do perfil</button>
+    <p role="status">{editorMsg}</p>
+  </form>;
   const orAdv = draft.openRouter || {};
   const orFormat = orAdv.format || 'pcm';
   const orCanClone = supportsOpenRouterCloning(draft.model);
@@ -651,6 +769,7 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
             </select>
           </label>
 
+          <p className="text-xs text-slate-300">Modelo · {draft.model} (ajuste em Modelos)</p>
           {/* CREDENCIAL / CHAVE DE API (write-only, protegida no processo principal) */}
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -693,50 +812,7 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
           {/* 1. FISH AUDIO: somente chave, modelo (incluindo s3-pro-free) e Voice ID */}
           {draft.provider === 'fish_audio' && (
             <>
-              <label className="block space-y-1 min-w-0">
-                <span className="text-xs font-medium text-slate-300">Modelo Fish Audio</span>
-                {!customModelMode && (isFishKnownModel || !draft.model) ? (
-                  <select
-                    aria-label="Modelo Fish Audio"
-                    className={`${field} w-full`}
-                    value={draft.model || 's3-pro-free'}
-                    onChange={(e) => {
-                      if (e.target.value === '__custom__') {
-                        setCustomModelMode(true);
-                      } else {
-                        setDraft({ ...draft, model: e.target.value });
-                      }
-                    }}
-                  >
-                    {FISH_MODELS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                    <option value="__custom__">Outro modelo…</option>
-                  </select>
-                ) : (
-                  <div className="flex flex-wrap gap-2 min-w-0">
-                    <input
-                      aria-label="Modelo Fish Audio personalizado"
-                      className={`${field} flex-1 min-w-0`}
-                      value={draft.model}
-                      onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                      placeholder="s3-pro-free"
-                    />
-                    <button
-                      type="button"
-                      className={btn}
-                      onClick={() => {
-                        setCustomModelMode(false);
-                        setDraft({ ...draft, model: 's3-pro-free' });
-                      }}
-                    >
-                      Usar s3-pro-free
-                    </button>
-                  </div>
-                )}
-              </label>
+
 
               <div className="space-y-1 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -766,50 +842,7 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
           {/* 2. ELEVENLABS: somente chave, modelo e Voice ID */}
           {draft.provider === 'elevenlabs' && (
             <>
-              <label className="block space-y-1 min-w-0">
-                <span className="text-xs font-medium text-slate-300">Modelo ElevenLabs</span>
-                {!customModelMode && (isElevenKnownModel || !draft.model) ? (
-                  <select
-                    aria-label="Modelo ElevenLabs"
-                    className={`${field} w-full`}
-                    value={draft.model || 'eleven_multilingual_v2'}
-                    onChange={(e) => {
-                      if (e.target.value === '__custom__') {
-                        setCustomModelMode(true);
-                      } else {
-                        setDraft({ ...draft, model: e.target.value });
-                      }
-                    }}
-                  >
-                    {ELEVENLABS_MODELS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                    <option value="__custom__">Outro modelo…</option>
-                  </select>
-                ) : (
-                  <div className="flex flex-wrap gap-2 min-w-0">
-                    <input
-                      aria-label="Modelo ElevenLabs personalizado"
-                      className={`${field} flex-1 min-w-0`}
-                      value={draft.model}
-                      onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                      placeholder="eleven_multilingual_v2"
-                    />
-                    <button
-                      type="button"
-                      className={btn}
-                      onClick={() => {
-                        setCustomModelMode(false);
-                        setDraft({ ...draft, model: 'eleven_multilingual_v2' });
-                      }}
-                    >
-                      Lista padrão
-                    </button>
-                  </div>
-                )}
-              </label>
+
 
               <div className="space-y-1 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -839,21 +872,7 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
           {/* 3. CHEAPERINFERENCE: somente vozes predefinidas suportadas, sem clonagem não confirmada */}
           {draft.provider === 'cheaperinference' && (
             <>
-              <label className="block space-y-1 min-w-0">
-                <span className="text-xs font-medium text-slate-300">Modelo CheaperInference</span>
-                <select
-                  aria-label="Modelo CheaperInference"
-                  className={`${field} w-full`}
-                  value={draft.model || 's3-pro'}
-                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                >
-                  {CHEAPER_MODELS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </label>
+
 
               <label className="block space-y-1 min-w-0">
                 <span className="text-xs font-medium text-slate-300">Voz suportada</span>
@@ -879,31 +898,7 @@ export function JarvisVoiceSettings({ busy }: { busy: boolean }) {
           {/* 4. OPENROUTER: modelo, voz e seção Avançado com campos onde aplicável */}
           {draft.provider === 'openrouter' && (
             <>
-              <label className="block space-y-1 min-w-0">
-                <span className="text-xs font-medium text-slate-300">Modelo OpenRouter</span>
-                <input
-                  list="openrouter-tts-models"
-                  aria-label="Modelo OpenRouter"
-                  className={`${field} w-full`}
-                  required
-                  value={draft.model}
-                  onChange={(e) => {
-                    const nextModel = e.target.value;
-                    const nextCanClone = supportsOpenRouterCloning(nextModel);
-                    setDraft({
-                      ...draft,
-                      model: nextModel,
-                      voice: !nextCanClone && draft.voice === 'clone' ? 'onyx' : draft.voice,
-                    });
-                  }}
-                  placeholder="fish-audio/s3-pro:free"
-                />
-                <datalist id="openrouter-tts-models">
-                  {OPENROUTER_MODELS.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              </label>
+
 
               <label className="block space-y-1 min-w-0">
                 <span className="text-xs font-medium text-slate-300">Voz</span>

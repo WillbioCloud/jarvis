@@ -1,7 +1,9 @@
 export const roles = {
   planner: 'Planejador',
   fast: 'Resposta rápida',
+  heavy: 'Pesado',
   verifier: 'Verificador',
+  consolidator: 'Consolidador',
   vision: 'Visão',
   stt: 'STT · transcrição',
   tts: 'TTS · síntese',
@@ -34,18 +36,58 @@ export type Engine = {
   caps: Cap[];
   audio?: ('stt' | 'tts' | 'realtime')[];
   voice?: string;
+  contextWindow?: number;
+  maxOutput?: number;
   maxSessionUsd?: number;
   hasKey: boolean;
 };
 export type Draft = Omit<Engine, 'hasKey'> & { key?: string; clearKey?: boolean };
 export type Choices = Partial<Record<Role, string>>;
-export type Catalog = { models: Engine[]; choices: Choices; revision: number; approved?: string };
+export type Catalog = {
+  connections?: Connection[];
+  migrated?: boolean;
+  previous?: Choices;
+  models: Engine[];
+  choices: Choices;
+  revision: number;
+  approved?: string;
+};
 export const defaults: Record<Provider, string> = {
   cheaper: 'https://api.cheaperinference.com/v1',
   openai: 'https://api.openai.com/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
   local: 'http://127.0.0.1:11434/v1',
   ollama: 'http://127.0.0.1:11434',
+};
+export type Connection = {
+  provider: Provider;
+  name: string;
+  base: string;
+  hasKey?: boolean;
+  environment?: boolean;
+};
+export type ConnectionDraft = Connection & { key?: string; clearKey?: boolean };
+export const connections: Connection[] = [
+  { name: 'NVIDIA NIM', provider: 'openai', base: 'https://integrate.api.nvidia.com/v1' },
+  { name: 'OpenRouter', provider: 'openai', base: 'https://openrouter.ai/api/v1' },
+  { name: 'DeepSeek', provider: 'openai', base: 'https://api.deepseek.com/v1' },
+  ...(['openai', 'gemini', 'cheaper', 'ollama', 'local'] as const).map((provider) => ({
+    provider,
+    name: provider === 'openai' ? 'OpenAI' : providers[provider],
+    base: defaults[provider],
+  })),
+];
+export const connectionId = (p: Pick<Connection, 'provider' | 'base'>) => p.provider + ':' + p.base;
+export function providerName(c: Catalog, m: Engine) {
+  return (
+    (c.connections || connections).find((p) => connectionId(p) === connectionId(m))?.name || providers[m.provider]
+  );
+}
+export type Discovery = Pick<Engine, 'caps' | 'audio' | 'contextWindow' | 'maxOutput'> & {
+  id: string;
+  name: string;
+  owner?: string;
+  unavailable?: boolean;
 };
 export const localEmbeds = {
   gemma: 'embeddinggemma:300m-qat-q4_0',
@@ -85,11 +127,12 @@ export function supports(m: Engine, r: Role) {
     );
   if (r === 'stt' || r === 'tts') return m.caps.includes('audio') && !!m.audio?.includes(r);
   if (r === 'planner') return m.caps.includes('text') && m.caps.includes('tools');
-  return m.caps.includes(r === 'fast' || r === 'verifier' ? 'text' : r);
+  return m.caps.includes(r === 'vision' || r === 'embedding' ? r : 'text');
 }
 export function resolve(c: Catalog, r: Role, seen: Role[] = []): Engine | undefined {
   if (seen.includes(r)) throw Error('Herança circular entre funções.');
   const id = c.choices[r];
+  if ((r === 'stt' && (id === 'groq' || id === 'cloudflare')) || (r === 'tts' && id === 'profiles')) return;
   if (!id || (id === 'builtin' && (r === 'stt' || r === 'tts'))) return;
   const m = id.startsWith('@') ? resolve(c, id.slice(1) as Role, [...seen, r]) : c.models.find((x) => x.id === id);
   if (!m || !supports(m, r)) throw Error('Modelo incompatível com ' + roles[r] + '.');
@@ -102,16 +145,23 @@ export function warning(m: Engine) {
   return 'API externa · o provedor pode cobrar pelo uso e aplicar limites.';
 }
 export type CheaperModel = { id: string; endpoints: string[]; tools: boolean };
-export const cheaperLiveIds = ['gemini-3.8-live', 'muse-realtime-voice-1.0'];
 export const cheaperLive = (m: CheaperModel) =>
-  m.endpoints.includes('/v1/realtime') && cheaperLiveIds.includes(m.id);
+  m.endpoints.includes('/v1/realtime');
 export type EngineCommand =
+  | { op: 'discover' | 'check-connection' | 'save-connection' | 'remove-connection'; connection: ConnectionDraft }
+  | { op: 'migrate'; previous: Choices }
   | { op: 'cheaper-list'; draft: Draft }
   | { op: 'read' | 'compare' | 'compatibility' }
   | { op: 'save'; draft: Draft }
   | { op: 'remove' | 'pull' | 'test'; id: string; cap?: Cap | 'stt' | 'tts' | 'realtime' }
   | { op: 'assign'; choices: Choices; approve?: string };
-export type EngineResult = { listed?: CheaperModel[]; catalog: Catalog; message?: string; error?: string };
+export type EngineResult = {
+  found?: Discovery[];
+  listed?: CheaperModel[];
+  catalog: Catalog;
+  message?: string;
+  error?: string;
+};
 export type MemoryRow = { id: string; text: string };
 export type MemoryRequest = { vault: string; rows: MemoryRow[]; query: string };
 export type LiveResult = { text?: string; error?: string; active: boolean };

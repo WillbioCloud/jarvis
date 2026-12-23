@@ -1,3 +1,5 @@
+import { traceCommand, traceEngine } from './log';
+import { discover } from './discovery';
 import { app, ipcMain, safeStorage, type BrowserWindow } from 'electron';
 import { EngineCatalog, EngineError, errorText, identity } from './catalog';
 import { resolve, supports, isLocal, type EngineCommand, type EngineResult, type MemoryRequest } from './schema';
@@ -5,9 +7,9 @@ import { probe, synthesize, transcribe } from './providers';
 import { MemoryIndex, download, benchmark, compatibility } from './semantic';
 import { liveSession } from './realtime';
 
-import { cheaperModels, cheaperDraft, cheaperSession } from './cheaper';
-export function registerEngines(main: () => BrowserWindow | null) {
-  const store = new EngineCatalog(app.getPath('userData'), safeStorage);
+import { cheaperModels, cheaperDraft, cheaperSession, fetchCheaperModels } from './cheaper';
+export function registerEngines(main: () => BrowserWindow | null, voice?: () => { stt: string; tts: string }) {
+  const store = new EngineCatalog(app.getPath('userData'), safeStorage, process.env);
   const index = new MemoryIndex();
   const trusted = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
     !!main() && event.senderFrame === main()?.webContents.mainFrame;
@@ -15,13 +17,28 @@ export function registerEngines(main: () => BrowserWindow | null) {
   let activeTest = false;
   ipcMain.handle('engines:command', async (event, command: EngineCommand): Promise<EngineResult> => {
     if (!trusted(event)) throw Error('Janela inválida.');
+    const prev = store.view();
+    const finish = traceCommand(prev, command);
+    const respond = (result: EngineResult) => {
+      finish?.(result);
+      return result;
+    };
     let message: string | undefined;
     let testing = false;
     let ciController: AbortController | undefined;
     try {
-      const prev = store.view();
+      if (command.op === 'migrate' && voice) {
+        const base = voice();
+        store.migrate(command.previous, base.stt, base.tts);
+      }
+      if (command.op === 'save-connection' || command.op === 'remove-connection')
+        await store.saveConnection(command.connection, command.op === 'remove-connection');
+      if (command.op === 'discover' || command.op === 'check-connection') {
+        const found = await discover(store, command.connection, command.op === 'check-connection');
+        return respond({ catalog: store.view(), found });
+      }
       if (command.op === 'cheaper-list')
-        return { catalog: store.view(), listed: await cheaperModels(store, command.draft) };
+        return respond({ catalog: store.view(), listed: await cheaperModels(store, command.draft) });
       if (command.op === 'save') {
         const d = command.draft;
         const validated = d.provider === 'cheaper' ? cheaperDraft(d, await cheaperModels(store, d)) : d;
@@ -56,6 +73,10 @@ export function registerEngines(main: () => BrowserWindow | null) {
         if (ci) {
           if (realtime) throw new EngineError('Outra sessão está ativa.');
           ciController = realtime = new AbortController();
+          const rows = await fetchCheaperModels(await store.key(m));
+          if (!rows.some((row) => row.id === m.model && row.endpoints.includes('/v1/realtime')))
+            throw new EngineError('O catálogo atual não oferece tempo real para este modelo.');
+          ciController.signal.throwIfAborted();
         }
         const detail = ciController
           ? await cheaperSession(m, await store.key(m), 'Diga apenas OK.', ciController.signal)
@@ -71,9 +92,9 @@ export function registerEngines(main: () => BrowserWindow | null) {
         if (!m) throw new EngineError('Adicione a opção gratuita ao catálogo.');
         message = await compatibility(store.view().models, m, await store.key(m));
       }
-      return { catalog: store.view(), message };
+      return respond({ catalog: store.view(), message });
     } catch (e) {
-      return { catalog: store.view(), error: errorText(e) };
+      return respond({ catalog: store.view(), error: errorText(e) });
     } finally {
       if (ciController && realtime === ciController) realtime = undefined;
       if (testing) activeTest = false;
@@ -104,6 +125,7 @@ export function registerEngines(main: () => BrowserWindow | null) {
     if (!trusted(event) || !m || !supports(m, 'realtime')) return { active: false };
     realtime?.abort();
     const controller = (realtime = new AbortController());
+    const done = traceEngine('Tempo real', m);
     try {
       const text = await liveSession(
         m,
@@ -115,8 +137,10 @@ export function registerEngines(main: () => BrowserWindow | null) {
         },
         controller.signal,
       );
+      done();
       return { active: true, text };
     } catch (e) {
+      done(errorText(e));
       return { active: true, error: errorText(e) };
     } finally {
       if (realtime === controller) realtime = undefined;
@@ -126,12 +150,22 @@ export function registerEngines(main: () => BrowserWindow | null) {
     store,
     async stt(bytes: ArrayBuffer) {
       const m = store.selected('stt')!;
-      return transcribe(m, await store.key(m), Buffer.from(bytes));
+      const done = traceEngine('STT', m);
+      try {
+        const text = await transcribe(m, await store.key(m), Buffer.from(bytes));
+        done();
+        return text;
+      } catch (e) {
+        done(errorText(e));
+        throw e;
+      }
     },
     async tts(text: string) {
       const m = store.selected('tts')!;
+      const done = traceEngine('TTS', m);
       try {
         const result = await synthesize(m, await store.key(m), text);
+        done();
         return {
           ...result,
           success: true,
@@ -145,6 +179,7 @@ export function registerEngines(main: () => BrowserWindow | null) {
           fallbackUsed: false,
         };
       } catch (e) {
+        done(errorText(e));
         return { success: false, error: errorText(e), fallbackUsed: false };
       }
     },

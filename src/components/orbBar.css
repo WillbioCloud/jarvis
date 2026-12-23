@@ -1,0 +1,112 @@
+#jarvis-orb-bar-root {
+  display: grid;
+  place-items: center;
+  height: 56px;
+  width: 100%;
+  pointer-events: auto;
+  user-select: none;
+}
+.orb-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 320px;
+  height: 44px;
+  padding: 0 8px;
+  cursor: grab;
+  color: #e5e2e1;
+  background: #1c1b1c;
+  border: 1px solid #46464b;
+  border-radius: 9999px;
+  box-shadow: 0 3px 6px #0003;
+  font:
+    14px/21px 'Instrument Sans Variable',
+    sans-serif;
+  transition:
+    width 180ms ease-out,
+    border-color 100ms;
+}
+.orb-pill:active {
+  cursor: grabbing;
+}
+.orb-pill input {
+  min-width: 0;
+  flex: 1;
+  outline: none;
+  background: none;
+}
+.orb-pill input::placeholder {
+  color: #c7c6cb;
+}
+.orb-dock,
+.orb-pill button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  background: #2b2a2a;
+  border: 1px solid #46464b;
+  border-radius: 50%;
+}
+.orb-pill .material-symbols-outlined {
+  font-size: 16px;
+}
+.orb-dock {
+  width: 28px;
+  height: 28px;
+}
+.orb-dock .material-symbols-outlined {
+  font-size: 15px;
+}
+.orb-pill button {
+  cursor: pointer;
+  transition: background-color 100ms;
+}
+.orb-pill button:hover {
+  background: #3a3939;
+}
+.orb-pill:focus-within,
+.orb-pill[data-active='true'] {
+  border-color: #919095;
+}
+.orb-pill[data-active='true'] {
+  width: 256px;
+}
+.orb-pill[data-active='true'] .orb-dock {
+  width: 32px;
+  height: 32px;
+  border: 1px dashed #919095;
+  background: #0e0e0e url('./orbPointer.svg') center/16px 16px no-repeat;
+}
+.orb-info {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.orb-info strong {
+  font:
+    500 13px/16px 'Instrument Sans Variable',
+    sans-serif;
+}
+.orb-info output {
+  font-size: 12px;
+  line-height: 15px;
+  color: #c7c6cb;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.orb-pill[data-active='true'] button {
+  color: #303033;
+  background: #c8c6c9;
+  border: 0;
+}
+.orb-pill[data-active='true'] button:hover {
+  background: #e5e2e1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .orb-pill {
+    transition: none;
+  }
+}

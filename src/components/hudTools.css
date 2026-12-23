@@ -1,0 +1,471 @@
+/* Shared controls in the center panel. Keep syntax highlighting, images and media intact. */
+.hud-stage,
+.hud-bubble,
+.hud-alerts {
+  --color-white: var(--fg);
+  --color-slate-50: var(--fg);
+  --color-slate-100: var(--fg);
+  --color-slate-200: var(--fg);
+  --color-slate-300: var(--muted);
+  --color-slate-400: var(--muted);
+  --color-slate-500: var(--outline);
+  --color-slate-600: var(--line);
+  --color-slate-700: var(--line);
+  --color-slate-800: var(--high);
+  --color-slate-900: var(--low);
+  --color-slate-950: var(--lowest);
+  --font-sans: var(--body);
+  --font-mono: var(--mono);
+  --radius-xl: 8px;
+  --radius-2xl: 12px;
+  --radius-lg: 6px;
+}
+.hud :is(.hud-stage, .hud-bubble, .hud-alerts) :is([class*='border-'], .border, details, fieldset, article) {
+  border-color: var(--line);
+}
+.hud :is(.hud-stage, .hud-bubble, .hud-alerts) :is([class*='shadow-'], [class*='blur-']) {
+  box-shadow: none;
+  backdrop-filter: none;
+  text-shadow: none;
+}
+.hud
+  :is(.hud-stage, .hud-bubble, .hud-alerts, .hud-voice)
+  :is(
+    [class*='text-cyan'],
+    [class*='text-sky'],
+    [class*='text-blue'],
+    [class*='text-violet'],
+    [class*='text-indigo'],
+    [class*='text-amber'],
+    [class*='text-yellow'],
+    [class*='text-emerald'],
+    [class*='text-[#']
+  ) {
+  color: var(--fg);
+}
+.hud
+  :is(.hud-stage, .hud-bubble, .hud-alerts)
+  :is(
+    [class*='bg-cyan'],
+    [class*='bg-sky'],
+    [class*='bg-blue'],
+    [class*='bg-emerald'],
+    [class*='bg-amber'],
+    [class*='bg-[#'],
+    [class*='bg-violet'],
+    [class*='bg-gradient']
+  ) {
+  background: var(--panel);
+}
+.hud :is(.hud-stage, .hud-bubble, .hud-alerts) :is([class*='bg-rose'], [class*='bg-red']) {
+  background: var(--low);
+  color: #ffb4ab;
+}
+.hud
+  :is(.hud-stage, .hud-bubble, .hud-alerts)
+  :is([class*='text-rose'], [class*='text-red'], [role='alert']) {
+  color: #ffb4ab;
+}
+.hud .hud-bubble :is(svg.text-emerald-400, svg.text-green-400) {
+  color: var(--success);
+}
+.hud .hud-steps {
+  background: var(--low);
+  border-color: var(--line);
+}
+.hud .hud-steps > button:hover {
+  background: var(--high);
+}
+.hud .hud-steps > button span {
+  font: 500 12px/14px var(--body);
+}
+.hud .hud-bubble .font-mono.flex {
+  width: fit-content;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: var(--low);
+  color: var(--muted);
+}
+.hud-stage :is(button, select, summary, input, textarea) {
+  font-family: var(--body);
+  letter-spacing: normal;
+}
+.hud-stage :is(button, select, input, textarea) {
+  border-radius: 6px;
+  accent-color: var(--primary);
+}
+.hud .hud-stage :is(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea) {
+  border: 1px solid var(--line);
+  color: var(--fg);
+  background: var(--lowest);
+  font: 400 13px/18px var(--body);
+  min-width: 0;
+}
+.hud-stage ::placeholder {
+  color: var(--muted);
+}
+.hud-stage input:focus,
+.hud-stage textarea:focus {
+  border-color: var(--outline);
+}
+.hud .hud-stage button:enabled:hover,
+.hud .hud-stage button[aria-pressed='true'] {
+  background: var(--high);
+  color: var(--fg);
+}
+.hud .hud-stage button.tool-primary {
+  background: var(--primary);
+  color: #303033;
+  font-weight: 500;
+  border-color: transparent;
+}
+.hud .hud-stage button.tool-primary:enabled:hover {
+  color: #303033;
+  background: var(--fg);
+}
+.hud-stage > .hud-memory {
+  padding: 16px;
+  gap: 12px;
+  line-height: 18px;
+}
+.hud-stage > .hud-memory > div:first-child {
+  border: 0;
+  padding: 0;
+  gap: 12px;
+}
+.hud .hud-memory [aria-label='Vault ativo'] {
+  background: var(--low);
+  font-weight: 500;
+  padding: 5px 12px;
+}
+.hud .hud-memory [aria-label='Vault ativo'] + span {
+  font: 500 12px/16px var(--mono);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.hud .hud-memory nav[aria-label] {
+  border: 1px solid var(--line);
+  background: var(--lowest);
+  border-radius: 8px;
+  padding: 4px;
+  gap: 4px;
+}
+.hud .hud-memory nav[aria-label='Seções de configurações'] {
+  background: var(--low);
+  align-self: flex-start;
+}
+.hud .hud-memory nav[aria-label] button {
+  padding: 4px 12px;
+  border: 0;
+  font: 500 13px/18px var(--body);
+  background: transparent;
+  color: var(--muted);
+}
+.hud .hud-memory nav[aria-label='Modelos'] button {
+  font-size: 12px;
+  line-height: 14px;
+}
+.hud .hud-memory nav[aria-label] button:is(:hover, [aria-pressed='true']) {
+  background: var(--high);
+  color: var(--fg);
+}
+.hud-memory :is(article, fieldset, details, .rounded-xl.border) {
+  border-radius: 8px;
+  background: var(--low);
+}
+.hud-memory details > summary {
+  list-style: none;
+}
+.hud-memory details > summary:before {
+  content: '▸ ';
+  color: var(--muted);
+}
+.hud-memory details[open] > summary:before {
+  content: '▾ ';
+}
+.hud-memory [aria-label='Provedores'] {
+  display: grid;
+  gap: 12px;
+}
+.hud-memory [aria-label='Provedores'] > * {
+  margin: 0;
+  min-width: 0;
+}
+.hud-memory [aria-label='Provedores'] h3 {
+  font: 600 14px/20px var(--body);
+}
+.hud-memory [aria-label='Provedores'] .tool-primary {
+  font: 500 12px/14px var(--body);
+  padding: 4px 12px;
+}
+.hud-memory input[type='search'] {
+  margin: 0;
+}
+.hud .provider-list {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--low);
+}
+.hud .provider-list button {
+  padding: 8px 12px;
+  border-radius: 0;
+  gap: 12px;
+}
+.hud .provider-list button + button {
+  border-top: 1px solid var(--line);
+}
+.hud .provider-list button svg {
+  color: var(--muted);
+}
+.hud .provider-list strong {
+  font: 500 13px/18px var(--body);
+}
+.hud .provider-list strong + span {
+  font: 400 12px/16px var(--body);
+}
+.hud .provider-list .tabular-nums {
+  font: 500 12px/16px var(--mono);
+}
+.hud-memory :is([class*='text-[10px]'], [class*='text-[11px]']) {
+  font-size: 12px;
+  line-height: 16px;
+}
+.hud .hud-stage .memory-map {
+  padding: 16px;
+  gap: 12px;
+  font-family: var(--body);
+  background: var(--surface);
+}
+.graph-toolbar {
+  max-height: 48%;
+  flex: none;
+  overflow: auto;
+}
+.graph-heading,
+.tool-heading,
+.agenda-filters,
+.map-filters,
+.tool-form > div,
+.agenda-view article :is(header, time) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.graph-heading,
+.tool-heading {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.hud .graph-heading button,
+.map-filters button,
+.agenda-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font: 500 12px/16px var(--body);
+}
+.graph-heading label {
+  position: relative;
+  margin-left: auto;
+  max-width: 152px;
+}
+.graph-heading label svg {
+  position: absolute;
+  left: 9px;
+  top: 7px;
+  color: var(--muted);
+}
+.graph-heading input {
+  padding: 4px 6px 4px 30px;
+  width: 100%;
+}
+.map-ready {
+  font-size: 12px;
+  color: var(--muted);
+}
+.map-ready:before {
+  content: '';
+  display: inline-block;
+  background: var(--success);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+.map-filters {
+  margin-top: 12px;
+  gap: 4px;
+}
+.map-filters button,
+.agenda-filters button {
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+.hud .map-filters button,
+.hud .agenda-filters button[aria-pressed='true'] {
+  border-color: var(--line);
+  background: var(--low);
+}
+.map-canvas {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--lowest);
+}
+.map-canvas canvas ~ div {
+  max-width: 100%;
+}
+.memory-map > div.grid {
+  overflow: auto;
+  max-height: 30%;
+}
+.hud .hud-stage :is(.tool-heading, .tool-form) button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.tool-heading .tool-primary {
+  margin-left: auto;
+}
+.tool-heading .material-symbols-outlined {
+  font-size: 18px;
+}
+.tool-form {
+  flex: none;
+  padding: 12px;
+  display: grid;
+  gap: 8px;
+  background: var(--low);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 75%;
+  overflow: auto;
+}
+.tool-form :is(input, textarea, select) {
+  padding: 8px 12px;
+}
+.tool-form > div {
+  justify-content: end;
+}
+.agenda-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow: auto;
+  padding: 16px;
+}
+.agenda-view article {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--low);
+}
+.agenda-view article div {
+  flex: 1;
+}
+.agenda-view article strong {
+  font-weight: 600;
+}
+.agenda-view article p,
+.agenda-view > p {
+  color: var(--muted);
+  font-size: 12px;
+}
+.agenda-view article time {
+  font: 500 12px/16px var(--mono);
+  color: var(--muted);
+  margin-top: 6px;
+}
+.agenda-view article button {
+  padding: 4px;
+}
+.hud-notes > div {
+  background: var(--surface);
+  font: 14px/21px var(--body);
+}
+.hud-notes .tool-heading {
+  padding: 12px 16px;
+}
+.hud-notes .tool-form {
+  margin: 8px 16px;
+}
+.notes-list {
+  width: 216px;
+  padding: 8px;
+  background: var(--lowest);
+}
+.notes-list [role='button'] {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px;
+  margin-bottom: 4px;
+}
+.notes-list [role='button']:is(:hover, [aria-pressed='true']) {
+  background: var(--high);
+  border-color: var(--line);
+}
+.notes-list svg {
+  display: none;
+}
+.notes-list span {
+  font: 500 13px/18px var(--body);
+}
+.notes-list .truncate,
+.hud-notes [class*='text-[9px]'] {
+  font-size: 12px;
+  line-height: 16px;
+}
+.notes-list time {
+  display: block;
+  margin-top: 4px;
+  font: 500 12px/16px var(--mono);
+  color: var(--muted);
+}
+.hud-notes .leading-relaxed {
+  font: 14px/21px var(--body);
+}
+@container (max-width:520px) {
+  .hud-stage > .hud-memory,
+  .hud .hud-stage .memory-map,
+  .agenda-view {
+    padding: 8px;
+  }
+  .hud .hud-memory nav[aria-label] button {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+  .hud .provider-list button {
+    padding: 8px;
+    gap: 6px;
+  }
+  .hud .tool-heading {
+    gap: 5px;
+    padding: 8px;
+  }
+  .tool-heading .count-chip {
+    display: none;
+  }
+  .notes-list {
+    width: 35%;
+    padding: 4px;
+  }
+  .hud .tool-heading button {
+    font-size: 12px;
+    padding: 4px 6px;
+  }
+  .hud-memory > div > div.flex:not(.flex-col) {
+    flex-wrap: wrap;
+  }
+  .hud-memory > div > div.flex:not(.flex-col) > * {
+    max-width: 100%;
+  }
+  .graph-heading label {
+    margin-left: 0;
+  }
+}

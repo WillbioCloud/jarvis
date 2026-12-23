@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { ToolForm } from './HudTools';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { X, Trash2, FileText, Utensils, BookOpen, File } from 'lucide-react';
@@ -23,6 +24,7 @@ const KIND_COLOR: Record<string, string> = {
 };
 
 export const NotesEditor: React.FC<NotesEditorProps> = ({ mode = 'panel', onClose }) => {
+  const [creating,setCreating]=useState(false);
   const [notes, setNotes] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -30,7 +32,7 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ mode = 'panel', onClos
     const list = await window.electronAPI?.notesList?.();
     if (Array.isArray(list)) {
       setNotes(list);
-      if (!selectedId && list.length > 0) setSelectedId(list[0].id);
+      setSelectedId(current=>current || list[0]?.id || null);
     }
   };
 
@@ -38,14 +40,15 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ mode = 'panel', onClos
     refresh();
     const cleanup = window.electronAPI?.onNotesUpdated?.((list) => {
       setNotes(list);
-      if (!selectedId && list.length > 0) setSelectedId(list[0].id);
+      setSelectedId(current=>list.some(n=>n.id===current)?current:list[0]?.id||null);
     });
     return () => { cleanup?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleDelete = async (id: string) => {
-    await window.electronAPI?.notesDelete?.(id);
+    const result=await window.electronAPI?.notesDelete?.(id);
+    if(!result?.success)return;
     const remaining = notes.filter((n) => n.id !== id);
     setNotes(remaining);
     if (selectedId === id) setSelectedId(remaining[0]?.id || null);
@@ -60,26 +63,16 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ mode = 'panel', onClos
 
   return (
     <div className="flex-1 flex flex-col h-full bg-slate-950/95 font-mono text-xs overflow-hidden">
-      {/* Header */}
-      <div className="shrink-0 p-3 border-b border-cyan-500/20 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <FileText className="w-4 h-4 text-cyan-400" />
-          <span className="font-bold text-cyan-300 uppercase tracking-widest text-[10px]">
-            BLOCO DE NOTAS
-          </span>
-          <span className="text-[10px] text-slate-500">({notes.length})</span>
-        </div>
-        <button
-          onClick={closeHandler}
-          className="text-slate-400 hover:text-white p-1 cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
+      <div className="tool-heading">
+        <span className="material-symbols-outlined" aria-hidden="true">edit_note</span>
+        <h1>Bloco de notas</h1><span className="count-chip">{notes.length} {notes.length===1?'nota':'notas'}</span>
+        <button className="tool-primary" onClick={()=>setCreating(true)}>＋ Nova nota</button>
+        <button title="Fechar bloco de notas" onClick={closeHandler}><X size={16}/></button>
       </div>
-
+      {creating && <ToolForm kind="note" close={()=>setCreating(false)} saved={id=>{setSelectedId(id);void refresh();}}/>}
       <div className="flex-1 flex overflow-hidden min-h-0">
         {/* Lista */}
-        <div className="w-[140px] shrink-0 border-r border-slate-800 overflow-y-auto bg-slate-950/60">
+        <div className="notes-list w-[140px] shrink-0 border-r border-slate-800 overflow-y-auto bg-slate-950/60">
           {notes.length === 0 && (
             <div className="p-3 text-center text-slate-500 text-[10px]">
               Nenhuma nota.
@@ -91,6 +84,8 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ mode = 'panel', onClos
             return (
               <div
                 key={n.id}
+                role="button" tabIndex={0} aria-pressed={isActive}
+                onKeyDown={e=>{if(e.key==='Enter'||e.key===' ')setSelectedId(n.id)}}
                 onClick={() => setSelectedId(n.id)}
                 className={`p-2 border-b border-slate-800/60 cursor-pointer transition-colors group ${
                   isActive ? 'bg-cyan-500/10 border-l-2 border-l-cyan-400' : 'hover:bg-slate-900/60'
@@ -103,8 +98,9 @@ export const NotesEditor: React.FC<NotesEditorProps> = ({ mode = 'panel', onClos
                   </span>
                 </div>
                 <div className="text-[9px] text-slate-500 truncate">
-                  {n.content.slice(0, 40).replace(/\n/g, ' ')}
+                  {n.content.slice(0, 80).replace(/\n/g, ' ')}
                 </div>
+                <time>{n.kind} · {new Date(n.createdAt).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})}</time>
               </div>
             );
           })}

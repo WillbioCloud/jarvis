@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { Trash2, Pencil, CheckCircle2, CircleAlert, LoaderCircle, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import {
   capabilities,
-  defaults,
+  connectionId,
+  providerName,
+  type Engine,
   isLocal,
   localEmbeds,
-  providers,
   resolve,
   roles,
   supports,
@@ -13,17 +15,12 @@ import {
   type Catalog,
   type Draft,
   type EngineCommand,
-  type Provider,
   type Role,
 } from '../../electron/engines/schema';
 
-const field =
-  'block w-full min-w-0 mt-1 rounded-lg border border-white/15 bg-slate-950 px-2 py-1.5 text-white disabled:opacity-50';
-const btn =
-  'rounded-lg border border-cyan-400/30 px-2.5 py-1.5 text-cyan-100 hover:bg-cyan-400/10 disabled:opacity-50';
+import { ProviderDirectory, field, btn } from './ProviderDirectory';
 const card = 'rounded-xl border border-white/10 bg-slate-950/50 p-3 space-y-2';
 const names = Object.keys(roles) as Role[];
-const blank: Draft = { id: '', name: '', provider: 'local', base: defaults.local, model: '', caps: ['text'] };
 const available = (c: Catalog, r: Role, other: Role) => {
   if (other === r || !c.choices[other]) return false;
   try {
@@ -36,15 +33,51 @@ function toggle<T>(list: T[], v: T) {
   return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
 }
 
-import { cheaperLive, type CheaperModel } from '../../electron/engines/schema';
-export function EnginePanel() {
+function previousModels() {
+  try {
+    const {
+      router: planner,
+      fast,
+      heavy,
+      consolidator,
+    } = JSON.parse(localStorage.getItem('jarvis.models') || '{}');
+    return { planner, fast, heavy, consolidator };
+  } catch {
+    return {};
+  }
+}
+export function EnginePanel({
+  advanced = false,
+  profileVersion = 0,
+  children,
+}: {
+  advanced?: boolean;
+  profileVersion?: number;
+  children?: React.ReactNode;
+}) {
+  const [search, setSearch] = useState('');
+  const [system, setSystem] =
+    useState<Awaited<ReturnType<NonNullable<NonNullable<typeof window.electronAPI>['engineDefaults']>>>>();
   const [catalog, setCatalog] = useState<Catalog>();
   const [draft, setDraft] = useState<Draft>();
   const [status, setStatus] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [detail, setDetail] = useState('');
+  const [websocketId, setWebsocketId] = useState('');
   const [testingLive, setTestingLive] = useState(false);
-  const [listed, setListed] = useState<CheaperModel[]>([]);
+  const [page, setPage] = useState('Provedores');
+  const [focusModel, setFocusModel] = useState('');
+  const activeRow = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    if (focusModel && !draft) activeRow.current?.scrollIntoView({ block: 'center' });
+  }, [focusModel, draft]);
   const [busy, setBusy] = useState(false);
   const [tests, setTests] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (advanced || !status || failed || busy || detail) return;
+    const timer = setTimeout(() => setStatus(''), 3500);
+    return () => clearTimeout(timer);
+  }, [advanced, status, failed, busy, detail]);
   async function run(command: EngineCommand) {
     setTestingLive(
       command.op === 'test' &&
@@ -52,21 +85,48 @@ export function EnginePanel() {
         catalog?.models.find((m) => m.id === command.id)?.provider === 'cheaper',
     );
     setBusy(true);
-    setStatus(command.op === 'pull' ? 'Baixando no Ollama…' : command.op === 'read' ? '' : 'Aguarde…');
+    setFailed(false);
+    setDetail('');
+    const tested = command.op === 'test' ? catalog?.models.find((m) => m.id === command.id) : undefined;
+    setStatus(
+      command.op === 'test'
+        ? 'Testando modelo…'
+        : command.op === 'assign'
+          ? 'Salvando escolha…'
+          : command.op === 'pull'
+            ? 'Baixando no Ollama…'
+            : ['read', 'migrate'].includes(command.op)
+              ? ''
+              : 'Aguarde…',
+    );
     try {
       const result = await window.electronAPI?.engineCommand?.(command);
       if (!result) throw Error();
-      if (result.listed) {
-        setListed(result.listed);
-        const selected = result.listed.find((m) => m.id === draft?.model) || result.listed.find(cheaperLive);
-        if (selected) choose(selected);
-      }
       setCatalog(result.catalog);
-      setStatus(
-        result.error || result.message || (result.listed ? result.listed.length + ' modelos no catálogo.' : ''),
-      );
-      if (!result.error && command.op === 'save') setDraft(undefined);
+      setFailed(!!result.error);
+      const changed =
+        command.op === 'assign' ? names.find((r) => catalog?.choices[r] !== command.choices[r]) : undefined;
+      if (tested) setDetail(providerName(result.catalog, tested) + ' · ' + tested.model);
+      const message =
+        command.op === 'migrate'
+          ? ''
+          : changed
+            ? roles[changed] + ' · Escolha salva'
+            : command.op === 'save'
+              ? command.draft.id
+                ? 'Modelo atualizado'
+                : 'Modelo adicionado'
+              : command.op === 'remove'
+                ? 'Modelo removido'
+                : result.message;
+      setStatus(result.error || message || '');
+      if (!result.error && command.op === 'save') {
+        setSearch('');
+        setFocusModel(command.draft.id || result.catalog.models.at(-1)?.id || '');
+        setDraft(undefined);
+      }
     } catch {
+      setFailed(true);
       setStatus('Não consegui acessar os motores.');
     } finally {
       setTestingLive(false);
@@ -74,10 +134,17 @@ export function EnginePanel() {
     }
   }
   useEffect(() => {
-    void run({ op: 'read' });
+    if (!advanced)
+      void window.electronAPI
+        ?.engineDefaults?.()
+        .then(setSystem)
+        .catch(() => {});
+  }, [advanced, profileVersion]);
+  useEffect(() => {
+    void run(advanced ? { op: 'read' } : { op: 'migrate', previous: previousModels() });
     return window.electronAPI?.onEnginesChanged?.(setCatalog);
   }, []);
-  if (!catalog) return <p role="status">{status || 'Carregando motores…'}</p>;
+  if (!catalog) return <p role="status">{status || 'Carregando modelos…'}</p>;
   const { models, choices } = catalog;
   function assign(role: Role, value: string) {
     const next = { ...choices };
@@ -102,169 +169,351 @@ export function EnginePanel() {
       }
       void run({ op: 'assign', choices: next, approve });
     } catch {
+      setFailed(true);
+      setDetail('');
       setStatus('Desvincule primeiro a função que herda essa seleção.');
     }
   }
   const update = (patch: Partial<Draft>) => setDraft({ ...draft!, ...patch });
-  function choose(m: CheaperModel) {
-    const live = cheaperLive(m);
-    update({
-      model: m.id,
-      name: !draft?.name || draft.name === draft.model ? m.id : draft.name,
-      caps: live ? ['audio'] : m.tools ? ['text', 'tools'] : ['text'],
-      audio: live ? ['realtime'] : undefined,
-    });
-  }
   const ci = draft?.provider === 'cheaper';
   const saved = models.find((m) => m.id === draft?.id);
+  const connection = catalog.connections?.find((p) => draft && connectionId(p) === connectionId(draft));
   const live = !!choices.realtime;
+  const configured = !!(choices.planner || choices.fast || choices.heavy);
+  const liveModel = resolve(catalog, 'realtime');
+  const unavailableLive = models.filter((m) => m.audio?.includes('realtime') && !supports(m, 'realtime'));
+  const websocketModels = unavailableLive.filter((m) => m.provider === 'cheaper');
+  const websocketModel = websocketModels.find((m) => m.id === websocketId);
+  const paidRoles = names.filter((r) => {
+    const m = resolve(catalog, r);
+    return m && !isLocal(m) && !m.model.endsWith(':free') && !(live && (r === 'tts' || r === 'stt'));
+  });
+
+  function voiceLabel(role: 'stt' | 'tts') {
+    if (role === 'tts')
+      return choices.tts === 'builtin' ? 'Local · Pocket TTS' : system?.profiles || 'Perfil de voz';
+    if (choices.stt === 'groq') return system?.groq || 'Groq';
+    if (choices.stt === 'cloudflare') return 'Cloudflare · whisper-large-v3-turbo';
+    return 'Local · Whisper';
+  }
+  function current(role: Role) {
+    if (role === 'embedding') return 'Apenas palavras';
+    if (role === 'realtime' || role === 'verifier') return 'Desligado';
+    if (configured) return 'Sem modelo';
+    const old = catalog?.previous?.[role];
+    if (old)
+      return (old.startsWith('nim:') ? 'NVIDIA' : 'OpenRouter') + ' · ' + old.replace(/^(nim|openrouter):/, '');
+    return system?.[role] || 'Sem modelo';
+  }
+  function editModel(d: Draft) {
+    setDraft(d);
+    setStatus('');
+  }
+  const filtered = models.filter((m) =>
+    [m.name, m.model, providerName(catalog, m), ...m.caps.map((k) => capabilities[k])]
+      .join(' ')
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  );
+  const renderModel = (m: Engine) => {
+    const provider = catalog.connections?.find((p) => connectionId(p) === connectionId(m));
+    const kinds = [
+      ...m.caps.filter((k) => k !== 'audio'),
+      ...(m.audio || []).filter((k) => supports(m, k) || (m.provider === 'cheaper' && k === 'realtime')),
+    ];
+    const cap = kinds.find((k) => k === tests[m.id]) || kinds[0];
+    return (
+      <fieldset
+        key={m.id}
+        ref={m.id === focusModel ? activeRow : null}
+        className={card + ' min-w-0 ' + (m.id === focusModel ? 'ring-1 ring-cyan-400/40' : '')}
+        disabled={busy}
+      >
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-1 items-start">
+          <div>
+            <h4 className="font-semibold text-white break-all">{m.name}</h4>
+            {m.model !== m.name && <p className="text-slate-400 break-all">{m.model}</p>}
+            <p className="text-slate-400">
+              {page === 'Salvos' && providerName(catalog, m) + ' · '}
+              {m.hasKey
+                ? 'Chave própria'
+                : provider?.hasKey || provider?.environment
+                  ? 'Chave do provedor'
+                  : isLocal(m)
+                    ? 'Local'
+                    : 'Sem chave'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="p-2 hover:text-cyan-200"
+            title="Editar modelo"
+            aria-label={'Editar ' + m.name}
+            onClick={() => editModel(m)}
+          >
+            <Pencil size={15} />
+          </button>
+          <button
+            type="button"
+            className="p-2 hover:text-amber-200"
+            title="Remover modelo"
+            aria-label={'Remover ' + m.name}
+            onClick={() => {
+              if (window.confirm('Remover ' + m.name + (m.hasKey ? ' e sua chave própria?' : '?')))
+                void run({ op: 'remove', id: m.id });
+            }}
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+        {!isLocal(m) && (
+          <p className="text-amber-200 text-[11px]">
+            {m.model.endsWith(':free') ? warning(m) : 'API sujeita a cobrança e limites.'}
+          </p>
+        )}
+        {m.audio?.includes('realtime') && !supports(m, 'realtime') && (
+          <p>
+            {m.provider === 'cheaper'
+              ? 'Teste WebSocket por texto · reserva de US$ ' +
+                m.maxSessionUsd?.toFixed(2) +
+                ' por sessão. Microfone e delegação indisponíveis.'
+              : 'Tempo real indisponível. ID ou protocolo não confirmado.'}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {cap && (
+            <>
+              <select
+                aria-label={'Capacidade de ' + m.name}
+                className="rounded-lg border border-white/15 px-1 py-1.5 bg-slate-950 max-w-full min-w-0"
+                value={cap}
+                onChange={(e) => setTests({ ...tests, [m.id]: e.target.value })}
+              >
+                {kinds.map((k) => (
+                  <option key={k} value={k}>
+                    {k in capabilities ? capabilities[k as Cap] : roles[k as Role]}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className={btn}
+                onClick={() => {
+                  if (
+                    isLocal(m) ||
+                    window.confirm(
+                      'Testar ' + m.model + ' em ' + m.base + '? O provedor pode cobrar por esta solicitação.',
+                    )
+                  )
+                    void run({ op: 'test', id: m.id, cap });
+                }}
+              >
+                Testar modelo
+              </button>
+            </>
+          )}
+          {m.provider === 'ollama' && Object.values(localEmbeds).includes(m.model) && (
+            <button type="button" className={btn} onClick={() => run({ op: 'pull', id: m.id })}>
+              Baixar no Ollama
+            </button>
+          )}
+        </div>
+      </fieldset>
+    );
+  };
+  if (advanced)
+    return (
+      <div className="text-xs text-slate-300 space-y-2">
+        {status && (
+          <p role="status" className="whitespace-pre-line">
+            {status}
+          </p>
+        )}
+        <div className={card}>
+          <h3 className="text-sm font-semibold text-white">Comparação em português</h3>
+          <p>
+            Baixe os dois modelos locais pelo catálogo. O Nemotron local é uma quantização da comunidade. O teste
+            usa frases de exemplo e estima a RAM dos modelos na CPU. Não altera a seleção.
+          </p>
+          <button type="button" disabled={busy} className={btn} onClick={() => run({ op: 'compare' })}>
+            Comparar locais
+          </button>
+          <p className="text-amber-200">
+            O endpoint gratuito tem limites e o provedor registra o conteúdo. A comparação externa usa apenas
+            exemplos sintéticos. Ao trocar o modelo, o índice é recriado. Se ele falhar ou demorar, a busca
+            continua por palavras.
+          </p>
+          <button type="button" disabled={busy} className={btn} onClick={() => run({ op: 'compatibility' })}>
+            Comparar vetores Nemotron local e gratuito
+          </button>
+        </div>
+      </div>
+    );
   return (
     <div className="space-y-3 text-xs text-slate-300 break-words">
-      <p
-        role="status"
-        className="sticky top-0 z-10 bg-slate-950 text-cyan-100 whitespace-pre-line empty:hidden rounded-lg p-2"
-      >
-        {status}
-      </p>
+      {status && (
+        <div
+          role="status"
+          style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0,1fr) auto' }}
+          className={
+            'sticky top-0 z-10 gap-2 items-center rounded-lg px-2 py-1.5 bg-slate-950 border ' +
+            (failed ? 'text-amber-200 border-amber-300/25' : 'text-cyan-100 border-cyan-400/20')
+          }
+        >
+          {busy ? (
+            <LoaderCircle size={15} className="animate-spin" />
+          ) : failed ? (
+            <CircleAlert size={15} />
+          ) : (
+            <CheckCircle2 size={15} />
+          )}
+          <div className="min-w-0">
+            {status}
+            {detail && (
+              <details>
+                <summary className="text-slate-400 cursor-pointer">Detalhes</summary>
+                <span className="break-all">{detail}</span>
+              </details>
+            )}
+          </div>
+          {!busy && (
+            <button
+              type="button"
+              className="p-1 hover:text-white"
+              aria-label="Dispensar aviso"
+              onClick={() => setStatus('')}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
       {testingLive && (
         <button type="button" className={btn} onClick={() => window.electronAPI?.cancelEngineLive?.()}>
           Encerrar sessão
         </button>
       )}
-      {draft ? (
-        <fieldset className={card} disabled={busy}>
-          <h3 className="text-sm font-semibold text-white">{draft.id ? 'Editar modelo' : 'Adicionar modelo'}</h3>
-          <label className="block">
-            Nome
-            <input className={field} value={draft.name} onChange={(e) => update({ name: e.target.value })} />
-          </label>
-          <label className="block">
-            Provedor
-            <select
-              className={field}
-              value={draft.provider}
-              onChange={(e) => {
-                const provider = e.target.value as Provider;
-                setListed([]);
-                update({
-                  provider,
-                  base: defaults[provider],
-                  key: '',
-                  model: '',
-                  caps: ['text'],
-                  audio: undefined,
-                  maxSessionUsd: 0.1,
-                });
+      {!draft && (
+        <nav
+          style={{ display: 'grid' }}
+          className="grid-cols-3 rounded-lg bg-slate-950/70 p-1 gap-1"
+          aria-label="Modelos"
+        >
+          {['Provedores', 'Salvos', 'Por função'].map((n) => (
+            <button
+              type="button"
+              key={n}
+              disabled={busy}
+              className={
+                page === n
+                  ? 'rounded-md py-2 bg-cyan-400/15 text-cyan-100 font-semibold'
+                  : 'rounded-md py-2 text-slate-300 hover:bg-white/5'
+              }
+              aria-pressed={page === n}
+              onClick={() => {
+                setStatus('');
+                setPage(n);
               }}
             >
-              {Object.entries(providers).map(([v, n]) => (
-                <option key={v} value={v}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
-          {ci ? (
-            <div className="space-y-2">
-              <button type="button" className={btn} onClick={() => run({ op: 'cheaper-list', draft })}>
-                Listar modelos com a chave
-              </button>
-              <label className="block">
-                ID do modelo
-                <select
-                  className={field}
-                  value={draft.model}
-                  onChange={(e) => {
-                    const row = listed.find((m) => m.id === e.target.value);
-                    if (row) choose(row);
-                  }}
-                >
-                  <option value={listed.length ? '' : draft.model}>
-                    {listed.length ? 'Escolha um modelo' : draft.model || 'Informe a chave e liste os modelos'}
-                  </option>
-                  {listed.map((m) => (
-                    <option
-                      key={m.id}
-                      value={m.id}
-                      disabled={!cheaperLive(m) && !m.endpoints.includes('/v1/chat/completions')}
-                    >
-                      {m.id} ·{' '}
-                      {cheaperLive(m)
-                        ? 'Tempo real'
-                        : m.tools
-                          ? 'Texto e ferramentas'
-                          : m.endpoints.includes('/v1/chat/completions')
-                            ? 'Texto'
-                            : 'Indisponível'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {draft.audio?.includes('realtime') && (
-                <>
-                  <label className="block">
-                    Limite por sessão em USD
-                    <input
-                      className={field}
-                      type="number"
-                      min="0.01"
-                      max="25"
-                      step="0.01"
-                      value={draft.maxSessionUsd ?? 0.1}
-                      onChange={(e) => update({ maxSessionUsd: Number(e.target.value) })}
-                    />
-                  </label>
-                  <p>
-                    O provedor reserva o limite ao conectar. A sessão termina ao esgotar o saldo reservado ou após
-                    cerca de 13 minutos. Teste por texto disponível. Microfone e delegação sem protocolo
-                    confirmado.
-                  </p>
-                </>
-              )}
-            </div>
-          ) : (
-            <label className="block">
-              ID do modelo
-              <input
-                className={field}
-                value={draft.model}
-                onChange={(e) => update({ model: e.target.value.trim() })}
-              />
-            </label>
-          )}
+              {n}
+              {n === 'Salvos' ? ' (' + models.length + ')' : ''}
+            </button>
+          ))}
+        </nav>
+      )}
+      {page === 'Provedores' && (
+        <div hidden={!!draft}>
+          <ProviderDirectory
+            catalog={catalog}
+            clearStatus={() => setStatus('')}
+            refresh={setCatalog}
+            busy={busy}
+            edit={editModel}
+            saved={renderModel}
+          />
+        </div>
+      )}
+      {draft ? (
+        <fieldset className={card + ' min-w-0'} disabled={busy}>
+          <h3 className="text-sm font-semibold text-white">{draft.id ? 'Editar modelo' : 'Adicionar modelo'}</h3>
+          <p className="text-cyan-200 break-all">
+            {connection?.name} · {draft.base}
+          </p>
           <label className="block">
-            URL base
+            Nome
+            <input
+              autoFocus
+              maxLength={100}
+              className={field}
+              value={draft.name}
+              onChange={(e) => update({ name: e.target.value })}
+            />
+          </label>
+          <label className="block">
+            ID do modelo
             <input
               className={field}
               readOnly={ci}
-              value={draft.base}
-              onChange={(e) => update({ base: e.target.value, key: '' })}
+              value={draft.model}
+              onChange={(e) => update({ model: e.target.value.trim() })}
             />
           </label>
-          <label className="block">
-            Chave
-            <input
-              type="password"
-              autoComplete="new-password"
-              className={field}
-              value={draft.key || ''}
-              placeholder={
-                saved?.hasKey && saved.base === draft.base ? 'Protegida · em branco para manter' : 'Chave da API'
-              }
-              onChange={(e) => update({ key: e.target.value, clearKey: false })}
-            />
-          </label>
-          {saved?.hasKey && (
-            <label className="block">
-              <input
-                type="checkbox"
-                checked={!!draft.clearKey}
-                onChange={(e) => update({ clearKey: e.target.checked, key: '' })}
-              />{' '}
-              Apagar chave salva. Alterar o endereço ou provedor também a remove.
-            </label>
+          {ci && draft.audio?.includes('realtime') && (
+            <>
+              <label className="block">
+                Limite por sessão em USD
+                <input
+                  className={field}
+                  type="number"
+                  min="0.01"
+                  max="25"
+                  step="0.01"
+                  value={draft.maxSessionUsd ?? 0.1}
+                  onChange={(e) => update({ maxSessionUsd: Number(e.target.value) })}
+                />
+              </label>
+              <p>
+                O provedor reserva o limite ao conectar. A sessão termina ao esgotar o saldo reservado ou após
+                cerca de 13 minutos. Teste por texto disponível. Microfone e delegação sem protocolo confirmado.
+              </p>
+            </>
           )}
-          <p>Capacidades</p>
+          <details open={!!saved?.hasKey}>
+            <summary className="cursor-pointer text-cyan-200">
+              {saved?.hasKey
+                ? 'Chave própria salva'
+                : connection?.hasKey || connection?.environment
+                  ? 'Usando a chave do provedor'
+                  : 'Chave própria opcional'}
+            </summary>
+            <label className="block">
+              Chave apenas para este modelo
+              <input
+                type="password"
+                autoComplete="new-password"
+                className={field}
+                value={draft.key || ''}
+                placeholder={
+                  saved?.hasKey && saved.base === draft.base ? 'Protegida · em branco para manter' : 'Chave da API'
+                }
+                onChange={(e) => update({ key: e.target.value, clearKey: false })}
+              />
+            </label>
+            {saved?.hasKey && (
+              <label className="block">
+                <input
+                  type="checkbox"
+                  checked={!!draft.clearKey}
+                  onChange={(e) => update({ clearKey: e.target.checked, key: '' })}
+                />{' '}
+                Remover chave própria e usar a do provedor, se houver.
+              </label>
+            )}
+          </details>
+          <p>Confira as capacidades antes de salvar. Para o planejador, marque texto e ferramentas.</p>
+          {!draft.caps.length && (
+            <p className="text-amber-200">Selecione pelo menos uma capacidade para salvar.</p>
+          )}
           <div className="flex flex-wrap gap-3">
             {(Object.keys(capabilities) as Cap[]).map((k) => (
               <label key={k}>
@@ -305,67 +554,116 @@ export function EnginePanel() {
               )}
             </>
           )}
+          {draft.caps.includes('text') && (
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,160px),1fr))] gap-2">
+              <label>
+                Contexto informado (tokens)
+                <input
+                  type="number"
+                  min="1"
+                  className={field}
+                  placeholder="Não informado"
+                  value={draft.contextWindow ?? ''}
+                  onChange={(e) => update({ contextWindow: e.target.value ? Number(e.target.value) : undefined })}
+                />
+              </label>
+              <label>
+                Limite de saída (tokens)
+                <input
+                  type="number"
+                  min="1"
+                  className={field}
+                  placeholder="Padrão da função"
+                  value={draft.maxOutput ?? ''}
+                  onChange={(e) => update({ maxOutput: e.target.value ? Number(e.target.value) : undefined })}
+                />
+              </label>
+            </div>
+          )}
           <p className="text-amber-200">{warning({ ...draft, hasKey: false })}</p>
           <div className="flex gap-2">
-            <button type="button" className={btn} onClick={() => run({ op: 'save', draft })}>
+            <button
+              type="button"
+              className={btn}
+              disabled={!draft.model || !draft.caps.length}
+              onClick={() =>
+                run({ op: 'save', draft: { ...draft, name: draft.name.trim() || draft.model.slice(0, 100) } })
+              }
+            >
               Salvar
             </button>
-            <button type="button" className={btn} onClick={() => setDraft(undefined)}>
+            <button
+              type="button"
+              className={btn}
+              onClick={() => {
+                setDraft(undefined);
+                setStatus('');
+              }}
+            >
               Cancelar
             </button>
           </div>
         </fieldset>
-      ) : (
+      ) : page === 'Por função' ? (
         <>
           <fieldset className={card} disabled={busy}>
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-white">Modelos por função</h3>
-              <button
-                className={btn}
-                type="button"
-                onClick={() => {
-                  setListed([]);
-                  setDraft(blank);
-                }}
-              >
-                + Adicionar modelo
-              </button>
-            </div>
+            <h3 className="text-sm font-semibold text-white">Modelos por função</h3>
             <p>
-              As seleções valem na próxima solicitação. O planejador precisa de texto e ferramentas. Configure
-              também a resposta rápida ou escolha herdar.
+              Cada escolha é salva automaticamente e vale na próxima solicitação. O planejador precisa de texto e
+              ferramentas.
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-2">
               {names.map((r) => {
                 const m = resolve(catalog, r);
                 return (
                   <label key={r} className="min-w-0">
-                    {roles[r]}
+                    <span className="flex items-center justify-between gap-1">
+                      {roles[r]}
+                      <small className={choices[r] ? 'text-cyan-200' : 'text-slate-400'}>
+                        {choices[r] ? 'Salvo' : catalog.previous?.[r] ? 'Migrado' : 'Padrão'}
+                      </small>
+                    </span>
                     <select
                       className={field}
-                      value={choices[r] || ''}
+                      value={choices[r] || (r === 'stt' ? 'builtin' : r === 'tts' ? 'profiles' : '')}
                       disabled={live && (r === 'stt' || r === 'tts')}
                       onChange={(e) => assign(r, e.target.value)}
                     >
-                      <option value="">
-                        {r === 'embedding'
-                          ? 'Apenas palavras'
-                          : r === 'realtime'
-                            ? 'Desligado'
-                            : (choices.planner || choices.fast) && !['stt', 'tts'].includes(r)
-                              ? 'Sem modelo'
-                              : 'Configuração anterior'}
-                      </option>
-                      {(r === 'stt' || r === 'tts') && (
-                        <option value="builtin">{r === 'stt' ? 'Whisper local' : 'Pocket TTS local'}</option>
+                      {r === 'stt' ? (
+                        <>
+                          <option value="builtin">Local · Whisper</option>
+                          <option value="groq" disabled={!system?.available.groq}>
+                            {system?.groq || 'Groq'}
+                          </option>
+                          <option value="cloudflare" disabled={!system?.available.cloudflare}>
+                            Cloudflare · whisper-large-v3-turbo
+                          </option>
+                        </>
+                      ) : r === 'tts' ? (
+                        <>
+                          <option value="builtin">Local · Pocket TTS</option>
+                          <option value="profiles">{system?.profiles || 'Perfil de voz'}</option>
+                        </>
+                      ) : (
+                        <option value="">{current(r)}</option>
                       )}
                       {models
                         .filter((x) => supports(x, r))
                         .map((x) => (
                           <option key={x.id} value={x.id}>
-                            {x.name} · {isLocal(x) ? 'local' : 'API'}
+                            {x.name} · {providerName(catalog, x)}
+                            {x.model !== x.name ? ' · ' + x.model : ''}
                           </option>
                         ))}
+                      {r === 'realtime' && unavailableLive.length > 0 && (
+                        <optgroup label="Indisponíveis para microfone">
+                          {unavailableLive.map((x) => (
+                            <option key={x.id} value={x.id} disabled>
+                              {x.model} · {providerName(catalog, x)} · indisponível
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                       {names
                         .filter((other) => available(catalog, r, other))
                         .map((other) => (
@@ -374,17 +672,91 @@ export function EnginePanel() {
                           </option>
                         ))}
                     </select>
-                    {m && !isLocal(m) && <span className="text-amber-200">{warning(m)}</span>}
+                    <small className="block break-all text-slate-400">
+                      {liveModel && (r === 'stt' || r === 'tts')
+                        ? 'Tempo real · ' + providerName(catalog, liveModel) + ' · ' + liveModel.model
+                        : m
+                          ? providerName(catalog, m) + ' · ' + m.model
+                          : r === 'stt' || r === 'tts'
+                            ? voiceLabel(r)
+                            : current(r)}
+                    </small>
+                    {m?.model.endsWith(':free') && <span className="text-amber-200">{warning(m)}</span>}
+                    {r === 'realtime' && unavailableLive.length > 0 && (
+                      <span className="block text-slate-300">Há modelos sem suporte confirmado ao microfone.</span>
+                    )}
                   </label>
                 );
               })}
             </div>
-            {choices.verifier && (
-              <p>
-                O verificador recebe o pedido e a resposta de texto para revisão e avalia os fatos a consolidar na
-                memória.
+            {websocketModels.length > 0 && (
+              <div className="space-y-1 border-t border-white/10 pt-2">
+                <label className="block">
+                  Tempo real · CheaperInference
+                  <select
+                    className={field}
+                    value={websocketModel?.id || ''}
+                    onChange={(e) => setWebsocketId(e.target.value)}
+                  >
+                    <option value="">Escolha para teste por texto</option>
+                    {websocketModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.model}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p className="text-slate-400">A seleção não abre sessão nem substitui o microfone.</p>
+                {websocketModel && (
+                  <button
+                    type="button"
+                    className={btn}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Testar ' +
+                            websocketModel.model +
+                            '? A sessão reserva até US$ ' +
+                            (websocketModel.maxSessionUsd ?? 0.1).toFixed(2) +
+                            ' e pode consumir créditos.',
+                        )
+                      )
+                        void run({ op: 'test', id: websocketModel.id, cap: 'realtime' });
+                    }}
+                  >
+                    Testar WebSocket · até US$ {(websocketModel.maxSessionUsd ?? 0.1).toFixed(2)}
+                  </button>
+                )}
+              </div>
+            )}
+            {unavailableLive.length > 0 && (
+              <details className="text-slate-300">
+                <summary className="cursor-pointer text-cyan-200">
+                  Por que alguns modelos de tempo real estão indisponíveis?
+                </summary>
+                {unavailableLive.map((m) => (
+                  <p key={m.id} className="mt-1 break-words">
+                    {m.model} · {providerName(catalog, m)}.{' '}
+                    {m.provider === 'cheaper'
+                      ? 'Teste com entrada de texto em Salvos. O formato de envio de áudio e a delegação ao Jarvis não foram confirmados.'
+                      : 'Protocolo ou ID sem suporte para esta conexão.'}
+                  </p>
+                ))}
+              </details>
+            )}
+            {paidRoles.length > 0 && (
+              <p className="text-amber-200 text-[11px]">
+                APIs com possíveis custos e limites · {paidRoles.map((r) => roles[r]).join(', ')}.
               </p>
             )}
+            {!live &&
+              ((choices.stt && choices.stt !== 'builtin' && !resolve(catalog, 'stt')) ||
+                (choices.tts === 'profiles' && !resolve(catalog, 'tts'))) && (
+                <p className="text-amber-200 text-[11px]">
+                  Provedores de voz podem cobrar pelo uso e aplicar limites.
+                </p>
+              )}
+            {choices.verifier && <p>O verificador recebe o pedido e a resposta. Se pedir revisão, o Jarvis tenta corrigir e verificar uma vez. Isso pode gerar duas chamadas extras.</p>}
             {live && (
               <p className="text-cyan-200">
                 Tempo real substitui STT e TTS nas conversas manuais. Após a gravação, o áudio vai direto à API. O
@@ -392,101 +764,23 @@ export function EnginePanel() {
               </p>
             )}
           </fieldset>
-          <div className={card}>
-            <h3 className="text-sm font-semibold text-white">Comparação em português</h3>
-            <p>
-              Baixe os dois modelos locais pelo catálogo. O Nemotron local é uma quantização da comunidade. O teste
-              usa frases de exemplo e estima a RAM dos modelos na CPU. Não altera a seleção.
-            </p>
-            <button type="button" disabled={busy} className={btn} onClick={() => run({ op: 'compare' })}>
-              Comparar locais
-            </button>
-            <p className="text-amber-200">
-              O endpoint gratuito tem limites e o provedor registra o conteúdo. A comparação externa usa apenas
-              exemplos sintéticos. Ao trocar o modelo, o índice é recriado. Se ele falhar ou demorar, a busca
-              continua por palavras.
-            </p>
-            <button type="button" disabled={busy} className={btn} onClick={() => run({ op: 'compatibility' })}>
-              Comparar vetores Nemotron local e gratuito
-            </button>
-          </div>
-          <h3 className="text-sm font-semibold text-white">Catálogo</h3>
-          {models.map((m) => {
-            const kinds = [
-              ...m.caps.filter((k) => k !== 'audio'),
-              ...(m.audio || []).filter((k) => supports(m, k) || (m.provider === 'cheaper' && k === 'realtime')),
-            ];
-            const cap = kinds.find((k) => k === tests[m.id]) || kinds[0];
-            return (
-              <fieldset key={m.id} className={card} disabled={busy}>
-                <h4 className="font-semibold text-white">
-                  {m.name} · {providers[m.provider]}
-                </h4>
-                <p className="break-all">{m.base}</p>
-                <p className="break-all">
-                  {m.model} · {m.hasKey ? 'Com chave' : 'Sem chave'}
-                </p>
-                <p className={isLocal(m) ? '' : 'text-amber-200'}>{warning(m)}</p>
-                {m.audio?.includes('realtime') && !supports(m, 'realtime') && (
-                  <p>
-                    {m.provider === 'cheaper'
-                      ? 'Teste WebSocket por texto · reserva de US$ ' +
-                        m.maxSessionUsd?.toFixed(2) +
-                        ' por sessão. Microfone e delegação indisponíveis.'
-                      : 'Tempo real indisponível. ID ou protocolo não confirmado.'}
-                  </p>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className={btn}
-                    onClick={() => {
-                      setListed([]);
-                      setDraft({ ...m });
-                    }}
-                  >
-                    Editar
-                  </button>
-                  <button
-                    type="button"
-                    className={btn}
-                    onClick={() => {
-                      if (window.confirm('Remover ' + m.name + ' e sua chave?'))
-                        void run({ op: 'remove', id: m.id });
-                    }}
-                  >
-                    Remover
-                  </button>
-                  {cap && (
-                    <>
-                      <select
-                        aria-label={'Capacidade de ' + m.name}
-                        className="rounded-lg bg-slate-950"
-                        value={cap}
-                        onChange={(e) => setTests({ ...tests, [m.id]: e.target.value })}
-                      >
-                        {kinds.map((k) => (
-                          <option key={k} value={k}>
-                            {k in capabilities ? capabilities[k as Cap] : roles[k as Role]}
-                          </option>
-                        ))}
-                      </select>
-                      <button type="button" className={btn} onClick={() => run({ op: 'test', id: m.id, cap })}>
-                        Testar
-                      </button>
-                    </>
-                  )}
-                  {m.provider === 'ollama' && Object.values(localEmbeds).includes(m.model) && (
-                    <button type="button" className={btn} onClick={() => run({ op: 'pull', id: m.id })}>
-                      Baixar no Ollama
-                    </button>
-                  )}
-                </div>
-              </fieldset>
-            );
-          })}
+
+          {children}
         </>
-      )}
+      ) : page === 'Salvos' ? (
+        <section className="space-y-2" aria-label="Modelos salvos">
+          <input
+            type="search"
+            aria-label="Buscar modelos"
+            className={field}
+            placeholder="Buscar nome, ID ou provedor"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {filtered.map(renderModel)}
+          {!filtered.length && <p>Nenhum modelo encontrado.</p>}
+        </section>
+      ) : null}
     </div>
   );
 }

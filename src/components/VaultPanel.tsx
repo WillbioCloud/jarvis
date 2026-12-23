@@ -1,8 +1,10 @@
 import { assistantPersona, vocabulary } from '../services/assistantPersona';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { memoryCompressor as memory, type MemoryAtom } from '../services/memoryCompressor';
+import { CATEGORY_CONFIG } from './neuralGraphLayout';
+import { categories } from '../services/memoryCategories';
+import { memoryCompressor as memory, type MemoryAtom, type MemoryCategory } from '../services/memoryCompressor';
 import { vaults, type Kind, type Vault } from '../services/vaults';
-import { models, routes, decision } from '../services/memoryFirst';
+import { routes, decision } from '../services/memoryFirst';
 import { jarvisStreamService } from '../services/geminiStream';
 import { VoiceRecorder } from '../services/voiceRecorder';
 import { wakeWordService } from '../services/wakeWordService';
@@ -14,7 +16,7 @@ import { JarvisVoiceSettings } from './JarvisVoiceSettings';
 const btnBase =
   'inline-flex items-center justify-center rounded-lg border px-2.5 py-1.5 text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default max-w-full';
 const btn = `${btnBase} border-cyan-500/35 bg-[#062242]/70 text-cyan-100 hover:bg-cyan-900/60 hover:border-cyan-300/70`;
-const btnPrimary = `${btnBase} border-cyan-400/80 bg-[#0058b8]/85 text-white hover:bg-[#006de0]`;
+const btnPrimary = btnBase + ' tool-primary';
 const btnDanger = `${btnBase} border-rose-500/45 bg-rose-950/50 text-rose-100 hover:bg-rose-900/70 hover:border-rose-400`;
 const btnTab = (active: boolean) =>
   `${btnBase} ${
@@ -27,7 +29,7 @@ const field =
 const card =
   'rounded-xl border border-cyan-500/25 bg-[#04172e]/85 p-3.5 min-w-0 max-w-full';
 
-const roles = { router: 'Decisão', fast: 'Rápido', heavy: 'Pesado', consolidator: 'Consolidador' };
+
 const kindLabel: Record<Kind, string> = { factual: 'Fato', behavioral: 'Preferência' };
 const sourceLabel: Record<string, string> = {
   explicit: 'Manual / explícita',
@@ -46,7 +48,7 @@ const stageLabel: Record<string, string> = {
 };
 const fmtDate = (t?: number | null) => (t ? new Date(t).toLocaleString('pt-BR') : '—');
 
-type Tab = 'Motores' | 'Memória' | 'Perfil' | 'Voz do Jarvis' | 'Grafo' | 'Avançado' | 'Novo';
+type Tab = 'Modelos' | 'Memória' | 'Perfil' | 'Voz' | 'Grafo' | 'Avançado' | 'Novo';
 
 function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy: boolean }) {
   const [saved, setSaved] = useState(0);
@@ -76,7 +78,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
         setSaved(p?.samplesCount ?? 0);
         setStatus(
           p
-            ? `Assinatura ativa (${p.samplesCount} frases incorporadas)`
+            ? `Assinatura salva (${p.samplesCount} frases incorporadas)`
             : 'Nenhuma assinatura de voz salva neste perfil'
         );
       })
@@ -136,7 +138,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
         setSaved(res.samplesCount ?? 3);
         setMessage('Assinatura vocal salva em disco. Os áudios foram descartados.');
         if (v.vault_id === 'owner') onSaved?.();
-        if (vaults.active === v && v.vault_id === 'owner') {
+        if (vaults.active === v && v !== vaults.guest) {
           memory.syncBiometricProfileAtom({
             enrolled: true,
             speaker: v.name,
@@ -231,17 +233,22 @@ export function VaultPanel({
 }) {
   useSyncExternalStore(vaults.subscribe, () => vaults.revision);
   const v = vaults.active;
-  const [page, setPage] = useState<Tab>(initialTab || (setup ? 'Perfil' : 'Memória'));
+  const [page, setPage] = useState<Tab>(initialTab || (setup ? 'Perfil' : 'Modelos'));
   useEffect(() => {
     if (initialTab) setPage(initialTab);
   }, [initialTab]);
+  const [profileVersion,setProfileVersion]=useState(0);
+  const panelRef=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(panelRef.current)panelRef.current.scrollTop=0;},[page]);
   const [q, setQuery] = useState('');
   const [filter, setFilter] = useState<'' | Kind>('');
   const [creatingMemory, setCreatingMemory] = useState(false);
   const [newContent, setNewContent] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | ''>('');
+  const [newCategory, setNewCategory] = useState<MemoryCategory | ''>('');
   const [newKind, setNewKind] = useState<Kind>('factual');
   const [confirmDeleteVault, setConfirmDeleteVault] = useState(false);
-  const [config, setConfig] = useState({ ...models });
+
   const [autoCapture,setAutoCapture]=useState(false);
   const [captureError,setCaptureError]=useState(false);
   useEffect(()=>{
@@ -250,6 +257,7 @@ export function VaultPanel({
   const [guideModel, setGuideModel] = useState<{ provider: string; model: string } | null>(null);
   const [diagnosis, setDiagnosis] = useState('');
   const [msg, setMsg] = useState('');
+  const [profileDirty,setProfileDirty] = useState(false);
 
   useEffect(() => {
     if (page !== 'Avançado') return;
@@ -279,13 +287,14 @@ export function VaultPanel({
   const atoms = memory.store.atoms;
   const behavioralCount = atoms.filter((a) => a.type === 'behavioral').length;
   const factualCount = atoms.length - behavioralCount;
-  const kb = new Blob([JSON.stringify({ v, ...memory.store })]).size / 1024;
+  const kb = page==='Avançado' ? new Blob([JSON.stringify({ v, ...memory.store })]).size / 1024 : 0;
   const auditEntries = jarvisStreamService.getConsultationAuditLog().slice(-5).reverse();
 
   const normalizedQuery = q.trim().toLowerCase();
-  const filteredAtoms = atoms
+  const filteredAtoms = page!=='Memória' ? [] : atoms
     .filter(
       (a) =>
+        (!categoryFilter || a.c===categoryFilter) &&
         (!filter || (a.type || 'factual') === filter) &&
         (!normalizedQuery ||
           `${a.v} ${a.title || ''} ${a.k} ${(a.tags || []).join(' ')}`
@@ -298,6 +307,8 @@ export function VaultPanel({
     jarvisStreamService.activateVault(next);
     setQuery('');
     setFilter('');
+    setCategoryFilter('');
+    setNewCategory('');
     setMsg('');
     setCreatingMemory(false);
     setConfirmDeleteVault(false);
@@ -319,25 +330,30 @@ export function VaultPanel({
     e.preventDefault();
     const clean = newContent.trim();
     if (!clean) return;
-    const prefix = newKind === 'behavioral' ? 'pref' : 'fato';
+    const inferred = memory.inferCategory(clean);
+    const category = newCategory || (newKind==='behavioral' ? 'preferencias' : inferred==='sistema' ? 'conhecimentos' : inferred);
+    const prefix = category==='preferencias' ? 'pref' : 'fato';
     const key = `${memory.generateSemanticKey(prefix, clean)}_${Date.now().toString(36).slice(-4)}`;
     memory.upsertAtom(
       key,
       clean,
       newKind === 'behavioral' ? 10 : 8,
-      newKind === 'behavioral' ? 'preferencias' : 'conhecimentos',
+      category,
       memory.generateTitle(clean),
       memory.extractTags(clean),
-      { pinned: true, source: 'explicit' }
+      { pinned: true, source: 'explicit', categorySelected:!!newCategory }
     );
     const created = memory.store.atoms.find((a) => a.k === key);
     if (created) {
-      created.type = newKind;
+      created.type = category==='perfil'||category==='biometria'||category==='relacoes' ? 'factual' : category==='preferencias' ? 'behavioral' : newKind;
       created.updated_at = Date.now();
       memory.commit();
     }
     setNewContent('');
     setCreatingMemory(false);
+    setCategoryFilter('');
+    setFilter('');
+    setNewCategory('');
     setMsg('Memória adicionada.');
   }
 
@@ -346,7 +362,7 @@ export function VaultPanel({
   }
 
   return (
-    <div className="hud-memory no-drag flex flex-col flex-nowrap h-full gap-3 px-3.5 py-3 text-[13px] text-slate-200 bg-transparent overflow-y-auto overflow-x-hidden min-w-0 w-full">
+    <div ref={panelRef} className="hud-memory no-drag flex flex-col flex-nowrap h-full gap-3 px-3.5 py-3 text-[13px] text-slate-200 bg-transparent overflow-y-auto overflow-x-hidden min-w-0 w-full">
       {/* Cabeçalho compacto com seletor de perfil e abas legíveis */}
       <div className="shrink-0 flex flex-col flex-nowrap gap-2 border-b border-cyan-500/20 pb-2.5 min-w-0 w-full">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -390,12 +406,12 @@ export function VaultPanel({
           </button>
         </div>
 
-        <nav aria-label="Seções de configurações" className="flex flex-wrap gap-1.5 min-w-0">
-          {(['Memória', 'Perfil', 'Voz do Jarvis', ...(vaults.active.vault_id==='owner'?['Motores']:[]), 'Grafo', 'Avançado'] as Tab[]).map((t) => (
+        <nav aria-label="Seções de configurações" className="flex flex-wrap gap-1 min-w-0 [&>button]:px-2">
+          {(['Modelos','Voz','Memória','Avançado'] as Tab[]).map((t) => (
             <button
               key={t}
               type="button"
-              className={btnTab(page === t)}
+              aria-pressed={page===t||t==='Memória'&&(page==='Perfil'||page==='Novo')} className={btnTab(page===t||t==='Memória'&&(page==='Perfil'||page==='Novo'))}
               onClick={() => {
                 setPage(t);
                 setMsg('');
@@ -423,6 +439,11 @@ export function VaultPanel({
         </p>
       )}
 
+      {(page==='Memória'||page==='Perfil'||page==='Novo')&&<div className="flex flex-wrap gap-2">
+        <button className={btnTab(page==='Memória')} onClick={()=>setPage('Memória')}>Lista</button>
+        <button className={btn} onClick={()=>setPage('Grafo')}>Grafo</button>
+        <button className={btnTab(page==='Perfil')} onClick={()=>{if(page!=='Perfil'){setProfileDirty(false);setPage('Perfil');}}}>Perfil e contexto pessoal</button>
+      </div>}
       {/* Aba Memória: leitura prioritária, busca clara, filtros e cards */}
       {page === 'Memória' && (
         <div className="shrink-0 flex flex-col flex-nowrap gap-3 min-w-0 w-full">
@@ -472,6 +493,11 @@ export function VaultPanel({
                   <option value="factual">Fato</option>
                   <option value="behavioral">Preferência</option>
                 </select>
+                <select className={field} aria-label="Categoria da memória" value={newCategory}
+                  onChange={e=>setNewCategory(e.target.value as MemoryCategory|'')}>
+                  <option value="">Categoria automática</option>
+                  {categories.map(c=><option key={c} value={c}>{CATEGORY_CONFIG[c].label}</option>)}
+                </select>
                 <div className="flex-1" />
                 <button
                   type="button"
@@ -507,6 +533,11 @@ export function VaultPanel({
               )}
             </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filtrar memórias">
+              <select className={field} aria-label="Filtrar por categoria" value={categoryFilter}
+                onChange={e=>setCategoryFilter(e.target.value as MemoryCategory|'')}>
+                <option value="">Todas as categorias</option>
+                {categories.map(c=><option key={c} value={c}>{CATEGORY_CONFIG[c].label}</option>)}
+              </select>
               {([
                 ['', 'Todas'],
                 ['factual', 'Fatos'],
@@ -552,6 +583,7 @@ export function VaultPanel({
       {(page === 'Novo' || (page === 'Perfil' && v !== vaults.guest)) && (
         <form
           key={page + v.vault_id}
+          onInput={()=>{setProfileDirty(true);setMsg('');}}
           className={`${card} space-y-3`}
           onSubmit={(e) => {
             e.preventDefault();
@@ -568,8 +600,11 @@ export function VaultPanel({
                 description,
                 persona: String(f.get('persona') || '').trim(),
               });
-              memory.commit();
-              setMsg('Perfil e preferências salvos.');
+              const saved=memory.commitProfile();
+              setProfileDirty(!saved);
+              setMsg(saved
+                ? 'Perfil e contexto pessoal salvos neste dispositivo.'
+                : 'Não consegui confirmar a gravação do perfil neste dispositivo.');
             }
           }}
         >
@@ -629,6 +664,9 @@ export function VaultPanel({
             >
               {page === 'Novo' ? 'Criar perfil' : 'Salvar alterações'}
             </button>
+            {page==='Perfil' && (profileDirty
+              ? <span className="text-xs text-amber-200">Alterações não salvas</span>
+              : vaults.profileSaved(v) && <span className="text-xs text-cyan-200">Perfil gravado neste dispositivo</span> )}
             {page === 'Perfil' && v.vault_id !== 'owner' && !confirmDeleteVault && (
               <button
                 type="button"
@@ -680,15 +718,46 @@ export function VaultPanel({
         </div>
       )}
 
-      {page === 'Perfil' && v !== vaults.guest && (
+      {page === 'Voz' && v !== vaults.guest && (
         <VoiceCard onSaved={onSaved} key={v.vault_id} v={v} busy={busy} />
       )}
 
       {/* Aba Voz do Jarvis: perfis de TTS, Voz principal, Fallback opcional e Testar voz */}
-      {page === 'Voz do Jarvis' && <JarvisVoiceSettings busy={busy} />}
-
-      {/* Aba Avançado: percentuais, consolidação, modelos e diagnóstico técnico */}
-      {page === 'Motores' && vaults.active.vault_id==='owner' && <EnginePanel/>}
+      {page === 'Voz' && <>
+        <JarvisVoiceSettings busy={busy} />
+          <section className={`${card} space-y-2`}>
+            <h3 className="text-sm font-semibold text-white">Diagnóstico de voz local</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={btn}
+                disabled={diagnosis === 'Verificando…'}
+                onClick={async () => {
+                  setDiagnosis('Verificando…');
+                  try {
+                    setDiagnosis(
+                      (await window.electronAPI?.checkWhisper?.()) ||
+                        'Reinicie o Jarvis para atualizar.'
+                    );
+                  } catch (err) {
+                    setDiagnosis(String(err));
+                  }
+                }}
+              >
+                Verificar e iniciar Whisper
+              </button>
+              {diagnosis && (
+                <span className="text-xs text-cyan-200 break-words">{diagnosis}</span>
+              )}
+            </div>
+          </section>
+      </>}
+      {page==='Modelos' && (v.vault_id==='owner'?<>
+        <EnginePanel profileVersion={profileVersion}>
+        <details className={card}><summary className="cursor-pointer">Modelos dos perfis de TTS</summary>
+          <JarvisVoiceSettings busy={busy} modelsOnly onModelSaved={()=>setProfileVersion(n=>n+1)}/>
+        </details></EnginePanel>
+      </>:<p>Somente o proprietário pode configurar os modelos.</p>)}
       {page === 'Avançado' && (
         <div className="shrink-0 flex flex-col flex-nowrap gap-3 min-w-0 w-full">
           <section className={`${card} space-y-2`}>
@@ -737,11 +806,7 @@ export function VaultPanel({
           </section>
 
           <section className={`${card} space-y-2.5`}>
-            <h3 className="text-sm font-semibold text-white">Modelos por função</h3>
-            <p className="text-xs text-slate-400 break-words">
-              Use o ID do OpenRouter ou o prefixo <code className="text-cyan-200">nim:</code> para
-              NVIDIA. Em branco, o JARVIS usa o padrão configurado.
-            </p>
+            <h3 className="text-sm font-semibold text-white">Captura automática</h3>
             {window.electronAPI?.desktopCaptureSetting && (
               <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer">
                 <input type="checkbox" className="mt-0.5 accent-cyan-400" checked={autoCapture}
@@ -762,58 +827,10 @@ export function VaultPanel({
                 Visão do Guia Visual · Em uso: {guideModel.provider} / {guideModel.model}
               </p>
             )}
-            <div className="space-y-2">
-              {(Object.keys(roles) as Array<keyof typeof roles>).map((k) => (
-                <label key={k} className="flex flex-col gap-1 min-w-0">
-                  <span className="text-xs font-medium text-slate-300">{roles[k]}</span>
-                  <input
-                    className={`${field} w-full`}
-                    placeholder={k === 'heavy' ? 'Modelo principal configurado' : 'Automático · rápido'}
-                    value={config[k]}
-                    onChange={(e) => setConfig({ ...config, [k]: e.target.value })}
-                  />
-                </label>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={btnPrimary}
-              onClick={() => {
-                localStorage.setItem('jarvis.models', JSON.stringify(config));
-                Object.assign(models, config);
-                setMsg('Modelos salvos.');
-              }}
-            >
-              Salvar modelos
-            </button>
+
           </section>
 
-          <section className={`${card} space-y-2`}>
-            <h3 className="text-sm font-semibold text-white">Diagnóstico de voz local</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className={btn}
-                disabled={diagnosis === 'Verificando…'}
-                onClick={async () => {
-                  setDiagnosis('Verificando…');
-                  try {
-                    setDiagnosis(
-                      (await window.electronAPI?.checkWhisper?.()) ||
-                        'Reinicie o Jarvis para atualizar.'
-                    );
-                  } catch (err) {
-                    setDiagnosis(String(err));
-                  }
-                }}
-              >
-                Verificar e iniciar Whisper
-              </button>
-              {diagnosis && (
-                <span className="text-xs text-cyan-200 break-words">{diagnosis}</span>
-              )}
-            </div>
-          </section>
+          {v.vault_id==='owner'&&<EnginePanel advanced/>}
         </div>
       )}
     </div>
@@ -825,6 +842,7 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [content, setContent] = useState(a.v);
   const [type, setType] = useState<Kind>(a.type || 'factual');
+  const [category,setCategory] = useState<MemoryCategory>(a.c || 'conhecimentos');
   const displayType: Kind = a.type || 'factual';
 
   function handleSave() {
@@ -834,8 +852,10 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
     Object.assign(a, {
       v: clean,
       content: clean,
-      type,
-      source: 'explicit',
+      type: ['perfil','biometria','relacoes'].includes(category) ? 'factual' : category==='preferencias' ? 'behavioral' : type,
+      c:category,
+      categorySelected:true,
+      source:a.source==='biometric'?'biometric':'explicit',
       confidence: 1,
       t: now,
       updated_at: now,
@@ -870,6 +890,10 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
             {kindLabel[displayType]}
           </span>
         )}
+        {editing ? <select className={field} aria-label="Categoria do registro" value={category}
+          onChange={e=>setCategory(e.target.value as MemoryCategory)}>
+          {categories.map(c=><option key={c} value={c}>{CATEGORY_CONFIG[c].label}</option>)}
+        </select> : <span className="text-xs text-slate-300">{CATEGORY_CONFIG[a.c||'sistema']?.label}</span>}
         {a.pinned && !editing && (
           <span className="rounded-full border border-emerald-400/35 bg-emerald-950/50 px-2 py-0.5 text-[11px] text-emerald-200">
             Fixada
@@ -884,6 +908,7 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
               onClick={() => {
                 setContent(a.v);
                 setType(a.type || 'factual');
+                setCategory(a.c||'conhecimentos');
                 setEditing(true);
               }}
             >

@@ -138,7 +138,51 @@ export function requestedSite(raw:string){
     if(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host))return {site,host};
   }
 }
+// Names are aliases for known public home pages. Never turn arbitrary app names,
+// labels or dictated text into a guessed domain.
+const homePages=new Map(Object.entries({
+  instagram:'instagram.com',youtube:'youtube.com',google:'google.com',github:'github.com',
+  chatgpt:'chatgpt.com',facebook:'facebook.com',linkedin:'linkedin.com',reddit:'reddit.com',
+  gmail:'mail.google.com',whatsapp:'web.whatsapp.com',outlook:'outlook.live.com',
+  wikipedia:'wikipedia.org',tiktok:'tiktok.com',twitch:'twitch.tv',spotify:'open.spotify.com',
+}));
+export function browserDestination(raw:string) {
+  if(!safeRequest(raw))return;
+  const clean=raw.trim().replace(/,?\s+(?:por favor|para mim|pra mim)[.!?]*$/i,'');
+  const text=/https?:\/\/\S+$/i.test(clean)?clean:clean.replace(/[.!]+$/,'');
+  const verb=text.match(/^(?:(?:jarvis|por favor|voce|você|pode|poderia|consegue|me|quero que você)[, ]+)*(abr[ae]|abrir|acess[ae]|acessar|visite|visitar|entr[ae]r?|ir|vai|v[aá]|navegue|cri[ae]r?)\s+(.+)$/i);
+  if(!verb)return;
+  let body=verb[2];
+  let chrome=false, tab=false;
+  // Keep the original spelling of URL paths, query strings and fragments.
+  const strip=(re:RegExp)=>{
+    const next=body.replace(re,'').trim();
+    if(next===body)return false;
+    body=next;
+    return true;
+  };
+  const browser=/^(?:(?:n[oa]|pel[oa]|d[oa]|usando|com|o)\s+)?(?:navegador\s+)?(?:google\s+)?chrome(?:\s+|,\s*|$)/i;
+  const newTab=/^(?:(?:em|n[ao]|numa?|uma?|a|outra|nova)\s+)*(?:aba|guia)\b\s*(?:nova\b\s*)?/i;
+  const join=/^(?:(?:para|com|em|no|na|ao|o|a|do|da|de|site|p[aá]gina)\s+)*/i;
+  chrome=strip(/\s+(?:no|pelo|do|usando o|com o)\s+(?:navegador\s+)?(?:google\s+)?chrome$/i);
+  tab=strip(/\s+(?:em|numa?|na)\s+(?:uma\s+)?(?:nova\s+)?(?:aba|guia)(?:\s+nova)?$/i);
+  if(strip(browser))chrome=true;
+  if(strip(newTab))tab=true;
+  if(strip(browser))chrome=true;
+  if(tab||chrome) strip(/^(?:,?\s*e\s+)?(?:depois\s+)?(?:abr[ae]|abrir|acesse?|entre|visite|v[aá]|ir|navegue)\s+/i);
+  strip(join);
+  if(!body||(/^cri/i.test(verb[1])&&!tab))return;
+  // A named existing tab is selected through UIA. Never turn that into a fresh navigation.
+  if(tab && !/\b(?:uma|nova|outra|com|em|numa)\b/i.test(text))return;
+  const home=homePages.get(norm(body));
+  const url=home?'https://'+home+'/':literalUrl('Abra '+body);
+  if(!url)return;
+  return {url,chrome,tab};
+}
 export function directUrl(raw:string){
+  return browserDestination(raw)?.url ?? literalUrl(raw);
+}
+function literalUrl(raw:string){
   const absolute=raw.trim().match(/^(?:jarvis[, ]+)?(?:pode )?(?:abr\w+|vai|v[áa]|ir|entr\w+|acess\w+|naveg\w+|visit\w+)\s+(?:(?:o|no|em|para|site)\s+)*(https?:\/\/\S+)$/i);
   if(absolute)return webUrl(absolute[1])?.href;
   const match=raw.trim().match(/^(?:jarvis[, ]+)?(?:pode )?(?:abr\w+|vai|v[áa]|ir|entr\w+|acess\w+|naveg\w+|visit\w+)\s+(?:(?:o|no|em|para|site)\s+)*((?:https?:\/\/)?[\w.-]+\.[a-z]{2,}(?:[\/?#]\S*)?)$/i);

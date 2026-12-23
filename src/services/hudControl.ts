@@ -1,3 +1,5 @@
+import {hybridMemory} from './hybridMemory';
+import {memoryCompressor} from './memoryCompressor';
 import { vaults } from './vaults';
 import { voiceChoice } from './voiceChoice';
 
@@ -33,6 +35,7 @@ export function observeEngine(kind: keyof typeof observations, vaultId: string, 
 }
 
 export type HudQuery =
+  | {kind:'memory'; context:boolean; topic?:string;analyze?:boolean;preferences?:boolean;profile?:boolean}
   | { kind: 'panels' | 'appearance' | 'notes' }
   | { kind: 'note'; title: string }
   | { kind: 'engines'; vision: boolean; stt: boolean; tts: boolean };
@@ -42,10 +45,76 @@ function engine(label: string, selected?: string, observed?: string) {
     (observed ? '. Última execução: ' + observed : '. Sem execução observada neste perfil') + '.';
 }
 
-export async function readHud(query: HudQuery, vaultId: string): Promise<string> {
+const fold=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+function readable(s:string){
+  return !!s.trim() && !/\[\[|<action|\b(?:senha|password|segredo|credencial|api[ _-]?key|chave (?:da |de )?api|bearer|token|pin|biometria)\b|(?:nvapi-|sk-|AIza)[a-z0-9_-]{8}/i.test(s);
+}
+async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:string[]){
+  const profile=vaults.active;
+  if(profile===vaults.guest)return 'A memória pessoal não está disponível no modo visitante, senhor.';
+  await memoryCompressor.ready;
+  if(profile!==vaults.active || !memoryCompressor.isLoaded)return 'Não consegui conferir a memória deste perfil, senhor.';
+  const all=memoryCompressor.getAllAtoms().filter(a=>
+    (!a.vault_id||a.vault_id===profile.vault_id)&&(!a.expiresAt||a.expiresAt>Date.now())&&
+    (!query.profile || a.c==='perfil') &&
+    (!query.preferences || (a.c!=='perfil' && a.c!=='relacoes')) &&
+    (!query.preferences || fold(a.c||'')==='preferencias' || /\b(?:prefiro|prefere|gosto de|gosta de|preferencia)\b/.test(fold(a.v))) &&
+    a.c!=='biometria'&&a.source!=='biometric'&&readable([a.k,a.title,a.v,...a.tags||[]].join(' ').replace(/_/g,' ')));
+  const words=fold(query.topic||'').split(/\s+/).filter(w=>w.length>1&&!['de','da','do','minha','meu'].includes(w));
+  const matches=(s:string)=>words.every(w=>fold(s).includes(w));
+  const exact=all.filter(a=>matches([a.title,a.k,a.v,a.c,...a.tags||[]].join(' '))).sort((a,b)=>b.t-a.t);
+  let facts=exact;
+  if(words.length&&query.topic&&!query.preferences){
+    const ranked=await hybridMemory(all,query.topic,exact);
+    if(profile!==vaults.active)return '';
+    facts=exact.length?[...ranked.filter(x=>exact.includes(x)),...exact.filter(x=>!ranked.includes(x))]:ranked;
+  }
+  console.info('[Memória] Consulta local · '+facts.length+' registros encontrados');
+  if(query.profile){
+    const details = [...new Set(facts.map(a=>a.v.trim()))];
+    return ['Perfil de '+profile.name,readable(profile.description)?profile.description:'',
+      ...details.map(value=>'• '+value)].filter(Boolean).join('\n');
+  }
+  if(query.preferences){
+    if(!facts.length)return 'Não encontrei preferências salvas para essa consulta, senhor.';
+    const values=[...new Set(facts.map(a=>a.v.trim()))];
+    const heading=values.length===1?'Encontrei uma preferência salva, senhor.':'Encontrei '+values.length+' preferências salvas, senhor.';
+    return [heading,...values.map(value=>'• '+value)].join('\n');
+  }
+  const lines:string[]=[];
+  if(query.analyze&&facts.length){
+    const counts=new Map<string,number>();
+    for(const a of facts){const group=a.c||'outros';counts.set(group,(counts.get(group)||0)+1);}
+    lines.push('Distribuição por categoria — '+[...counts].sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+' ('+n+')').join(', '));
+    const related=[...new Set(facts.flatMap(a=>a.tags||[]))].filter(tag=>facts.filter(a=>a.tags?.includes(tag)).length>1);
+    if(related.length)lines.push('Temas compartilhados — '+related.slice(0,8).join(', '));
+  }
+  if(!exact.length&&facts.length)lines.push('Encontrei registros semelhantes, sem correspondência literal.');
+  if(readable(profile.description)&&matches(profile.description))lines.push('Contexto pessoal — '+profile.description);
+  if(query.context){
+    const turns=recent.filter(s=>readable(s)&&matches(s)).slice(-3);
+    if(turns.length)lines.push('Nesta conversa — '+turns.map(t=>t.slice(0,180)).join(' · '));
+    const notes=(profile.orbDecisions||[]).filter(n=>readable(n.text)&&matches(n.text)).slice(-3);
+    if(notes.length)lines.push('Decisões recentes — '+notes.map(n=>n.text.slice(0,180)).join(' · '));
+  }
+  if(facts.length){
+    lines.push('Grafo do perfil ativo — '+facts.length+(facts.length===1?' registro':' registros')+(facts.length>15?' (15 mais recentes)':''));
+    const labels=new Map(all.map(a=>[a.k,a.title||a.k.replace(/_/g,' ')]));
+    for(const a of facts.slice(0,15)){
+      const parent=a.parentKey&&labels.get(a.parentKey);
+      const tags=a.tags?.slice(0,3).join(', ');
+      lines.push('• '+[parent,labels.get(a.k)].filter(Boolean).join(' › ')+' — '+a.v.slice(0,400)+(a.v.length>400?'…':'')+(tags?' ('+tags+')':''));
+    }
+  }
+  if(!lines.length)return 'Não encontrei registros disponíveis para essa consulta no perfil ativo, senhor.';
+  return lines.join('\n');
+}
+
+export async function readHud(query: HudQuery, vaultId: string, recent:string[]=[]): Promise<string> {
   const current = () => vaultId === vaults.active.vault_id;
   if (!current()) return '';
   const api = typeof window === 'undefined' ? undefined : window.electronAPI;
+  if(query.kind==='memory')return memoryReport(query,recent);
   if (query.kind === 'panels' || query.kind === 'appearance') {
     const ui = host?.read();
     if (query.kind === 'panels') {

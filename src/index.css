@@ -1,3 +1,7 @@
+@import "@fontsource/alatsi/latin.css";
+@import "@fontsource-variable/instrument-sans";
+@import "@fontsource-variable/red-hat-mono";
+@import "material-symbols/outlined.css";
 @import "tailwindcss" source("../src");
 @source "../index.html";
 
@@ -13,13 +17,13 @@
     overflow: hidden;
   }
   body {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'Instrument Sans Variable', system-ui, -apple-system, sans-serif;
     user-select: none;
     -webkit-user-select: none;
     background-color: transparent;
   }
   code, pre, .font-mono {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'Red Hat Mono Variable', monospace;
   }
 }
 

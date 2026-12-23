@@ -23,13 +23,13 @@ import {
   Compass,
   ArrowRight
 } from 'lucide-react';
+import { vaults } from '../services/vaults';
 import { memoryCompressor, MemoryAtom, MemoryCategory } from '../services/memoryCompressor';
 import { useHudWindow } from './hudWindow';
 import {
   GraphNode,
   GraphLink,
   CATEGORY_CONFIG,
-  hexToRgba,
   computeStaticNeuralLayout,
 } from './neuralGraphLayout';
 
@@ -37,33 +37,12 @@ interface KnowledgeGraphViewProps {
   onClose: () => void;
 }
 
-function drawRoundRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-) {
-  if (typeof (ctx as any).roundRect === 'function') {
-    (ctx as any).roundRect(x, y, w, h, r);
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.arcTo(x + w, y, x + w, y + r, r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
-    ctx.lineTo(x + r, y + h);
-    ctx.arcTo(x, y + h, x, y + h - r, r);
-    ctx.lineTo(x, y + r);
-    ctx.arcTo(x, y, x + r, y, r);
-    ctx.closePath();
-  }
-}
+
 
 export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose }) => {
   const { visible } = useHudWindow();
+  const [loading,setLoading] = useState(true);
+  const layoutSize = useRef('');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const redrawStatic = useRef<(() => void) | null>(null);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
@@ -124,7 +103,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
   // Constrói layout neural estático, orgânico e sem vibração contínua
   const buildGraphData = useCallback((width: number, height: number) => {
     const rawAtoms = memoryCompressor.store?.atoms || [];
-    const { nodes, links } = computeStaticNeuralLayout(rawAtoms, width, height);
+    const { nodes, links } = computeStaticNeuralLayout(rawAtoms, width, height, vaults.active.name);
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     if (graphRef.current.initialized) {
@@ -138,6 +117,15 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     graphRef.current.initialized = true;
     graphRef.current.nodes = nodes;
     graphRef.current.links = links;
+    // Fit a freshly opened graph and keep its center stable on zoom.
+    const left = Math.min(...nodes.map(n=>n.x))-70;
+    const top = Math.min(...nodes.map(n=>n.y))-28;
+    const w = Math.max(...nodes.map(n=>n.x))+70-left;
+    const h = Math.max(...nodes.map(n=>n.y))+35-top;
+    const scale = Math.min(1,width/w,height/h);
+    const fit = {scale,x:(width-w*scale)/2-left*scale,y:(height-h*scale)/2-top*scale};
+    transformRef.current = fit;
+    setTransform(fit);
   }, []);
 
   // Montagem do Canvas e Loop de Renderização Estática (apenas pulsos sinápticos e crescimento de novos neurônios)
@@ -154,25 +142,30 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
     const handleResize = () => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      if (!rect.width || !rect.height) return;
+      const dpr = canvas.ownerDocument.defaultView?.devicePixelRatio || 1;
+      const key = [rect.width, rect.height, dpr, atomsVersion].join('/');
+      if (layoutSize.current === key) return false;
+      layoutSize.current = key;
       canvas.width = rect.width * dpr;
       canvas.height = rect.height * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       buildGraphData(rect.width, rect.height);
+      return true;
     };
 
-    let pulseTime = 0;
-    const GROWTH_DURATION_MS = 650;
+    let firstFrame = true;
+
+    const GROWTH_DURATION_MS = 180;
 
     const render = () => {
       const rect = canvas.getBoundingClientRect();
       const width = rect.width;
       const height = rect.height;
-      const centerX = width / 2;
-      const centerY = height / 2;
+
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-      if (!reduced.matches) pulseTime += 0.022;
+
 
       const { nodes, links, hoveredNode, nodeGrowthStart } = graphRef.current;
       const { scale, x: panX, y: panY } = transformRef.current;
@@ -201,44 +194,23 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       // --- RENDERIZAÇÃO NEURAL ESTÁTICA ORGÂNICA ---
       ctx.clearRect(0, 0, width, height);
 
-      // Fundo Espacial Profundo com Vinheta Radial (#0a1020 -> #05070d)
-      const bgGrad = ctx.createRadialGradient(
-        centerX,
-        centerY,
-        40,
-        centerX,
-        centerY,
-        Math.max(width, height) * 0.75
-      );
-      bgGrad.addColorStop(0, '#0a1020');
-      bgGrad.addColorStop(1, '#05070d');
-      ctx.fillStyle = bgGrad;
+      // Fundo opaco do mapa de conexões.
+      ctx.fillStyle = '#0e0e0e';
       ctx.fillRect(0, 0, width, height);
 
       ctx.save();
       ctx.translate(panX, panY);
       ctx.scale(scale, scale);
 
-      // Grade Pontilhada Sutil (rgba(148, 163, 184, 0.07))
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.07)';
-      const dotSpacing = 30;
       const startX = -panX / scale - 60;
       const endX = (width - panX) / scale + 60;
       const startY = -panY / scale - 60;
       const endY = (height - panY) / scale + 60;
 
-      for (let x = Math.floor(startX / dotSpacing) * dotSpacing; x < endX; x += dotSpacing) {
-        for (let y = Math.floor(startY / dotSpacing) * dotSpacing; y < endY; y += dotSpacing) {
-          ctx.beginPath();
-          ctx.arc(x, y, 0.75, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-
       // Identifica nó ativo no momento (hovered ou selected)
       const activeNode = hoveredNode || selectedNode;
 
-      // Desenha Axônios e Dendritos Orgânicos (Curvas Bézier Cúbicas Suaves)
+      // Conexões do mapa.
       for (const link of links) {
         const source = nodeMap.get(link.sourceId);
         const target = nodeMap.get(link.targetId);
@@ -247,6 +219,9 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
         const sp = renderPos.get(source.id) || { x: source.x, y: source.y, growth: 1 };
         const tp = renderPos.get(target.id) || { x: target.x, y: target.y, growth: 1 };
 
+        const margin = 2 / scale;
+        if (Math.max(sp.x, tp.x) + margin < startX || Math.min(sp.x, tp.x) - margin > endX ||
+            Math.max(sp.y, tp.y) + margin < startY || Math.min(sp.y, tp.y) - margin > endY) continue;
         const isConnectedToActive =
           activeNode && (activeNode.id === source.id || activeNode.id === target.id);
 
@@ -256,77 +231,24 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           source.category !== activeCategory &&
           target.category !== activeCategory;
 
-        const dx = tp.x - sp.x;
-        const dy = tp.y - sp.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        const nx = -dy / dist;
-        const ny = dx / dist;
-
-        const curveSign = link.curvature >= 0 ? 1 : -1;
-        const curveMag = Math.abs(link.curvature) * 1.15;
-        const c1x = sp.x + dx * 0.32 + nx * curveMag * curveSign;
-        const c1y = sp.y + dy * 0.32 + ny * curveMag * curveSign;
-        const c2x = sp.x + dx * 0.68 - nx * curveMag * 0.45 * curveSign;
-        const c2y = sp.y + dy * 0.68 - ny * curveMag * 0.45 * curveSign;
-
-        const evalCubic = (t: number) => {
-          const mt = 1 - t;
-          return {
-            x: mt * mt * mt * sp.x + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * tp.x,
-            y: mt * mt * mt * sp.y + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * tp.y,
-          };
-        };
-
         ctx.save();
         ctx.beginPath();
-        ctx.moveTo(sp.x, sp.y);
-        ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tp.x, tp.y);
-
-        if (isConnectedToActive) {
-          ctx.strokeStyle = activeNode.color || '#00f0ff';
-          ctx.lineWidth = source.type === 'root' ? 2.2 : 1.6;
-          ctx.shadowColor = activeNode.color || '#00f0ff';
-          ctx.shadowBlur = 12;
-          ctx.stroke();
-
-          const pulsePos = (pulseTime * 0.72 + (source.x * 0.02 + target.y * 0.02)) % 1;
-          const pt = evalCubic(pulsePos);
-
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 2.3, 0, Math.PI * 2);
-          ctx.fillStyle = '#ffffff';
-          ctx.shadowColor = '#00f0ff';
-          ctx.shadowBlur = 8;
-          ctx.fill();
-        } else if (isDimmed) {
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
-          ctx.lineWidth = 0.7;
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = link.color;
-          ctx.lineWidth = link.type === 'cross' ? 0.85 : source.type === 'root' ? 1.8 : 1.2;
-          if (link.type === 'cross') {
-            ctx.setLineDash([3, 4]);
-          }
-          ctx.stroke();
-
-          // Pulso sináptico viajando suavemente ao longo do dendrito estático
-          const pulsePos = (pulseTime * 0.28 + (source.x * 0.01 + target.y * 0.01)) % 1;
-          const pt = evalCubic(pulsePos);
-
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 1.3, 0, Math.PI * 2);
-          ctx.fillStyle = tp.growth < 1 ? '#00f0ff' : 'rgba(255, 255, 255, 0.65)';
-          ctx.fill();
-        }
+        ctx.moveTo(sp.x,sp.y);
+        ctx.lineTo(tp.x,tp.y);
+        ctx.strokeStyle = isConnectedToActive ? '#c8c6c9' : isDimmed ? '#252425' : '#46464b';
+        ctx.lineWidth = Math.max(0.45 / scale, isConnectedToActive ? 1.5 : 1);
+        if(link.type==='cross') ctx.setLineDash([3,4]);
+        ctx.stroke();
         ctx.restore();
       }
 
-      // Desenha Neurônios (Soma, Hubs e Dendritos Terminais em Coordenadas Estáticas)
+      // Rótulos em pixels de tela. Priorize o foco e o núcleo ao reduzir o zoom.
+      const labels: {text:string; x:number; y:number; priority:number; opacity:number}[] = [];
       for (const node of nodes) {
         const pos = renderPos.get(node.id) || { x: node.x, y: node.y, growth: 1 };
         const nxPos = pos.x;
         const nyPos = pos.y;
+        if (nxPos < startX - 90 || nxPos > endX + 90 || nyPos < startY - 30 || nyPos > endY + 30) continue;
         const isHovered = hoveredNode === node;
         const isSelected = selectedNode?.id === node.id;
         const isRoot = node.type === 'root';
@@ -347,148 +269,65 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
         ctx.save();
         ctx.globalAlpha = opacity;
 
-        if (isRoot) {
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, 24, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(0, 240, 255, 0.12)';
-          ctx.shadowColor = '#00f0ff';
-          ctx.shadowBlur = 20;
-          ctx.fill();
-          ctx.shadowBlur = 0;
-
-          ctx.save();
-          ctx.translate(nxPos, nyPos);
-
-          ctx.rotate(pulseTime * 0.45);
-          ctx.strokeStyle = 'rgba(0, 240, 255, 0.7)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([5, 4]);
-          ctx.beginPath();
-          ctx.arc(0, 0, 18, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.rotate(-pulseTime * 0.8);
-          ctx.strokeStyle = 'rgba(0, 240, 255, 0.4)';
-          ctx.lineWidth = 0.8;
-          ctx.setLineDash([3, 5]);
-          ctx.beginPath();
-          ctx.arc(0, 0, 25, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, node.radius, 0, Math.PI * 2);
-          ctx.fillStyle = '#00f0ff';
-          ctx.shadowColor = '#00f0ff';
-          ctx.shadowBlur = isHovered || isSelected ? 22 : 14;
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, 3.5, 0, Math.PI * 2);
-          ctx.fillStyle = '#ffffff';
-          ctx.fill();
-          ctx.shadowBlur = 0;
-        } else if (isCategory) {
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, node.radius + 3, 0, Math.PI * 2);
-          ctx.strokeStyle = hexToRgba(node.color, 0.5);
-          ctx.lineWidth = 1;
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, node.radius + 6.5, 0, Math.PI * 2);
-          ctx.strokeStyle = hexToRgba(node.color, 0.25);
-          ctx.lineWidth = 0.8;
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, node.radius, 0, Math.PI * 2);
-          ctx.fillStyle = node.color;
-          ctx.shadowColor = node.color;
-          ctx.shadowBlur = isHovered || isSelected ? 16 : 8;
-          ctx.fill();
-          ctx.shadowBlur = 0;
-        } else {
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, node.radius * 2.4, 0, Math.PI * 2);
-          ctx.fillStyle = hexToRgba(node.color, 0.14);
-          ctx.fill();
-
-          if (isHovered || isSelected || isMatchSearch || pos.growth < 1) {
-            ctx.beginPath();
-            ctx.arc(nxPos, nyPos, node.radius + 5, 0, Math.PI * 2);
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 1;
-            ctx.shadowColor = node.color;
-            ctx.shadowBlur = 16;
-            ctx.stroke();
-            ctx.shadowBlur = 0;
-          }
-
-          ctx.beginPath();
-          ctx.arc(nxPos, nyPos, node.radius, 0, Math.PI * 2);
-          ctx.fillStyle = node.color;
-          ctx.shadowColor = node.color;
-          ctx.shadowBlur = isHovered || isSelected ? 12 : 5;
-          ctx.fill();
-
-          if (isHovered || isSelected) {
-            ctx.beginPath();
-            ctx.arc(nxPos, nyPos, node.radius * 0.45, 0, Math.PI * 2);
-            ctx.fillStyle = '#ffffff';
-            ctx.fill();
-          }
-          ctx.shadowBlur = 0;
+        const highlight = isHovered || isSelected || isMatchSearch;
+        ctx.beginPath();
+        const radius = Math.max(node.radius, (isRoot ? 5 : isCategory ? 3 : 1.25) / scale);
+        ctx.arc(nxPos, nyPos, radius, 0, Math.PI * 2);
+        ctx.fillStyle = isRoot || highlight ? '#c8c6c9' : isCategory ? '#2b2a2a' : '#201f20';
+        ctx.fill();
+        ctx.strokeStyle = isRoot || highlight ? '#e5e2e1' : isCategory ? '#919095' : '#77767b';
+        ctx.lineWidth = Math.max(0.75 / scale, isRoot ? 2 : isCategory ? 1.5 : 1);
+        ctx.stroke();
+        if ((showLabels && scale >= 0.52) || highlight || isRoot || isCategory) {
+          labels.push({
+            text: node.label.length > 24 && !highlight ? node.label.slice(0,22)+'…' : node.label,
+            x: nxPos * scale + panX,
+            y: (nyPos + radius) * scale + panY + 11,
+            priority: isHovered ? 5 : isSelected ? 4 : isRoot ? 3 : isMatchSearch ? 2 : isCategory ? 1 : 0,
+            opacity,
+          });
         }
-
-        // --- TIPOGRAFIA EM PÍLULA ESTÁTICA ---
-        if (showLabels || isHovered || isSelected || isRoot || isCategory || isMatchSearch) {
-          const fontName = "'Plus Jakarta Sans', Inter, -apple-system, sans-serif";
-          ctx.font = isRoot
-            ? `bold 10px ${fontName}`
-            : isCategory
-            ? `bold 9.5px ${fontName}`
-            : `9px ${fontName}`;
-
-          const displayText =
-            node.label.length > 22 ? node.label.slice(0, 20) + '…' : node.label;
-          const textMetrics = ctx.measureText(displayText);
-          const tw = textMetrics.width;
-          const th = 14;
-
-          const pillX = nxPos - tw / 2 - 6;
-          const pillY = nyPos + node.radius + 7;
-          const pillW = tw + 12;
-          const pillH = th;
-
-          ctx.beginPath();
-          drawRoundRect(ctx, pillX, pillY, pillW, pillH, 4);
-          ctx.fillStyle = isHovered || isSelected ? 'rgba(15, 23, 42, 0.92)' : 'rgba(9, 13, 22, 0.78)';
-          ctx.fill();
-          ctx.strokeStyle = isHovered || isSelected ? hexToRgba(node.color, 0.6) : 'rgba(255, 255, 255, 0.08)';
-          ctx.lineWidth = 0.8;
-          ctx.stroke();
-
-          ctx.fillStyle = isHovered || isSelected ? '#ffffff' : isRoot ? '#00f0ff' : '#cbd5e1';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(displayText, nxPos, pillY + pillH / 2);
-        }
-
         ctx.restore();
       }
-
       ctx.restore();
 
-      if (!reduced.matches) animId = requestAnimationFrame(render);
+      const placed: {x:number; y:number; half:number}[] = [];
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#0e0e0e';
+      for (const {text, x, y, priority, opacity} of labels.sort((a,b) => b.priority - a.priority)) {
+        ctx.font = (priority >= 3 ? '600 11px' : '10px') + ' "Instrument Sans Variable", sans-serif';
+        const half = Math.min(width - 8, ctx.measureText(text).width) / 2;
+        const center = Math.max(half + 4, Math.min(x, width - half - 4));
+        if (y > height - 6 || y < 6 || x < 0 || x > width) continue;
+        if (placed.some(p => Math.abs(p.y-y) < 14 && Math.abs(p.x-center) < half+p.half+5)) continue;
+        placed.push({x:center, y, half});
+        ctx.globalAlpha = opacity;
+        ctx.strokeText(text, center, y, width - 8);
+        ctx.fillStyle = priority >= 2 ? '#e5e2e1' : '#c7c6cb';
+        ctx.fillText(text, center, y, width - 8);
+      }
+      ctx.restore();
+      if (firstFrame && nodes.length) { firstFrame = false; setLoading(false); }
+
+      if (!reduced.matches && [...renderPos.values()].some(pos=>pos.growth<1)) animId = requestAnimationFrame(render);
     };
 
     const refresh = () => {
       cancelAnimationFrame(animId);
       animId = requestAnimationFrame(render);
     };
-    redrawStatic.current = () => { if (reduced.matches) refresh(); };
-    const observer = new ResizeObserver(() => { handleResize(); refresh(); });
+    redrawStatic.current = refresh;
+    // Render on the next frame even if ResizeObserver hasn't fired yet.
+    animId = requestAnimationFrame(() => { handleResize(); render(); });
+    const observer = new ResizeObserver(() => {
+      if (handleResize()) {
+        cancelAnimationFrame(animId);
+        render();
+      }
+    });
     observer.observe(canvas);
     reduced.addEventListener('change', refresh);
 
@@ -511,16 +350,20 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
   const getNodeAt = (worldX: number, worldY: number): GraphNode | null => {
     const nodes = graphRef.current.nodes;
+    let closest: GraphNode | null = null;
+    let minDistance = Infinity;
     for (let i = nodes.length - 1; i >= 0; i--) {
       const n = nodes[i];
       const dx = worldX - n.x;
       const dy = worldY - n.y;
-      const hitRadius = Math.max(16, n.radius + 10);
-      if (dx * dx + dy * dy <= hitRadius * hitRadius) {
-        return n;
+      const hitRadius = Math.max(5 / transformRef.current.scale, n.radius + 10);
+      const distance = dx * dx + dy * dy;
+      if (distance <= hitRadius * hitRadius && distance < minDistance) {
+        closest = n;
+        minDistance = distance;
       }
     }
-    return null;
+    return closest;
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -584,24 +427,23 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     graphRef.current.isPanning = false;
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
-    setTransform((prev) => {
-      const newScale = Math.max(0.4, Math.min(2.5, prev.scale * zoomFactor));
-      return { ...prev, scale: newScale };
+  const handleZoom = (delta:number, pointer?:React.WheelEvent<HTMLCanvasElement>) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if(!rect)return;
+    const x = pointer ? pointer.clientX-rect.left : rect.width/2;
+    const y = pointer ? pointer.clientY-rect.top : rect.height/2;
+    setTransform(prev=>{
+      const scale = Math.min(2.5,Math.max(.04,prev.scale*(1+delta)));
+      return {scale,x:x-(x-prev.x)*scale/prev.scale,y:y-(y-prev.y)*scale/prev.scale};
     });
   };
 
-  const handleZoom = (delta: number) => {
-    setTransform((prev) => ({
-      ...prev,
-      scale: Math.max(0.4, Math.min(2.5, prev.scale + delta)),
-    }));
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    handleZoom(e.deltaY < 0 ? 0.1 : -0.1, e);
   };
 
   const handleResetView = () => {
-    setTransform({ scale: 1, x: 0, y: 0 });
     const rect = canvasRef.current?.getBoundingClientRect();
     if (rect) {
       buildGraphData(rect.width, rect.height);
@@ -625,7 +467,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     setFormKey('');
     setFormTitle('');
     setFormValue('');
-    setFormCategory('projetos');
+    setFormCategory(activeCategory==='all'?'conhecimentos':activeCategory);
     setFormWeight(9);
     setFormSuccessMessage('');
     setDrawerMode('create');
@@ -656,7 +498,11 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
     const title = formTitle.trim() || memoryCompressor.generateTitle(formValue);
 
-    memoryCompressor.upsertAtom(key, formValue, formWeight, formCategory, title);
+    if(drawerMode==='create' && memoryCompressor.store.atoms.some(a=>a.k===key)) key+='_'+crypto.randomUUID();
+    const existing = memoryCompressor.store.atoms.find(a=>a.k===key);
+    memoryCompressor.upsertAtom(key, formValue, formWeight, formCategory, title, existing?.tags, {
+      categorySelected:true, pinned:true, source:existing?.source==='biometric'?'biometric':'explicit'
+    });
     setFormSuccessMessage('Memória salva no Grafo!');
     setAtomsVersion((v) => v + 1);
 
@@ -680,138 +526,22 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
   const totalAtoms = memoryCompressor.store.atoms.length;
 
   return (
-    <div className="flex-1 flex flex-col relative w-full h-full overflow-hidden bg-[#05070d] select-none animate-fade-in font-sans">
-      {/* 1. Header Técnico e Minimalista (Estilo Tesus / Linear) */}
-      <div className="flex flex-wrap items-center justify-between px-5 py-2.5 border-b border-cyan-500/15 bg-[#080d19]/85 backdrop-blur-xl z-10 gap-3">
-        {/* Esquerda: Identificação e Status da Memória */}
-        <div className="flex items-center gap-3">
-          <div className="p-1.5 rounded-lg bg-cyan-950/80 border border-cyan-500/30 text-cyan-400 shadow-[0_0_12px_rgba(0,240,255,0.25)]">
-            <Database className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-mono tracking-wider uppercase font-bold text-slate-100">
-                REDE NEURAL DE MEMÓRIA
-              </span>
-              <span className="flex items-center gap-1 text-[9px] px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/30 text-emerald-400 font-mono font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                ATIVA
-              </span>
-            </div>
-            <p className="text-[10px] text-slate-400 font-mono">
-              {totalAtoms} Átomos Sinápticos
-            </p>
-          </div>
+    <div className="memory-map flex-1 flex flex-col relative w-full h-full overflow-hidden select-none">
+      <div className="graph-toolbar">
+        <div className="graph-heading">
+          <button type="button" onClick={onClose}>← Voltar</button>
+          <h1>Grafo da memória</h1>
+          <span className="count-chip">{totalAtoms} nós</span>
+          <span className="map-ready">Ativa</span>
+          <label><Search size={15}/><input type="search" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} placeholder="Buscar nós..." aria-label="Buscar nós"/></label>
+          <button type="button" className="tool-primary" onClick={handleOpenCreateDrawer}><Plus size={16}/>Nova memória</button>
         </div>
-
-        {/* Centro: Filtro de Categorias em Pílulas (Pills estilo Tesus) */}
-        <div className="flex flex-wrap items-center gap-1 bg-[#050811]/80 p-1 rounded-xl border border-slate-800/80 max-w-full">
-          <button
-            onClick={() => setActiveCategory('all')}
-            className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-              activeCategory === 'all'
-                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-[0_0_8px_rgba(0,240,255,0.25)]'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-            }`}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-            Todas
-          </button>
-
-          {(Object.keys(CATEGORY_CONFIG) as MemoryCategory[]).map((cat) => {
-            const cfg = CATEGORY_CONFIG[cat];
-            const isActive = activeCategory === cat;
-            return (
-              <button
-                key={cat}
-                onClick={() => setActiveCategory(cat)}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
-                  isActive
-                    ? `${cfg.bg} border ${cfg.border} shadow-[0_0_8px_rgba(255,255,255,0.08)]`
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-                }`}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: cfg.color }}
-                />
-                {cfg.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Direita: Ações, Busca e Botão + Nova Memória */}
-        <div className="flex items-center gap-2">
-          {/* Campo de Busca Rápida */}
-          <div className="relative flex items-center">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 text-slate-500 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar nós..."
-              className="pl-8 pr-2.5 py-1 bg-[#060a14] border border-slate-800 rounded-lg text-[10px] font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500/50 w-28 focus:w-36 transition-all"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2 text-slate-500 hover:text-slate-300 text-xs"
-              >
-                ×
-              </button>
-            )}
-          </div>
-
-          {/* Botão + Nova Memória */}
-          <button
-            onClick={handleOpenCreateDrawer}
-            className="px-2.5 py-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 hover:border-cyan-400/60 transition-all text-[10px] font-mono font-bold flex items-center gap-1.5 cursor-pointer shadow-[0_0_10px_rgba(0,240,255,0.18)]"
-            title="Adicionar novo fato atômico à memória permanente"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>NOVA MEMÓRIA</span>
-          </button>
-
-          {/* Toggle Mostrar Rótulos */}
-          <button
-            onClick={() => setShowLabels((prev) => !prev)}
-            className={`px-2 py-1 rounded-lg border text-[10px] font-mono transition-all flex items-center gap-1.5 cursor-pointer ${
-              showLabels
-                ? 'bg-slate-800/70 border-cyan-500/30 text-cyan-300'
-                : 'bg-[#060a14] border-slate-800 text-slate-400'
-            }`}
-            title="Alternar visibilidade dos nomes dos nós"
-          >
-            <span
-              className={`w-2 h-2 rounded-sm border ${
-                showLabels ? 'bg-cyan-400 border-cyan-300' : 'border-slate-600'
-              }`}
-            />
-            <span>Rótulos</span>
-          </button>
-
-          {/* Botão de Como Funciona (Arquitetura) */}
-          <button
-            onClick={() => setShowArchInfo((prev) => !prev)}
-            className={`p-1.5 rounded-lg border text-[10px] font-mono transition-all flex items-center gap-1 cursor-pointer ${
-              showArchInfo
-                ? 'bg-cyan-950/80 border-cyan-500/50 text-cyan-300'
-                : 'bg-[#060a14] border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-            title="Ver arquitetura de memória e fluxo de injeção"
-          >
-            <Info className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Voltar ao Chat */}
-          <button
-            onClick={onClose}
-            className="px-3 py-1 rounded-lg border border-cyan-500/30 bg-cyan-950/60 text-cyan-300 hover:bg-cyan-900/80 hover:text-white transition-all text-[11px] font-mono font-bold flex items-center gap-1.5 cursor-pointer shadow-sm"
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
-            <span>CHAT</span>
-          </button>
+        <div className="map-filters">
+          <button aria-pressed={activeCategory==='all'} onClick={()=>setActiveCategory('all')}>Todas</button>
+          {(Object.keys(CATEGORY_CONFIG) as MemoryCategory[]).map(cat=>
+            <button key={cat} aria-pressed={activeCategory===cat} onClick={()=>setActiveCategory(cat)}>{CATEGORY_CONFIG[cat].label}</button>)}
+          <button aria-pressed={showLabels} onClick={()=>setShowLabels(!showLabels)}>Rótulos</button>
+          <button aria-pressed={showArchInfo} title="Como funciona" onClick={()=>setShowArchInfo(!showArchInfo)}><Info size={14}/></button>
         </div>
       </div>
 
@@ -849,7 +579,8 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       )}
 
       {/* 3. Área do Canvas Interativo */}
-      <div className="relative flex-1 w-full h-full overflow-hidden">
+      <div className="map-canvas relative flex-1 w-full min-h-0 overflow-hidden">
+        {loading && <span role="status" className="absolute inset-0 grid place-items-center text-cyan-300 text-sm animate-pulse">Carregando grafo…</span>}
         <canvas
           ref={canvasRef}
           className="w-full h-full block cursor-default"
@@ -1091,6 +822,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
                     </label>
                     <textarea
                       rows={3}
+                      maxLength={400}
                       value={formValue}
                       onChange={(e) => setFormValue(e.target.value)}
                       placeholder="Ex: Assistente Jarvis operando em Electron com WebGL e Gemini 2.5."
@@ -1105,6 +837,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
                       <span>Chave Semântica Única (Slug)</span>
                       <button
                         type="button"
+                        disabled={drawerMode==='edit'}
                         onClick={() => {
                           const prefix = formCategory === 'preferencias' ? 'pref' : formCategory === 'projetos' ? 'proj' : 'nota';
                           setFormKey(memoryCompressor.generateSemanticKey(prefix, formTitle || formValue));
@@ -1116,6 +849,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
                     </label>
                     <input
                       type="text"
+                      readOnly={drawerMode==='edit'}
                       value={formKey}
                       onChange={(e) => setFormKey(e.target.value.toLowerCase().replace(/[^\w-]/g, '_'))}
                       placeholder="Ex: proj_jarvis_os"

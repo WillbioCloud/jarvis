@@ -21,6 +21,9 @@ test('CheaperInference · authenticated models, capabilities and chat tools', as
             { id: 'muse-realtime-voice-1.0', supported_endpoints: ['/v1/realtime'] },
             { id: model.model, supported_endpoints: ['/v1/realtime'] },
             { id: 'fixture', supported_endpoints: ['/v1/chat/completions'], features: ['tool-use'] },
+            { id: 'gpt-realtime-2.1', supported_endpoints: ['/v1/realtime'] },
+            { id: 'future-live', supported_endpoints: ['/v1/realtime'] },
+            { id: 'gpt-realtime-whisper', supported_endpoints: ['/v1/audio/transcriptions'] },
             { id: 'other', supported_endpoints: ['/v1/responses'] },
           ],
         }),
@@ -46,7 +49,10 @@ test('CheaperInference · authenticated models, capabilities and chat tools', as
     return original('http://127.0.0.1:' + port + new URL(url).pathname, init);
   });
   const rows = await cheaperModels({} as EngineCatalog, { ...model, key: 'dummy' });
-  assert.equal(rows[0].id, model.model);
+  for (const id of [model.model, 'future-live', 'gpt-realtime-2.1', 'muse-realtime-voice-1.0']) {
+    assert.deepEqual(cheaperDraft({ ...model, model: id }, rows).audio, ['realtime']);
+  }
+  assert.throws(() => cheaperDraft({ ...model, model: 'gpt-realtime-whisper' }, rows));
   assert.equal(rows[1].tools, false);
   assert.equal(supports(model, 'realtime'), false);
   assert.throws(() => cheaperDraft({ ...model, model: 'other' }, rows));

@@ -85,6 +85,9 @@ async function runTests() {
   assert(savedToDisk.atoms.some((a: any) => a.k === 'legado_autor'), 'Átomo legado "legado_autor" migrado');
   assert(Boolean(localStorageCleared), 'Chave legada do localStorage removida após migração');
 
+  // Concluída a migração, a leitura deve devolver o último snapshot salvo.
+  (globalThis as any).window.electronAPI.memoryLoad = async () => ({success:true,data:structuredClone(diskStorage),needMigration:false});
+
   // 3. Ranking por termos em comum + Pinned
   console.log('\n--- 3. Ranking por termos em comum + Pinned ---');
   const rankService = new MemoryCompressorService();
@@ -134,6 +137,13 @@ async function runTests() {
 
   // 5. Integração com executeOsTool('save_memory')
   console.log('\n--- 5. executeOsTool save_memory com log ---');
+  const originalFacts=JSON.stringify(memService.store.atoms);
+  for(let i=0;i<12;i++){
+    const out=memService.ingestAmbientObservation('Toda manhã eu prefiro café com leite '+i,{verified:true,role:'owner',householdVoiceSummary:'Fala solta'});
+    assert(!out.accepted && !out.consolidatedNow,'Fala passiva não é salva');
+  }
+  assert(memService.ambientBuffer.consolidateBatch()===0,'Nenhum lote passivo persistido');
+  assert(JSON.stringify(memService.store.atoms)===originalFacts,'Fatos anteriores preservados');
   const jarvis = new JarvisStreamService();
   const outcome = await jarvis.executeOsTool('save_memory', {
     key: 'pref_editor',

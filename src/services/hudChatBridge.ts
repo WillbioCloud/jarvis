@@ -5,6 +5,7 @@ import type { HudPanel, HudQuery } from './hudControl';
 export type HudChatIntent =
   | { kind: 'open'; panel: HudPanel }
   | { kind: 'unknown_panel' }
+  | { kind:'remember'; value:string }
   | { kind: 'inspect'; query: HudQuery }
   | { kind: 'destination'; target: 'notes' | 'ask'; content?: string }
   | { kind: 'html'; task: string }
@@ -81,6 +82,39 @@ export function evaluateChatDestination(
  * Detecta intenções explícitas de leitura ou escrita no chat persistido do HUD
  * (sem interferir com "bloco de notas" nem com "mudar para modo HUD").
  */
+function inspectMemory(q:string):HudQuery|undefined{
+  // Opening the panel and asking to read its data are separate requests.
+  if (/^(?:mostr[ae]|quero ver) (?:o )?grafo(?: d[ae] memoria)?$/.test(q))return;
+  const read=q.replace(/^(?:voce )?(?:pode|consegue|poderia)\s+(?:me )?/,'').replace(/^me /,'');
+  // A segunda oração pode especificar o resultado da leitura, sem ser uma nova ação.
+  const spoken = read.replace(/[,;:.!?]+/g,' ').replace(/\s+/g,' ').trim();
+  if (/^(?:(?:leia|consulte|resuma|analise|descreva|liste|diga|mostre) (?:os dados (?:do |de )?)?(?:o )?(?:meu )?perfil (?:do usuario|de usuario|pessoal)|(?:o que (?:voce )?(?:sabe|lembra|tem|guardou)|quais (?:dados|informacoes) (?:voce )?tem) (?:no meu perfil|sobre mim no meu perfil))$/.test(spoken)) {
+    return {kind:'memory',context:false,profile:true};
+  }
+  const preference = spoken.match(/\b(?:minhas? (?:preferencias?|gostos?|habitos?)|meus? (?:gostos?|habitos?)|o que (?:eu )?(?:prefiro|gosto))(?: (?:sobre|de|em|para) (.+))?$/);
+  const memoryRequest = /^(?:analis[ae]r?|consult[ae]r?|pesquis[ae]r?|busque|verifique|leia|ler|le|acesse|resuma|descreva|mostr[ae]|liste|diga|fale|conte|quais|o que|com base|de acordo)\b.*\b(?:grafo|memorias?|contexto pessoal)\b/.test(spoken);
+  if (preference && (memoryRequest || /^(?:quais|qual|descreva|liste|resuma|diga|mostre|o que voce lembra sobre)\b/.test(spoken)) &&
+      !/\b(?:abra|envie|apague|exclua|limpe|altere|salve|publique|compre|clique|execute|configuracoes|navegador)\b/.test(spoken)) {
+    return {kind:'memory',context:false,preferences:true,topic:preference[1]};
+  }
+  const compound = spoken.match(/^(.+?\b(?:memorias?|grafo)(?: de contexto| contextual| da memoria)?) (?:e )?(?:depois )?(?:me )?(?:diga|conte|fale|mostre|liste|resuma|explique) (?:o que (?:voce )?(?:achou|encontrou|sabe|lembra|tem|ha)|o conteudo|tudo|os fatos|um resumo)(?: (?:sobre|a respeito de) (.+))?$/);
+  if (memoryRequest && compound) {
+    return {kind:'memory',context:/context/.test(compound[1]),analyze:true,topic:compound[2]==='mim'?undefined:compound[2]};
+  }
+  const recall=read.match(/^(?:o que (?:voce )?(?:lembra|recorda|guardou|salvou)|(?:voce )?(?:lembra|se lembra|recorda)) (?:sobre|de|do|da) (.+)$/);
+  if(recall)return {kind:'memory',context:true,topic:recall[1]==='mim'?undefined:recall[1]};
+  const scope=read.match(/^(?:analise|analisa|analisar|consulte|consultar|procure|pesquise|busque|verifique|leia|ler|le|acesse|resuma|descreva|explique|mostre|liste|diga|dizer|fale|conte|o que|quais|quanto|quantos|quantas|qual|tem algo|existe algo)\b.*?\b(grafo|memorias?)(?: (?:de contexto|contextual|da memoria|de longo prazo))?(?: (?:sobre|por|a respeito de|relacionad[oa]s? a) (.+))?$/);
+  if(scope&&!/^(?:o que e|explique|descreva) (?:um |uma |a |o )?(?:memoria|grafo)$/.test(read)&&!/\b(?:apagar|apague|excluir|exclua|limpar|limpe|biometria|voz|ram|disco|computador|windows|processador)\b/.test(read)){
+    return {kind:'memory',context:/context/.test(read),topic:scope[2]==='mim'?undefined:scope[2],analyze:/^(?:analis|resuma)/.test(read)};
+  }
+  const request=q.replace(/^(?:diga|diz|fale|conte|informe|mostr[ae]|leia|le|ler|list[ae]|listar|resuma|consulte|(?:voce )?consegue (?:ler|me dizer)|quero saber|quero ver|tem como ler)\s+/,'');
+  const question=request.replace(/^(?:o que(?: e que)?|quais (?:dados|informacoes|fatos|registros|memorias)|quantas memorias)\s+(?:(?:voce|eu|a gente)\s+)?(?:tem|ha|consta|existe|esta|estao|guarda|guardou|salvou|foi|ficou|foram|tenho|lembra|sabe|contem|diz)\s+/,'');
+  if(question===q)return;
+  const target=question.replace(/^(?:(?:tudo|que|voce|ja|esta|estao|salv[ao]s?|guardad[ao]s?|registrad[ao]s?|armazenad[ao]s?|escrito|o|a|as|do|da|no|na|nas|em|sua|minha|suas|minhas|seu|meu|conteudo|sobre mim|dados|dos|fatos|nos|desse|dessa)\s+)+/,'');
+  const match=target.match(/^(grafo(?: d[ae] memoria)?|memorias?(?: (?:de contexto|contextual|do perfil|do jarvis|pessoal|permanente))?|contexto (?:pessoal|da sessao|atual|salvo))(?: (?:sobre|a respeito de) (.+))?$/);
+  if(match)return {kind:'memory',context:/contexto|contextual/.test(match[1]),topic:match[2]};
+}
+
 export function parseHudChatIntent(rawText: string, activeVaultName: string): HudChatIntent | null {
   const text = (rawText || '').trim();
   if (!text || text.startsWith('[SISTEMA:')) return null;
@@ -89,6 +123,10 @@ export function parseHudChatIntent(rawText: string, activeVaultName: string): Hu
   const q = norm.replace(/^(?:(?:jarvis|por favor|voce pode|pode|poderia|me|quero que voce)[, ]+)+/, '')
     .replace(/[.!?]+$/, '').replace(/,? (?:por favor|pra mim|para mim)$/, '');
   if (/\b(?:do windows|no windows|notepad|no antigravity|no navegador|no whatsapp|no telegram)\b/.test(q)) return null;
+  const explicitFact=text.match(/^(?:(?:jarvis|por favor|voc[eê] pode|pode|quero que voc[eê])[, ]+)*(?:guard[ae]r?|memoriz[ae]r?|lembre(?:-se)?|anot[ae]r?|salv[ae]r?|registr[ae]r?)\s+(?:(?:de )?que\s+|(?:na|em|no)\s+(?:(?:sua|minha|seu|meu)\s+)?(?:mem[oó]ria(?: de contexto| contextual)?|grafo(?: da mem[oó]ria)?)\s*[:,]?\s*(?:que\s+)?)(.+)$/i);
+  if(explicitFact&&!/\b(?:nota[s]? r[aá]pidas|agenda|lembrete)\b/i.test(text))return {kind:'remember',value:explicitFact[1].trim()};
+  const memory=inspectMemory(q);
+  if(memory)return {kind:'inspect',query:memory};
   const open = q.match(/^(?:abr[ae]|abrir|mostr[ae]|mostrar|exib[ae]|exibir|quero ver|va para|vai para|(?:clique|clica|clicar|pressione|aperte|selecione|seleciona)(?: em)?|acess[ae])\s+(.+)$/);
   if (open) {
     const target = open[1].replace(/^(?:o hud (?:n[ao]|e abre) |no hud,? )/, '')

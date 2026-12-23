@@ -2306,11 +2306,9 @@ export class ToolRegistryService {
           return ToolOutcome.failure('Chave e valor são obrigatórios para gravar memória.', 'MISSING_PARAM');
         }
         const category = args.category || ctx.memoryCompressor?.inferCategory?.(key) || 'preferencias';
-        ctx.memoryCompressor?.upsertAtom?.(key, value, Number(args.weight) || 9, category, undefined, undefined, {
-          pinned: true,
-          source: 'explicit',
-        });
-        return ToolOutcome.success(`Fato gravado na memória: ${key} = ${value}`);
+        const saved = await ctx.memoryCompressor?.rememberConfirmed?.(value,key,category,Number(args.weight)||9);
+        if (!saved) return ToolOutcome.failure('Não consegui confirmar a gravação da memória, senhor.', 'MEMORY_WRITE_FAILED');
+        return ToolOutcome.success(`Fato gravado na memória: ${key} = ${value}`, {verified:true});
       },
     });
 

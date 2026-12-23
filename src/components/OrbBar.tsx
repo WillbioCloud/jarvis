@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Mic } from 'lucide-react';
+import './orbBar.css';
 
 export type OrbOperationalState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -14,30 +14,11 @@ export interface OrbBarProps {
   inputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
-const STATE_PALETTE: Record<
-  OrbOperationalState,
-  { hex: string; glow: string; label: string }
-> = {
-  idle: {
-    hex: '#1d4ed8',
-    glow: 'rgba(29, 78, 216, 0.45)',
-    label: 'Desligado / repouso',
-  },
-  listening: {
-    hex: '#00f5ff',
-    glow: 'rgba(0, 245, 255, 0.90)',
-    label: 'Escutando',
-  },
-  thinking: {
-    hex: '#f59e0b',
-    glow: 'rgba(245, 158, 11, 0.70)',
-    label: 'Pensando',
-  },
-  speaking: {
-    hex: '#10b981',
-    glow: 'rgba(16, 185, 129, 0.70)',
-    label: 'Falando',
-  },
+const labels: Record<OrbOperationalState, string> = {
+  idle: 'Em espera',
+  listening: 'Ouvindo',
+  thinking: 'Processando',
+  speaking: 'Falando',
 };
 
 export const OrbBar: React.FC<OrbBarProps> = ({
@@ -89,10 +70,7 @@ export const OrbBar: React.FC<OrbBarProps> = ({
 
   const handleShellPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current.dragging) return;
-    const totalDist = Math.hypot(
-      e.screenX - dragRef.current.originX,
-      e.screenY - dragRef.current.originY
-    );
+    const totalDist = Math.hypot(e.screenX - dragRef.current.originX, e.screenY - dragRef.current.originY);
     if (totalDist > 6) {
       dragRef.current.moved = true;
       const dx = e.screenX - dragRef.current.startX;
@@ -132,14 +110,13 @@ export const OrbBar: React.FC<OrbBarProps> = ({
     operationalState === 'thinking' || operationalState === 'speaking'
       ? operationalState
       : sessionActive && !opening
-      ? 'listening'
-      : 'idle';
+        ? 'listening'
+        : 'idle';
 
-  const palette = STATE_PALETTE[visualState];
-  const accessibleMicLabel = sessionActive
-    ? `Encerrar sessão de voz contínua (${palette.label})`
-    : 'Iniciar sessão de voz contínua';
-
+  const caption = opening
+    ? 'Abrindo microfone…'
+    : transcript || statusHint || (visualState === 'listening' ? 'Cursor pronto' : labels[visualState]);
+  const label = sessionActive ? 'Encerrar sessão de voz contínua' : 'Iniciar sessão de voz contínua';
   return (
     <div
       id="jarvis-orb-bar-root"
@@ -147,80 +124,48 @@ export const OrbBar: React.FC<OrbBarProps> = ({
       onPointerMove={handleShellPointerMove}
       onPointerUp={releaseDrag}
       onPointerCancel={releaseDrag}
-      className="w-full h-[56px] px-1.5 py-1 flex items-center justify-center select-none pointer-events-auto"
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full h-[46px] flex items-center gap-2 pl-4 pr-1.5 rounded-2xl bg-[#070d19]/95 backdrop-blur-xl transition-colors"
-        style={{
-          border: `1px solid ${
-            sessionActive ? 'rgba(0, 245, 255, 0.45)' : 'rgba(29, 78, 216, 0.42)'
-          }`,
-          boxShadow: sessionActive
-            ? `0 0 14px ${palette.glow}`
-            : 'inset 0 0 12px rgba(29, 78, 216, 0.16)',
-        }}
+        className="orb-pill"
+        data-orb-state={visualState}
+        data-active={sessionActive}
       >
-        <div className="flex flex-col flex-1 min-w-0">
-          {transcript && (
-            <output aria-label="Transcrição de voz" className="truncate text-xs leading-4 text-cyan-200">
-              {transcript.length > 54 ? '…' + transcript.slice(-53) : transcript}
+        <span className="orb-dock" aria-hidden="true">
+          {!sessionActive && <span className="material-symbols-outlined">graphic_eq</span>}
+        </span>
+        <input
+          ref={inputRef}
+          type="text"
+          value={text}
+          hidden={sessionActive}
+          onChange={(e) => setText(e.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={statusHint || 'Pergunte ao assistente...'}
+          aria-label="Pergunte ao Jarvis"
+        />
+        {sessionActive && (
+          <div className="orb-info">
+            <strong>Controle ativo</strong>
+            <output aria-label="Transcrição de voz" title={caption}>
+              {caption}
             </output>
-          )}
-          <input
-            ref={inputRef}
-            type="text"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder={opening ? 'Abrindo microfone…' : statusHint || 'Pergunte ao Jarvis...'}
-            aria-label="Pergunte ao Jarvis"
-            autoComplete="off"
-            spellCheck={false}
-            className="min-w-0 bg-transparent text-[13.5px] text-slate-100 placeholder:text-slate-400/80 outline-none border-none font-sans tracking-[0.01em]"
-          />
-        </div>
+          </div>
+        )}
         <button
           type="button"
           aria-pressed={sessionActive}
-          aria-label={accessibleMicLabel}
-          title={
-            statusHint
-              ? `${accessibleMicLabel} — ${statusHint}`
-              : accessibleMicLabel
-          }
+          aria-label={label}
+          title={label + ' · ' + labels[visualState]}
           onClick={(e) => {
             e.stopPropagation();
             onToggleSession();
           }}
-          className="relative flex items-center justify-center w-[34px] h-[34px] rounded-xl shrink-0 cursor-pointer transition-all focus-visible:outline-2 focus-visible:outline-cyan-300"
-          style={{
-            backgroundColor: sessionActive
-              ? 'rgba(6, 28, 48, 0.92)'
-              : 'rgba(15, 27, 52, 0.85)',
-            // Contorno persistente ciano (#00f5ff) enquanto a sessão estiver ligada, mesmo em thinking/speaking
-            border: sessionActive
-              ? '1.5px solid #00f5ff'
-              : '1px solid #1d4ed8',
-            boxShadow: sessionActive
-              ? `0 0 12px rgba(0, 245, 255, 0.55), inset 0 0 8px ${palette.glow}`
-              : 'inset 0 0 6px rgba(29, 78, 216, 0.30)',
-            color: palette.hex,
-          }}
         >
-          <Mic
-            className="w-[17px] h-[17px] transition-transform"
-            strokeWidth={2.15}
-          />
-          {/* Indicador interno persistente do estado operacional atual */}
-          <span
-            aria-hidden="true"
-            data-orb-state={visualState}
-            className="absolute bottom-1 right-1 w-[6px] h-[6px] rounded-full transition-colors"
-            style={{
-              backgroundColor: palette.hex,
-              boxShadow: `0 0 6px ${palette.hex}`,
-            }}
-          />
+          <span aria-hidden="true" className="material-symbols-outlined">
+            {sessionActive ? 'close' : 'mic'}
+          </span>
         </button>
       </form>
     </div>

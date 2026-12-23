@@ -70,6 +70,20 @@ async function run() {
   service.activateVault(vaults.guest);
   assert.doesNotMatch(memo.relevant('E o PostgreSQL?'),/PostgreSQL/);
   assert.equal(service.getProgressiveHistory().length,0);
+  const secondary=vaults.create('Perfil de teste','Contexto secundário','family_test');
+  db.set('jarvis.atoms.family_test',JSON.stringify({atoms:[{k:'user_cidade',v:'Cidade de teste',t:1,w:10,c:'sistema',vault_id:'family_test'}],episodicDigest:[]}));
+  const byVoice=async (auth:{verified:boolean;vault_id:string;role:'owner'|'family'})=>{
+    let reply='';
+    await service.streamAudioQuery(null,{onComplete:s=>{reply=s},onError:e=>{throw Error(String(e))}},
+      {manualSession:true,text:'Leia meu perfil de usuário',auth:{...auth,ownerEnrolled:true}});
+    return reply;
+  };
+  assert.match(await byVoice({role:'family',verified:false,vault_id:secondary.vault_id}),/Cidade de teste/);
+  assert.equal(vaults.active,secondary);
+  const primaryReply=await byVoice({role:'owner',verified:true,vault_id:'owner'});
+  assert.equal(vaults.active,vaults.items[0]);
+  assert.match(primaryReply,/Perfil de/);
+  assert.doesNotMatch(primaryReply,/Cidade de teste|Contexto secundário/);
   console.log('Orb: continuidade, perfil, isolamento, decisões e correções OK');
 }
 run().catch(error=>{console.error(error);process.exitCode=1});

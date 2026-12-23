@@ -43,6 +43,9 @@ async function run() {
   answer=JSON.stringify({action:'UPDATE',id:turn.hits[0].k,type:'behavioral',content:'Café gelado'});
   afterDelivery(turn,'ok');
   await new Promise(resolve=>setTimeout(resolve,30));
+  assert(!other.core_profile.includes('gelado'));
+  afterDelivery({...turn,query:'Guarde que prefiro café gelado'},'ok');
+  await new Promise(resolve=>setTimeout(resolve,30));
   assert(other.core_profile.includes('gelado'));
   afterDelivery(turn,'outra');
   memory.switchStore(owner,'Manual');

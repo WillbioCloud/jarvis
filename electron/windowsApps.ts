@@ -327,7 +327,7 @@ do {
     foreach ($e in $edits) {
       if ($e.Current.IsPassword -or $e.Current.IsOffscreen -or
           ($e.Current.AutomationId -notmatch '^(addressEditBox|urlbar-input|OmniboxViewViews)$' -and
-           $e.Current.Name -notmatch '^(Barra de endereços|Address and search bar|Search or enter address)')) {continue}
+           $e.Current.Name -notmatch '^(Barra de endereços?(?: e (?:de )?pesquisa)?|Address and search bar|Search or enter address)')) {continue}
       $walk=[System.Windows.Automation.TreeWalker]::ControlViewWalker
       $node=$walk.GetParent($e)
       while ($node -and $node.Current.ControlType -ne [System.Windows.Automation.ControlType]::Document -and

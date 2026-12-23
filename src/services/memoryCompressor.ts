@@ -1,7 +1,10 @@
+import { personalCategory } from './memoryCategories';
 import { stemPtToken, vaults, normalizeAtoms, type Kind } from './vaults';
 import { SystemOneEngine } from '../../electron/systemOne';
 
 export type MemoryCategory =
+  | 'perfil'
+  | 'relacoes'
   | 'preferencias'
   | 'projetos'
   | 'decisoes'
@@ -28,6 +31,10 @@ export interface MemoryAtom {
   t: number;          // Timestamp (Date.now())
   c?: MemoryCategory; // Categoria
   hierarchyPath?: string[]; // Caminho hierárquico multi-nível (ex: ['Senhor', 'Conhecimentos', 'Noções', 'Artes', 'Pintura'])
+  previousCategory?: string;
+  previousType?: Kind;
+  previousParentKey?: string;
+  categorySelected?: boolean;
   parentKey?: string;       // Permite encadear sub-nós no Grafo 3D/2D
   tags?: string[];    // Palavras-chave para criar conexões cruzadas automáticas entre nós no Grafo
   pinned?: boolean;   // Se verdadeiro, protegido contra qualquer evicção automática (H6)
@@ -56,18 +63,14 @@ const BANAL_AMBIENT_NOISE_REGEX =
  * Funil Anti-Bloat 100% em RAM para Escuta Contínua 24/7 (Etapa 14 — Parte E):
  * - Retém no máximo as últimas 30 falas ambientes com TTL de 1 hora em RAM.
  * - Rejeita ruído cotidiano banal via SystemOne sem tocar o SSD.
- * - Consolida padrões recorrentes a cada 10 minutos ou a cada 8 observações relevantes acumuladas,
- *   fundindo com átomos existentes em vez de criar duplicatas.
+ * - A fala passiva não é consolidada em fatos.
  */
 export class AmbientObservationBuffer {
   private entries: AmbientObservationEntry[] = [];
   private readonly maxEntries: number;
   private readonly ttlMs: number;
-  private readonly batchThreshold: number;
-  private readonly consolidationIntervalMs: number;
   private localSystemOne = new SystemOneEngine();
   private consolidationTimer: any = null;
-  private lastConsolidatedAt = Date.now();
   private rejectedBanalCount = 0;
   private consolidationsRun = 0;
 
@@ -83,17 +86,7 @@ export class AmbientObservationBuffer {
   ) {
     this.maxEntries = options?.maxEntries ?? 30;
     this.ttlMs = options?.ttlMs ?? 60 * 60 * 1000; // 1 hora
-    this.batchThreshold = options?.batchThreshold ?? 8;
-    this.consolidationIntervalMs = options?.consolidationIntervalMs ?? 10 * 60 * 1000; // 10 minutos
 
-    if (options?.autoStartTimer !== false) {
-      this.consolidationTimer = setInterval(() => {
-        this.consolidateIfDue();
-      }, this.consolidationIntervalMs);
-      if (this.consolidationTimer && typeof this.consolidationTimer.unref === 'function') {
-        this.consolidationTimer.unref();
-      }
-    }
   }
 
   public stopTimer(): void {
@@ -188,116 +181,17 @@ export class AmbientObservationBuffer {
       this.entries.shift();
     }
 
-    const pendingCount = this.entries.filter((e) => !e.consolidated).length;
-    const elapsedSinceLast = now - this.lastConsolidatedAt;
-    if (pendingCount >= this.batchThreshold || elapsedSinceLast >= this.consolidationIntervalMs) {
-      this.consolidateBatch(now);
-      return { accepted: true, consolidatedNow: true, reason: 'accepted_and_consolidated' };
-    }
-
     return { accepted: true, consolidatedNow: false, reason: 'buffered_in_ram' };
   }
 
   public consolidateIfDue(now: number = Date.now()): number {
     this.pruneExpired(now);
-    const pendingCount = this.entries.filter((e) => !e.consolidated).length;
-    if (pendingCount === 0) return 0;
-    if (pendingCount >= this.batchThreshold || now - this.lastConsolidatedAt >= this.consolidationIntervalMs) {
-      return this.consolidateBatch(now);
-    }
     return 0;
   }
 
-  /**
-   * Consolida observações acumuladas em RAM fundindo por tema semântico com átomos existentes no Grafo
-   */
-  public consolidateBatch(now: number = Date.now()): number {
-    this.pruneExpired(now);
-    const pending = this.entries.filter((e) => !e.consolidated);
-    if (pending.length === 0) return 0;
-
-    const grouped = new Map<AmbientObservationEntry['category'], AmbientObservationEntry[]>();
-    for (const item of pending) {
-      item.consolidated = true;
-      const arr = grouped.get(item.category) || [];
-      arr.push(item);
-      grouped.set(item.category, arr);
-    }
-
-    let atomsTouched = 0;
-    for (const [cat, items] of grouped.entries()) {
-      const combinedSnippet = items
-        .map((i) => i.transcript)
-        .slice(-3)
-        .join(' | ')
-        .slice(0, 360);
-
-      let targetCategory: MemoryCategory = 'comportamento';
-      let keyPrefix = 'amb_habito';
-      let title = 'Padrão Ambiente';
-      let hierarchyPath = ['Senhor', 'Comportamento', 'Observações Ambientes'];
-
-      if (cat === 'project_thought' || cat === 'doubt') {
-        targetCategory = 'projetos';
-        keyPrefix = 'amb_proj';
-        title = 'Contexto de Projeto (Ambiente)';
-        hierarchyPath = ['Senhor', 'Projetos', 'Observações Ambientes'];
-      } else if (cat === 'art_technique') {
-        targetCategory = 'conhecimentos';
-        keyPrefix = 'amb_arte';
-        title = 'Técnica Artística (Ambiente)';
-        hierarchyPath = ['Senhor', 'Conhecimentos', 'Observações Ambientes'];
-      } else if (cat === 'commercial_thought') {
-        targetCategory = 'comercial';
-        keyPrefix = 'amb_comercial';
-        title = 'Contexto Comercial (Ambiente)';
-        hierarchyPath = ['Senhor', 'Comportamento', 'Comercial'];
-      } else if (cat === 'household_person') {
-        targetCategory = 'biometria';
-        keyPrefix = 'amb_casa';
-        title = 'Menção Familiar na Casa';
-        hierarchyPath = ['Senhor', 'Relações', 'Ambiente Doméstico'];
-      } else if (cat === 'preference') {
-        targetCategory = 'preferencias';
-        keyPrefix = 'amb_pref';
-        title = 'Preferência Observada';
-        hierarchyPath = ['Senhor', 'Preferências', 'Observações Ambientes'];
-      }
-
-      const key = this.compressor.generateSemanticKey(keyPrefix, items[0].transcript);
-      // Verifica se já existe átomo ambiente da mesma categoria com sobreposição para fundir sem duplicar
-      const existingSameCat = this.compressor.store.atoms.find(
-        (a) =>
-          !a.pinned &&
-          a.k.startsWith(keyPrefix) &&
-          (a.k === key || this.compressor.calculateSimilarity(a.v, combinedSnippet) >= 0.45)
-      );
-
-      const finalKey = existingSameCat ? existingSameCat.k : key;
-      const mergedValue = existingSameCat
-        ? `${existingSameCat.v.split(' | ')[0]} | Recente: ${combinedSnippet}`.slice(0, 380)
-        : combinedSnippet;
-
-      this.compressor.upsertAtom(
-        finalKey,
-        mergedValue,
-        Math.min(7, 5 + items.length),
-        targetCategory,
-        title,
-        undefined,
-        {
-          pinned: false,
-          source: 'heuristic',
-          expiresAt: now + 14 * 24 * 3600 * 1000,
-          hierarchyPath,
-        }
-      );
-      atomsTouched++;
-    }
-
-    this.lastConsolidatedAt = now;
-    this.consolidationsRun++;
-    return atomsTouched;
+  // The ambient buffer is ephemeral. Durable writes require an active request.
+  public consolidateBatch(_now: number = Date.now()): number {
+    return 0;
   }
 }
 
@@ -446,6 +340,15 @@ export class MemoryCompressorService {
     this.notify();
   }
 
+  // Profile edits only update the profile index. Do not evict or rewrite graph records.
+  public commitProfile() {
+    if (!this.isLoaded || vaults.active === vaults.guest) return false;
+    normalizeAtoms(vaults.active, this.store.atoms.map(a=>({...a})));
+    vaults.persist();
+    this.emitMutation({ action: 'commit' });
+    return vaults.profileSaved(vaults.active);
+  }
+
   public commit() {
     this.saveLocal();
     this.emitMutation({ action: 'commit' });
@@ -506,10 +409,9 @@ export class MemoryCompressorService {
     },
     now: number = Date.now()
   ) {
-    if (speakerVerification?.householdVoiceSummary) {
-      this.syncHouseholdVoicesHypothesis(speakerVerification.householdVoiceSummary);
-    }
-    return this.ambientBuffer.ingest(transcript, speakerVerification, now);
+    // Passive audio is never evidence of a request to remember something.
+    // Explicit requests go through the active conversation's memory tool.
+    return {accepted:false, consolidatedNow:false, reason:'explicit_request_required'};
   }
 
   /**
@@ -563,14 +465,14 @@ export class MemoryCompressorService {
       key,
       val,
       10,
-      'biometria',
+      'relacoes',
       label,
       ['relacoes', role === 'family' ? 'familia' : 'visitantes', slug, cleanRel.toLowerCase()],
       {
         pinned: true,
         source: 'biometric',
         hierarchyPath,
-        parentKey: 'cat_biometria',
+        parentKey: 'cat_relacoes',
       }
     );
 
@@ -600,6 +502,7 @@ export class MemoryCompressorService {
           const pendingAtoms = this.store.atoms.filter((a) => !seedKeys.has(a.k));
 
           this.store = {
+            ...res.data,
             atoms: diskAtoms,
             episodicDigest: Array.isArray(res.data.episodicDigest) ? res.data.episodicDigest : [],
           };
@@ -800,7 +703,8 @@ export class MemoryCompressorService {
     const q = this.pruneTokens(query).toLowerCase();
     if (!q) return [];
     const tokens = q.split(/\s+/).filter(Boolean);
-    return [...this.store.atoms]
+    return this.store.atoms
+      .filter(a=>a.c!=='biometria' && a.source!=='biometric' && (!a.vault_id || a.vault_id===vaults.active.vault_id))
       .map((atom) => {
         const haystack = `${atom.k} ${atom.title || ''} ${atom.v} ${(atom.tags || []).join(' ')}`.toLowerCase();
         const score = tokens.reduce((acc, t) => acc + (haystack.includes(t) ? 2 : 0), 0);
@@ -817,7 +721,8 @@ export class MemoryCompressorService {
    */
   public inferCategory(key: string): MemoryCategory {
     const k = key.toLowerCase();
-    if (k.includes('bio') || k.includes('voz') || k.includes('locutor')) return 'biometria';
+    const personal = personalCategory(key,key);
+    if (personal) return personal;
     if (k.includes('comerc') || k.includes('venda') || k.includes('preco') || k.includes('preço') || k.includes('cliente') || k.includes('propost')) return 'comercial';
     if (k.includes('conhec') || k.includes('tecnic') || k.includes('arte') || k.includes('design') || k.includes('framework')) return 'conhecimentos';
     if (k.includes('comport') || k.includes('habito') || k.includes('hábito') || k.includes('atencao') || k.includes('atenção') || k.includes('rotina')) return 'comportamento';
@@ -898,7 +803,7 @@ export class MemoryCompressorService {
       source: 'explicit' | 'heuristic';
       ttlDays?: number;
     }> = [
-      { regex: /(?:meu nome [eé]|me chamo)\s+([a-zA-ZÀ-ÿ\s]+)/i, prefix: 'pref', defaultKey: 'user_nome', weight: 10, category: 'preferencias', titlePrefix: 'Nome do Usuário', pinned: true, source: 'explicit' },
+      { regex: /(?:meu nome [eé]|me chamo)\s+([a-zA-ZÀ-ÿ\s]+)/i, prefix: 'pref', defaultKey: 'user_nome', weight: 10, category: 'perfil', titlePrefix: 'Nome do Usuário', pinned: true, source: 'explicit' },
       { regex: /(?:me\s+chame\s+de|pode\s+me\s+chamar\s+de)\s+([a-zA-ZÀ-ÿ\s]+)/i, prefix: 'pref', defaultKey: 'user_tratamento', weight: 10, category: 'preferencias', titlePrefix: 'Tratamento', pinned: true, source: 'explicit' },
       { regex: /(?:lembre(?:-se)? que|guarde que|anote que)\s+(.+)/i, prefix: 'nota', weight: 10, category: 'decisoes', pinned: true, source: 'explicit' },
       // Heurísticas (w <= 7, pinned: false, source: 'heuristic', com TTL 30 dias)
@@ -1106,6 +1011,45 @@ export class MemoryCompressorService {
     }
   }
 
+  private pendingExplicit = Promise.resolve(false);
+
+  public rememberConfirmed(value:string, key?:string, category?:MemoryCategory, weight=10){
+    const profile = vaults.active;
+    this.pendingExplicit = this.pendingExplicit.then(async () => {
+      await this.ready;
+      return profile===vaults.active && this.persistExplicit(value,key,category,weight);
+    }).catch(()=>false);
+    return this.pendingExplicit;
+  }
+
+  private async persistExplicit(value:string, requestedKey?:string, category?:MemoryCategory, weight=10){
+    const profile=vaults.active,store=this.store;
+    const api=typeof window!=='undefined'?window.electronAPI:undefined;
+    if(!this.isLoaded||profile.vault_id!=='owner'||!api?.memorySave||!api.memoryLoad||!value||value.length>400)return false;
+    const existing=store.atoms.find(a=>requestedKey ? a.k===requestedKey : a.v===value&&a.source==='explicit'&&!a.expiresAt);
+    if(existing && (existing.c==='biometria'||existing.source==='biometric'||(existing.vault_id&&existing.vault_id!==profile.vault_id)))return false;
+    if(!existing&&store.atoms.length>=MemoryCompressorService.HARD_MAX_TOTAL_ATOMS)return false;
+    const key=existing?.k||requestedKey||'nota_'+crypto.randomUUID();
+    const atom:MemoryAtom={...existing,k:key,v:value,t:Date.now(),expiresAt:undefined,w:Math.min(10,Math.max(1,weight)),pinned:true,source:'explicit',title:this.generateTitle(value),tags:this.extractTags(value),c:category||this.inferCategory(value),vault_id:profile.vault_id};
+    const snapshot={...store,atoms:store.atoms.map(a=>({...a}))};
+    if(existing)snapshot.atoms[store.atoms.indexOf(existing)]=atom;
+    else snapshot.atoms.push(atom);
+    normalizeAtoms({...profile},snapshot.atoms.filter(a=>!a.vault_id||a.vault_id===profile.vault_id));
+    if(!(await api.memorySave(snapshot))?.success||profile!==vaults.active)return false;
+    const disk=await api.memoryLoad();
+    if(profile!==vaults.active||store!==this.store||!disk?.success||!disk.data?.atoms?.some((a:MemoryAtom)=>a.k===key&&a.v===value&&a.vault_id===profile.vault_id))return false;
+    if(existing){
+      const index=store.atoms.indexOf(existing);
+      if(index<0)return false;
+      store.atoms[index]=atom;
+    }else store.atoms.push(atom);
+    normalizeAtoms(profile,store.atoms.filter(a=>!a.vault_id||a.vault_id===profile.vault_id));
+    vaults.save(store);
+    this.notify();
+    this.emitMutation({action:'upsert',key,value});
+    return true;
+  }
+
   public upsertAtom(
     key: string,
     value: string,
@@ -1119,9 +1063,10 @@ export class MemoryCompressorService {
       expiresAt?: number;
       hierarchyPath?: string[];
       parentKey?: string;
+      categorySelected?: boolean;
     }
   ) {
-    const cat = category || this.inferCategory(key);
+    const cat = category || personalCategory(key,value,title) || this.inferCategory(key);
     const cleanVal = value.trim().slice(0, 400);
     const atomTitle = title || this.generateTitle(cleanVal);
     const atomTags = tags && tags.length > 0 ? tags : this.extractTags(`${key} ${cleanVal}`);
@@ -1144,7 +1089,7 @@ export class MemoryCompressorService {
     // 2. Se não encontrar por chave exata:
     // - Para explícitos em 'preferencias', atualiza se o mesmo assunto/tópico explícito já existe (evita versão antiga vencendo).
     // - Para heurísticos, deduplica por similaridade semântica (>= 0.8) apenas entre heurísticos.
-    if (existingIdx === -1 && atomSource === 'explicit' && cat === 'preferencias' && key !== 'regra_comportamento') {
+    if (!options?.categorySelected && existingIdx === -1 && atomSource === 'explicit' && cat === 'preferencias' && key !== 'regra_comportamento') {
       const topicTokens = (s: string) =>
         new Set(
           (s || '')
@@ -1193,8 +1138,11 @@ export class MemoryCompressorService {
 
     const nowTs = Date.now();
     const newAtom: MemoryAtom = {
+      ...this.store.atoms[existingIdx],
+      categorySelected: options?.categorySelected ?? this.store.atoms[existingIdx]?.categorySelected,
       created_at: this.store.atoms[existingIdx]?.created_at ?? nowTs,
-      type: this.store.atoms[existingIdx]?.type,
+      type: options?.categorySelected && ['perfil','biometria','relacoes'].includes(cat) ? 'factual' :
+        options?.categorySelected && cat==='preferencias' ? 'behavioral' : this.store.atoms[existingIdx]?.type,
       last_accessed_at: this.store.atoms[existingIdx]?.last_accessed_at,
       k: existingIdx > -1 ? this.store.atoms[existingIdx].k : key,
       title: atomTitle,
@@ -1269,21 +1217,24 @@ export class MemoryCompressorService {
     engine?: string;
   }): void {
     const cleanSpeaker = (!status.speaker || /n[aã]o cadastrado|sil[eê]ncio|desconhecido/i.test(status.speaker)) ? 'Senhor' : status.speaker;
+    if (vaults.active === vaults.guest) return;
+    const owner = vaults.active.vault_id === 'owner';
+    const profileKey = owner ? 'bio_perfil_vocal_senhor' : 'bio_perfil_vocal_'+vaults.active.vault_id;
     const statusText = status.enrolled
       ? 'Perfil vocal cadastrado de '+cleanSpeaker+' ('+(status.samplesCount ?? 'quantidade desconhecida')+' amostras, motor '+(status.engine || 'local')+'). A autorização depende da verificação do turno atual.'
       : 'Nenhuma voz de proprietário cadastrada. Concluir cadastro em Memória > Perfil.';
-    if (this.store.atoms.some(a=>a.k==='bio_perfil_vocal_senhor' && a.v===statusText)) return;
+    if (this.store.atoms.some(a=>a.k===profileKey && a.v===statusText)) return;
     this.upsertAtom(
-      'bio_perfil_vocal_senhor',
+      profileKey,
       statusText,
       10,
       'biometria',
-      'Biometria Vocal: Senhor',
+      'Biometria vocal · '+vaults.active.name,
       ['biometria', 'voz', 'seguranca', 'locutor', 'ecapa-tdnn'],
       {
         pinned: true,
         source: 'biometric',
-        hierarchyPath: ['Senhor', 'Biometria', 'Voz Autorizada'],
+        hierarchyPath: [vaults.active.name, 'Biometria', 'Voz'],
         parentKey: 'cat_biometria',
       }
     );
@@ -1307,8 +1258,9 @@ export class MemoryCompressorService {
    * Bloco de Injeção Ultra-Claro e Estruturado para o Jarvis (< 75 tokens)
    */
   public buildCompressedContextBlock(currentQuery = '', includeDigest = false): string {
-    const totalCount = this.store.atoms.filter((a) => a.k !== 'regra_comportamento').length;
-    let rankedAtoms = [...this.store.atoms].filter((a) => a.k !== 'regra_comportamento');
+    let rankedAtoms = this.store.atoms.filter(a=>a.k!=='regra_comportamento' &&
+      a.c!=='biometria' && a.source!=='biometric' && (!a.vault_id || a.vault_id===vaults.active.vault_id));
+    const totalCount = rankedAtoms.length;
 
     if (currentQuery) {
       const stopwords = new Set(['que', 'com', 'para', 'por', 'como', 'mais', 'meu', 'minha', 'onde', 'qual', 'quem', 'isso', 'esse', 'essa', 'este', 'esta', 'dos', 'das', 'uma', 'uns', 'umas']);
@@ -1337,6 +1289,8 @@ export class MemoryCompressorService {
     }
 
     const catLabels: Record<MemoryCategory, string> = {
+      perfil: 'Perfil do usuário',
+      relacoes: 'Relações',
       preferencias: 'Preferências',
       projetos: 'Projetos',
       decisoes: 'Decisões',

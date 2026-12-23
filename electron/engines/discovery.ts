@@ -1,0 +1,110 @@
+import { EngineCatalog, EngineError, parseConnection } from './catalog';
+import { fetchCheaperModels } from './cheaper';
+import { cheaperLive, type ConnectionDraft, type Discovery, type Cap, type Provider } from './schema';
+
+function label(x: unknown) {
+  return typeof x === 'string'
+    ? x
+        .replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '')
+        .trim()
+        .slice(0, 100)
+    : '';
+}
+function limit(n: unknown) {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= 100000000 ? n : undefined;
+}
+function model(p: Provider, row: Record<string, any>): Discovery | undefined {
+  const raw = p === 'ollama' ? row.model || row.name : p === 'gemini' ? row.name : row.id;
+  if (typeof raw !== 'string') return;
+  const id = p === 'gemini' ? raw.replace(/^models\//, '') : raw;
+  if (!/^[\w./:+@-]{1,240}$/.test(id) || id.includes('..')) return;
+  const caps: Cap[] = [];
+  const contains = (a: unknown, s: string) => Array.isArray(a) && a.includes(s);
+  const input = row.architecture?.input_modalities ?? row.input_modalities;
+  const output = row.architecture?.output_modalities ?? row.output_modalities;
+  const methods = row.supportedGenerationMethods;
+  if (contains(output, 'text') || contains(methods, 'generateContent')) caps.push('text');
+  if (contains(row.supported_parameters, 'tools') || contains(row.capabilities, 'tools')) caps.push('tools');
+  if (contains(input, 'image')) caps.push('vision');
+  if (contains(input, 'audio') || contains(output, 'audio')) caps.push('audio');
+  if (
+    contains(methods, 'embedContent') ||
+    contains(output, 'embeddings') ||
+    contains(row.capabilities, 'embedding')
+  )
+    caps.push('embedding');
+  return {
+    id,
+    name: label(p === 'gemini' ? row.displayName : row.name) || label(id),
+    owner: label(row.owned_by || row.details?.family || id.split('/').slice(0, -1).join('/')),
+    caps,
+    contextWindow: limit(row.context_window ?? row.context_length ?? row.inputTokenLimit),
+    maxOutput: limit(row.max_output_tokens ?? row.top_provider?.max_completion_tokens ?? row.outputTokenLimit),
+    unavailable: (p === 'local' || p === 'ollama') && /[:-]cloud$/i.test(id),
+  };
+}
+
+export async function discover(store: EngineCatalog, d: ConnectionDraft, checkOnly = false): Promise<Discovery[]> {
+  const p = parseConnection(d);
+  const key = await store.connectionKey(d);
+  try {
+    if (p.provider === 'cheaper')
+      return (await fetchCheaperModels(key)).map((m) => {
+        const live = cheaperLive(m);
+        const chat = m.endpoints.includes('/v1/chat/completions');
+        return {
+          id: m.id,
+          name: label(m.id),
+          caps: live ? ['audio'] : chat ? (m.tools ? ['text', 'tools'] : ['text']) : [],
+          audio: live ? ['realtime'] : undefined,
+          unavailable: !chat && !live,
+        };
+      });
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    const gemini = p.provider === 'gemini';
+    if (key) {
+      if (gemini) headers['x-goog-api-key'] = key;
+      else headers.Authorization = 'Bearer ' + key;
+    }
+    const signal = AbortSignal.timeout(20000);
+    const url = new URL(p.base + (p.provider === 'ollama' ? '/api/tags' : '/models'));
+    const found = new Map<string, Discovery>();
+    const pages = new Set<string>();
+    if (gemini) url.searchParams.set('pageSize', checkOnly ? '1' : '100');
+    while (true) {
+      const res = await fetch(url.href, { method: 'GET', headers, signal, redirect: 'error' });
+      if (!res.ok) {
+        const reason: Record<number, string> = {
+          401: 'Confira a chave.',
+          403: 'Acesso negado. Confira as permissões da chave.',
+          404: 'Confira a URL base ou adicione um ID manualmente.',
+          429: 'Limite de solicitações atingido. Tente mais tarde.',
+        };
+        throw new EngineError(
+          'HTTP ' + res.status + ' · ' + (reason[res.status] || 'O provedor não retornou o catálogo.'),
+        );
+      }
+      const body = await res.json();
+      const rows = gemini || p.provider === 'ollama' ? body?.models : body?.data;
+      if (!Array.isArray(rows))
+        throw new EngineError('Formato de catálogo incompatível. Confira a URL e o protocolo.');
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const m = model(p.provider, row);
+        if (m && (!key || ![m.id, m.name, m.owner].some((s) => s?.includes(key)))) found.set(m.id, m);
+      }
+      const token = gemini && body.nextPageToken;
+      if (checkOnly || !token) break;
+      if (typeof token !== 'string' || pages.has(token) || pages.size >= 100)
+        throw new EngineError('Paginação inválida no catálogo.');
+      pages.add(token);
+      url.searchParams.set('pageToken', token);
+    }
+    return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
+  } catch (e) {
+    if (e instanceof EngineError) throw e;
+    if (e instanceof Error && e.name === 'TimeoutError')
+      throw new EngineError('Tempo de conexão esgotado. Confira o servidor.');
+    throw new EngineError('Sem acesso ao catálogo. Confira a URL, a rede e o protocolo.');
+  }
+}

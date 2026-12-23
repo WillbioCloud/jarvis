@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import {activeGuide,executable,locateForAction,prepareArrow,type Choice} from './windowGuide';
 import {GuideError,resolveGuideModel,type Point,type Frame} from './guideCore';
 import {automation,powershell,authorizeTarget,risky} from './uiAutomation';
-import {requestedControl,controlData,needsNavigation,observedTarget,stepLimit,callPlan,desktopRequest,directUrl,matching,parseCall,requestedChromeProfile,requestedSite,webUrl,type Control,type UiResult} from './uiTools';
+import {browserDestination,requestedControl,controlData,needsNavigation,observedTarget,stepLimit,callPlan,desktopRequest,directUrl,matching,parseCall,requestedChromeProfile,requestedSite,webUrl,type Control,type UiResult} from './uiTools';
 import {readChromeProfiles,navigateBrowser} from './windowsApps';
 import {norm,safeRequest,type UiStep,type UiPlan} from './uiPlan';
 import {sequence,outcome,stepName,TaskFault,type Progress,type Receipt} from './uiSequence';
@@ -84,12 +84,12 @@ function worker(rust:boolean,signal:AbortSignal,onFailure?:(e:TaskFault)=>void,o
 }
 
 const html=`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'">
-<style>*{box-sizing:border-box}body{margin:4px;background:transparent;color:#eaf7ff;font:14px/1.35 'Segoe UI'}
-main{border-radius:26px;border:1px solid #62d8ff;background:#071e33;padding:14px 20px;max-height:207px;display:flex;flex-direction:column;gap:8px}
-strong{color:#8cefff}p{margin:0;overflow:auto;overflow-wrap:anywhere;white-space:pre-line}
+<style>*{box-sizing:border-box}body{margin:4px;background:transparent;color:#e5e2e1;font:14px/1.35 'Segoe UI'}
+main{border-radius:12px;border:1px solid #46464b;background:#1c1b1c;padding:14px 20px;max-height:207px;display:flex;flex-direction:column;gap:8px}
+strong{color:#e5e2e1}p{margin:0;overflow:auto;overflow-wrap:anywhere;white-space:pre-line}
 footer{display:flex;gap:6px;flex-wrap:wrap;overflow:auto;flex-shrink:0;max-height:96px}
-button{font:600 13px 'Segoe UI';border-radius:18px;background:#90ecff;border:0;color:#062338;padding:6px 12px;cursor:pointer;max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
-button:last-child{background:#1e425f;color:white;order:-1}button:hover{filter:brightness(1.2)}</style>
+button{font:600 13px 'Segoe UI';border-radius:6px;background:#c8c6c9;border:0;color:#303033;padding:6px 12px;cursor:pointer;max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+button:last-child{background:#353435;color:#e5e2e1;order:-1}button:hover{filter:brightness(1.2)}</style>
 <main><strong></strong><p></p><footer></footer></main>`;
 
 class Display {
@@ -282,6 +282,8 @@ class Task {
     }
     if(name==='open_browser' && this.calls===1){
       const url=webUrl(args.url),site=requestedSite(this.query);
+      const requested=browserDestination(this.query);
+      if(requested?.chrome && !args.profile && args.browser!=='chrome')throw fault('unsafe');
       if(!url || !(directUrl(this.query)===url.href ||
         site && url.protocol==='https:' && url.hostname.replace(/^www\./,'')===site.host && url.pathname!=='/'))throw fault('unsafe');
       if(risky(decodeURIComponent(url.pathname+url.search+url.hash)))
@@ -291,7 +293,8 @@ class Task {
       if(!await navigateBrowser(url.href,args.profile,signal,args.browser==='chrome'))throw fault('dispatch');
       signal.throwIfAborted();
       this.progress.receipt='verified';
-      return {ok:true,verified:true,message:'Conferi o endereço no navegador, senhor.'};
+      return {ok:true,verified:true,message:args.browser==='chrome'||args.profile?
+        'Conferi '+url.hostname+' na barra de endereços do Chrome, senhor.':'Conferi o endereço no navegador, senhor.'};
     }
     if(name==='ui_list_windows'){
       const windows=this.inventory.choices.filter(c=>c.pid!==process.pid).map(c=>c.title);

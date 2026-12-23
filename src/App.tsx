@@ -7,7 +7,7 @@ import { vaults } from './services/vaults';
 import { decision, routes } from './services/memoryFirst';
 import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import {
-  Mic, Send, Terminal, FileText, X, Cpu, Square, CheckCircle2, Paperclip, UserRound,
+  Terminal, X, Cpu, Square, CheckCircle2,
   Database, RefreshCw, Trash2, ChevronDown, ChevronUp, AlertCircle,
 } from 'lucide-react';
 import { jarvisStreamService, AgentStep } from './services/geminiStream';
@@ -16,10 +16,11 @@ import { voiceRecorder } from './services/voiceRecorder';
 import { wakeWordService } from './services/wakeWordService';
 import { chatHistoryService } from './services/chatHistoryService';
 import { JarvisOrb } from './components/JarvisOrb';
+import { Agenda } from './components/HudTools';
 import { OrbBar } from './components/OrbBar';
 import { orbSessionController } from './services/orbSessionController';
 import { VaultPanel } from './components/VaultPanel';
-import { Hud, Reactor, type HudPanel } from './components/Hud';
+import { Hud, Reactor, SymbolIcon, type HudPanel } from './components/Hud';
 import { safeImage, type HudMedia } from './components/HudStage';
 import { cleanTranscript, useHudTranscript } from './components/useHudTranscript';
 import { KnowledgeGraphView } from './components/KnowledgeGraphView';
@@ -51,11 +52,11 @@ function StepsTracker({ steps, isLive }: { steps: AgentStep[]; isLive?: boolean 
   const activeStep = steps.find(s => s.status === 'running') || steps[steps.length - 1];
 
   return (
-    <div className="mt-2 mb-1 rounded-lg border border-cyan-500/25 bg-slate-950/60 backdrop-blur-md overflow-hidden text-xs">
+    <div className="hud-steps mt-2 rounded-md border overflow-hidden text-xs">
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center justify-between px-3 py-1.5 bg-slate-900/50 hover:bg-slate-900/80 transition-colors text-slate-300 font-mono select-none"
+        className="w-full flex items-center justify-between px-2 py-1 select-none"
       >
         <div className="flex items-center gap-2">
           {isAnyRunning ? (
@@ -136,7 +137,7 @@ export default function App() {
   const [orbIntensity, setOrbIntensity] = useState(10);
   const [liveStreamText, setLiveStreamText] = useState('');
   const [activeTab, setActiveTab] = useState<HudPanel>('chat');
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'Voz do Jarvis' | undefined>(undefined);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'Voz' | undefined>(undefined);
   const [media, setMedia] = useState<HudMedia | null>(null);
   const selectPanel = useCallback((next: HudPanel) => {
     if (next !== 'memory') setSettingsInitialTab(undefined);
@@ -1401,7 +1402,7 @@ export default function App() {
             />
           </div>
         ) : (
-          <div className="w-[460px] flex flex-col justify-start shrink-0 pointer-events-auto">
+          <div className="w-[332px] flex flex-col justify-start shrink-0 pointer-events-auto">
             <OrbBar
               inputRef={orbInputRef}
               sessionActive={orbSession.sessionActive}
@@ -1427,7 +1428,7 @@ export default function App() {
     setActiveTab('chat');
   };
   const openVoiceSettings = () => {
-    setSettingsInitialTab('Voz do Jarvis');
+    setSettingsInitialTab('Voz');
     setActiveTab('memory');
   };
   const toolView = activeTab === 'memory' ? (
@@ -1439,79 +1440,7 @@ export default function App() {
     vaults.active.vault_id === 'owner' ? <NotesEditor mode="fullscreen" onClose={dismiss} />
       : <p>As notas estão disponíveis apenas no perfil do proprietário.</p>
   ) : activeTab === 'agenda' ? (
-      <div className="flex-1 min-h-0 flex flex-col p-4 bg-slate-950/70 overflow-hidden font-mono text-xs">
-        <div className="flex items-center justify-between pb-3 border-b border-cyan-500/20 mb-3">
-          <div className="flex items-center gap-2">
-            <FileText className="w-4 h-4 text-cyan-400" />
-            <span className="font-bold text-cyan-300 text-sm">Agenda</span>
-          </div>
-          <span className="text-[11px] text-slate-400">
-            {reminders.filter(r => r.status === 'pending').length} pendente(s)
-          </span>
-          <button title="Fechar agenda" onClick={dismiss}><X size={18} /></button>
-        </div>
-        <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-          {reminders.length === 0 ? (
-            <div className="text-center py-12 text-slate-300">
-              <FileText className="w-10 h-10 mx-auto mb-2 opacity-40 text-cyan-400" />
-              <p>Nenhum lembrete registrado.</p>
-              <p className="text-[10px] text-slate-400 mt-1">Diga: "Jarvis, me lembre de beber água daqui a 1 minuto"</p>
-            </div>
-          ) : (
-            reminders.map((rem) => (
-              <div
-                key={rem.id}
-                className={`p-3 rounded-xl border transition-all flex items-start justify-between gap-3 ${
-                  rem.status === 'pending'
-                    ? 'bg-slate-900/90 border-cyan-500/40 shadow-sm'
-                    : 'bg-slate-950/40 border-slate-800/60 opacity-60'
-                }`}
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className={`font-bold text-sm ${rem.status === 'pending' ? 'text-cyan-200' : 'text-slate-400 line-through'}`}>
-                      {rem.title}
-                    </span>
-                    <span
-                      className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-bold ${
-                        rem.status === 'pending'
-                          ? 'bg-cyan-950 text-cyan-300 border border-cyan-500/40'
-                          : rem.status === 'triggered'
-                          ? 'bg-amber-950 text-amber-300 border border-amber-500/40'
-                          : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {rem.status === 'pending' ? 'Pendente' : rem.status === 'triggered' ? 'Disparado' : 'Concluído'}
-                    </span>
-                  </div>
-                  <p className="text-slate-300 text-xs font-sans">{rem.content}</p>
-                  <div className="text-[10px] text-amber-400/90 flex items-center gap-1.5 pt-1">
-                    <span>⏰ Horário: {new Date(rem.dueAt).toLocaleString('pt-BR')}</span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0 pt-1">
-                  {rem.status === 'pending' && (
-                    <button
-                      onClick={() => window.electronAPI?.dismissReminder?.(rem.id)}
-                      className="p-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 transition-all cursor-pointer"
-                      title="Marcar como feito"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                    </button>
-                  )}
-                  <button
-                    onClick={() => window.electronAPI?.deleteReminder?.(rem.id)}
-                    className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900 border border-rose-500/30 text-rose-300 transition-all cursor-pointer"
-                    title="Excluir lembrete"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+    <Agenda items={reminders} close={dismiss}/>
   ) : null;
 
   const hudView = (
@@ -1645,11 +1574,9 @@ export default function App() {
       <div className="hud-messages" ref={messagesContainerRef} role="log" aria-label="Histórico de mensagens">
         {messages.map(msg => (
           <article className={'hud-message ' + msg.sender} key={msg.id}>
-            {msg.sender === 'jarvis' && <Reactor />}
-            {msg.sender === 'user' && <UserRound />}
             <div className="hud-message-content">
               {msg.sender !== 'user' && <header>
-                {msg.sender === 'jarvis' ? 'J.A.R.V.I.S.' : /whisper/i.test(msg.text) ? 'Registro anterior · ' + (msg.createdAt ? new Date(msg.createdAt).toLocaleDateString() : msg.timestamp) : 'Sistema'} <time>{msg.timestamp}</time>
+                {msg.sender === 'jarvis' ? <><Reactor/>Assistente</> : /whisper/i.test(msg.text) ? 'Registro anterior · ' + (msg.createdAt ? new Date(msg.createdAt).toLocaleDateString() : msg.timestamp) : 'Sistema'} <time>{msg.timestamp}</time>
               </header>}
               <div className="hud-bubble">
                 <div className="whitespace-pre-wrap">{msg.source === 'voice' ? cleanTranscript(msg.text) : msg.text}</div>
@@ -1667,7 +1594,7 @@ export default function App() {
                 {msg.toolUsed && (
                   <div className="mt-2 pt-2 border-t border-cyan-500/20 flex items-center gap-1.5 text-xs text-cyan-400 font-mono">
                     <Terminal className="w-3.5 h-3.5" />
-                    <span>Ferramenta executada: <strong>{msg.toolUsed}</strong></span>
+                    <span>{msg.toolUsed}</span>
                   </div>
                 )}
               </div>
@@ -1677,9 +1604,8 @@ export default function App() {
         ))}
         {(liveStreamText || (liveSteps.length > 0 && turnActiveRef.current)) && (
           <article className="hud-message jarvis">
-            <Reactor />
             <div className="hud-message-content">
-              <header>J.A.R.V.I.S.</header>
+              <header><Reactor/>Assistente</header>
               <div className="hud-bubble">
                 {liveSteps.length > 0 && <StepsTracker steps={liveSteps} isLive />}
                 <div className="whitespace-pre-wrap">{liveStreamText || 'Processando…'}</div>
@@ -1746,7 +1672,7 @@ export default function App() {
             if (!file) imageInputRef.current?.click();
             else { setFile(undefined); setNotice(''); }
           }}>
-          {file ? <X /> : <Paperclip />}
+          {file ? <X /> : <SymbolIcon name="attach_file" size={18}/>}
         </button>
         <input ref={inputRef} type="text" value={prompt} disabled={loadingFile} onChange={e => setPrompt(e.target.value)}
           aria-label="Mensagem" placeholder="Digite sua mensagem…" />
@@ -1754,10 +1680,10 @@ export default function App() {
           title={dictating ? 'Parar ditado' : 'Ditar no HUD'}
           disabled={dictation.phase === 'transcribing' || loadingFile || isVoiceRecording}
           onClick={dictation.toggle}>
-          {dictating ? <Square fill="currentColor" /> : <Mic />}
+          {dictating ? <Square fill="currentColor" /> : <SymbolIcon name="mic" size={18}/>}
         </button>
         <button type="submit" title="Enviar texto (Enter)"
-          disabled={dictating || loadingFile || (!orbSession.sessionActive && assistantState === 'thinking') || (!prompt.trim() && !file)}><Send /></button>
+          disabled={dictating || loadingFile || (!orbSession.sessionActive && assistantState === 'thinking') || (!prompt.trim() && !file)}><SymbolIcon name="arrow_upward" /></button>
       </form>
     </Hud>
   );

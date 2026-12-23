@@ -5,6 +5,7 @@ import { registerLocalDesktop } from './localDesktop';
 import { uiTools } from './uiTools';
 import { attachHudWindow, portalPreferences, registerHudShortcut } from './hudWindow';
 import { complete as engineComplete, previousChat } from './engines/completion';
+import { traceVoiceProfile } from './engines/log';
 import { registerEngines } from './engines/runtime';
 import { errorText as engineError } from './engines/catalog';
 import { voicePreferences, speakerChecks, sttLabels } from './voicePreferences';
@@ -79,7 +80,7 @@ process.on('unhandledRejection', (reason: any) => {
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
-const ORB_BAR_WIDTH = 460;
+const ORB_BAR_WIDTH = 332;
 const ORB_BAR_HEIGHT = 56;
 const ORB_TOP_OFFSET = 14;
 const ORB_PANEL_HEIGHT = 420;
@@ -456,7 +457,7 @@ function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
   if (mode === 'hud') {
     if (currentMode === 'stage') applyWindowMode('orb');
     if (!mainWindow.isVisible()) mainWindow.showInactive();
-    mainWindow.setAlwaysOnTop(true);
+    mainWindow.setAlwaysOnTop(!getHudWindow()?.isVisible() || !!getHudWindow()?.isMinimized());
     mainWindow.webContents.send('set-mode', 'hud');
     return;
   }
@@ -507,7 +508,7 @@ function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
     // Conforme AGENTS.md Regra 4: manter setIgnoreMouseEvents(false) ativo no modo Orbe (sem polling)
     mainWindow.setIgnoreMouseEvents(false);
   }
-  mainWindow.setAlwaysOnTop(true);
+  mainWindow.setAlwaysOnTop(!getHudWindow()?.isVisible() || !!getHudWindow()?.isMinimized());
   mainWindow.show();
   if (mode !== 'stage') {
     mainWindow.focus();
@@ -575,12 +576,12 @@ let cloudflareSttCooldownUntil = 0;
 let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
-  const engines = registerEngines(() => mainWindow);
+  const engines = registerEngines(() => mainWindow,()=>voice.read());
   const voiceSettings = () => {
     const choices = engines.store.view().choices;
     const base = voice.read();
-    return {...base, stt: choices.stt==='builtin' ? 'local' as const : base.stt,
-      tts: choices.tts==='builtin' ? 'pocket' as const : base.tts,
+    return {...base, stt: choices.stt==='builtin' ? 'local' as const : choices.stt==='groq'||choices.stt==='cloudflare'?choices.stt as 'groq'|'cloudflare':base.stt,
+      tts: choices.tts==='builtin' ? 'pocket' as const : choices.tts==='profiles'?'profiles' as const:base.tts,
       engineStt: !!engines.store.selected('stt'), live: !!engines.store.selected('realtime')};
   };
   const voice = voicePreferences(app.getPath('userData'));
@@ -1920,19 +1921,19 @@ function setupIPC() {
   });
 
   ipcMain.handle('tts:save-profile', (_e, payload: any) => {
-    return jarvisTts.saveProfile(payload);
+    return traceVoiceProfile('Salvar perfil',payload?.profile?.model,()=>jarvisTts.saveProfile(payload));
   });
 
   ipcMain.handle('tts:delete-profile', (_e, profileId: string) => {
-    return jarvisTts.deleteProfile(profileId);
+    return traceVoiceProfile('Excluir perfil',undefined,()=>jarvisTts.deleteProfile(profileId));
   });
 
   ipcMain.handle('tts:clear-profile-key', (_e, profileId: string) => {
-    return jarvisTts.clearSavedKey(profileId);
+    return traceVoiceProfile('Limpar chave do perfil',undefined,()=>jarvisTts.clearSavedKey(profileId));
   });
 
   ipcMain.handle('tts:save-routing', (_e, payload: any) => {
-    return jarvisTts.saveRouting(payload);
+    return traceVoiceProfile('Salvar roteamento',undefined,()=>jarvisTts.saveRouting(payload));
   });
 
   ipcMain.handle('tts:speak', async (_e, text: string, options?: any) => {
@@ -1946,10 +1947,31 @@ function setupIPC() {
   });
 
   ipcMain.handle('tts:test-profile', async (_e, payload: any) => {
-    return jarvisTts.testProfile(payload);
+    return traceVoiceProfile('Testar perfil',payload?.profile?.model,()=>jarvisTts.testProfile(payload));
   });
 
   const attachmentModel = 'muse-ember-1.1';
+  ipcMain.handle('engines:defaults', () => {
+    const env=process.env;
+    const legacy=previousChat(env)?.model;
+    const nim=!!env.NVIDIA_API_KEY?.trim();
+    const state=jarvisTts.getPublicState();
+    const profile=state.profiles.find(p=>p.id===state.primaryProfileId);
+    const chat=(light:boolean)=>{
+      const id=light?env.OPENROUTER_FAST_MODEL||NVIDIA_NIM_MODELS[1]:env.OPENROUTER_CHAT_MODEL;
+      if(nim)return 'NVIDIA · '+NVIDIA_NIM_MODELS[light?1:0];
+      if(env.OPENROUTER_API_KEY && id)return 'OpenRouter · '+id;
+      if(legacy)return legacy.name+' · '+legacy.model;
+      if(env.CLOUDFLARE_API_TOKEN)return 'Cloudflare · '+(env.CLOUDFLARE_MODEL||'@cf/meta/llama-3.1-8b-instruct');
+      if(env.APINEX_API_KEY)return 'Apinex · '+(env.APINEX_MODEL||'free/gemini-4-hydrogen');
+      return 'Sem modelo';
+    };
+    return {planner:chat(true),fast:chat(true),heavy:chat(false),consolidator:chat(true),
+      vision:env.CHEAPER_INFERENCE_API_KEY?'CheaperInference · '+attachmentModel:env.OPENROUTER_VISION_MODEL?'OpenRouter · '+env.OPENROUTER_VISION_MODEL:'Sem modelo',
+      groq:'Groq · '+(env.GROQ_WHISPER_MODEL||'whisper-large-v3-turbo'),
+      profiles:profile?profile.provider+' · '+profile.model+' · '+profile.name:'Perfil de voz indisponível',
+      available:voice.read().available};
+  });
   ipcMain.handle('hud:runtime', () => ({
     stt: engines.store.selected('realtime')?.name || engines.store.selected('stt')?.name || sttLabels[voiceSettings().stt],
     tts: engines.store.selected('realtime')?.name || engines.store.selected('tts')?.name || (voiceSettings().tts === 'pocket' ? 'Pocket TTS local' : undefined),
@@ -1980,7 +2002,7 @@ function setupIPC() {
     const vision = request.route === 'vision';
     const chat = request.route === 'chat';
     const role = chat ? request.role : undefined;
-    const selected = chat ? request.model?.trim() : '';
+    const selected = chat ? engines.store.route(role).previous || request.model?.trim() : '';
     const nim = chat && (selected?.startsWith('nim:') || (!selected && Boolean(process.env.NVIDIA_API_KEY?.trim())));
     const apiKey = (vision ? process.env.CHEAPER_INFERENCE_API_KEY : nim ? process.env.NVIDIA_API_KEY : process.env.OPENROUTER_API_KEY)?.trim();
     const light = role && role !== 'heavy';

@@ -43,6 +43,7 @@ export interface ElectronAPIConfig {
 }
 
 const electronAPI = {
+  engineDefaults: () => ipcRenderer.invoke('engines:defaults'),
   engineCommand: (command: import('./engines/schema').EngineCommand) => ipcRenderer.invoke('engines:command', command),
   engineSearch: (data: import('./engines/schema').MemoryRequest) => ipcRenderer.invoke('engines:search', data),
   onEnginesChanged: (callback: (catalog:import('./engines/schema').Catalog)=>void) => {

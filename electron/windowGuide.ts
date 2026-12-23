@@ -142,11 +142,16 @@ export async function prepareArrow(point: Point, signal: AbortSignal) {
   arrow.setIgnoreMouseEvents(true);
   arrow.setAlwaysOnTop(true, 'screen-saver');
   const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <style>body{margin:0;overflow:hidden}svg{filter:drop-shadow(0 1px 3px #001632)}</style>
+    <style>body{margin:0;overflow:hidden}svg{filter:drop-shadow(0 1px 3px #0003)}</style>
     <svg width="104" height="104" viewBox="${-offsetX} ${-offsetY} 104 104" xmlns="http://www.w3.org/2000/svg">
-    <path transform="scale(${offsetX > 80 ? -0.1 : 0.1} ${offsetY > 80 ? -0.1 : 0.1}) translate(-10 -10)"
-      d="M46 22 C27 14 12 26 24 52 L80 192 C90 218 107 220 121 195 C140 159 169 135 195 122 C222 108 219 91 191 80 Z"
-      fill="#F5F5F5" stroke="#000" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    <g transform="scale(${offsetX > 80 ? -1 : 1} ${offsetY > 80 ? -1 : 1})">
+      <svg width="28" height="28" viewBox="0 0 313 307">
+        <defs><path id="pointer" d="M3.15862 55.4351C-9.75164 24.4153 19.0196 -7.73654 51.2774 1.66242L284.153 69.5153C324.32 81.2189 321.83 138.941 280.804 147.142L214.096 160.478C196.937 163.908 183.999 178.094 182.159 195.495L174.185 270.896C169.828 312.098 113.398 320.31 97.4778 282.059L3.15862 55.4351Z"/>
+          <clipPath id="inside"><use href="#pointer"/></clipPath>
+        </defs>
+        <use href="#pointer" fill="#FDF8F8" stroke="#121315" stroke-width="28" clip-path="url(#inside)"/>
+      </svg>
+    </g></svg>`;
   await arrow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
   signal.throwIfAborted();
   const actual = arrow.getBounds();
@@ -167,7 +172,7 @@ export async function prepareArrow(point: Point, signal: AbortSignal) {
     },
     pulse() {
       if (signal.aborted || arrow.isDestroyed()) return;
-      void arrow.webContents.insertCSS(`body::after{content:"";position:fixed;left:${offsetX-7}px;top:${offsetY-7}px;width:10px;height:10px;border:2px solid #00f5ff;border-radius:50%;animation:pulse .46s ease-out forwards}@keyframes pulse{to{transform:scale(3);opacity:0}}`).catch(()=>{});
+      void arrow.webContents.insertCSS(`body::after{content:"";position:fixed;left:${offsetX-7}px;top:${offsetY-7}px;width:10px;height:10px;border:2px solid #c8c6c9;border-radius:50%;animation:pulse .46s ease-out forwards}@keyframes pulse{to{transform:scale(3);opacity:0}}`).catch(()=>{});
     }
   });
 }

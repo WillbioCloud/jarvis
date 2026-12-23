@@ -123,6 +123,7 @@ async function runTests() {
           speakerVerification: hints?.passiveSpeakerCheck
             ? {
                 verified: true,
+                vault_id: 'owner',
                 ownerEnrolled: true,
                 score: 0.91,
                 threshold: 0.8,
@@ -264,6 +265,15 @@ async function runTests() {
     ttsOutputRms: 0.08,
   });
 
+  // Fala aceita sem reconhecimento usa a resposta restrita, sem histórico de proprietário.
+  let restrictedCalls=0;
+  (globalThis as any).window.electronAPI.completeModel = async (request:any)=>{
+    restrictedCalls++;
+    modelCalls++;
+    assert.equal(request.messages.length,2);
+    assert.match(request.messages[0].content,/Sem acesso a dados pessoais/);
+    return {text:'Posso ajudar, senhor.'};
+  };
   // Usuário falando com TV ligada e leve queda no score biométrico (0.71 vs 0.80) ainda é aceito pelo primeiro plano nítido!
   (globalThis as any).window.electronAPI.transcribeAudio = async () => ({
     success: true,
@@ -288,6 +298,7 @@ async function runTests() {
     },
     { manualSession: true, localOnly: true, wasBargeIn: true, text: '', metrics: mixedMetrics }
   );
+  assert.equal(restrictedCalls,1);
   assert.equal(modelCalls, 1, 'Fala próxima do usuário com TV ligada e barge-in deve ser aceita');
   assert.equal(onboardingTriggered, false, 'Não deve forçar nova identificação');
   assert.equal(orbAudioGate.getStats().acceptedRequestCount, 1);

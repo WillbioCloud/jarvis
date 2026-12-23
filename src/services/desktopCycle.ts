@@ -1,5 +1,5 @@
 import { destination, windowName, isUiRequest, literalPlan, norm, safeRequest, stopRequest, validatePlan } from '../../electron/uiPlan';
-import { risky, matching, requestedControl, needsNavigation, navigationGoal, controlData, observedTarget, stepLimit, callPlan, desktopRequest, directUrl, parseCall, requestedChromeProfile, requestedSite, stepCall, uiTools, webUrl, type UiCall, type UiResult } from '../../electron/uiTools';
+import { browserDestination, risky, matching, requestedControl, needsNavigation, navigationGoal, controlData, observedTarget, stepLimit, callPlan, desktopRequest, directUrl, parseCall, requestedChromeProfile, requestedSite, stepCall, uiTools, webUrl, type UiCall, type UiResult } from '../../electron/uiTools';
 import type { ElectronAPI } from '../types/electron';
 import { memoryCompressor } from './memoryCompressor';
 import { toolRegistry } from './toolRegistry';
@@ -90,7 +90,8 @@ export class DesktopCycle {
       }
     }
     const site=requestedSite(query);
-    let url=directUrl(query);
+    const destinationWeb=browserDestination(query);
+    let url=destinationWeb?.url??directUrl(query);
     const profile=requestedChromeProfile(query,ctx.chrome===true);
     if(!desktopRequest(query) && !profile)return null;
     if(!owner)return failed('Essa ação exige o perfil do proprietário, senhor.');
@@ -115,7 +116,7 @@ export class DesktopCycle {
     const navigate=!url && !profile && navigationGoal(query);
     const target=destination(query);
     const title=windowName(query);
-    let call:UiCall|null=url?{name:'open_browser',args:ctx.profile?{url,profile:ctx.profile}:ctx.chrome?{url,browser:'chrome'}:{url}}:
+    let call:UiCall|null=url?{name:'open_browser',args:ctx.profile?{url,profile:ctx.profile}:ctx.chrome||destinationWeb?.chrome?{url,browser:'chrome'}:{url}}:
       profile?{name:'chrome_profile',args:{label:profile,mode:defer?'lookup':'activate'}}:
       list?{name:'ui_list_windows',args:{}}:
       observe||navigate?{name:'ui_observe',args:title?{window:title}:{}}:await proposal(query,api);

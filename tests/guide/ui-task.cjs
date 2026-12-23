@@ -110,7 +110,7 @@ async function run(){
     };
   });
   require(path.join(out,'uiTask.js')).registerUiTasks(()=>main);
-  if(process.argv.includes('--chrome')) return chromeSequence(main,arrows);
+  if(process.argv.includes('--chrome')||process.argv.includes('--tab')) return chromeSequence(main,arrows);
   fixture=spawn('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:true,env:{...process.env,TEST_NAME:title}});
   let output='';
   fixture.stdout.on('data',chunk=>output+=chunk);
@@ -181,9 +181,11 @@ async function chromeSequence(main,arrows) {
   const fs=require('node:fs');
   const cp=require('node:child_process');
   const {pathToFileURL}=require('node:url');
-  const {directDesktop}=require(path.join(root,'node_modules/.cache/jarvis-internal/src/services/localIntent.js'));
+  const tab=process.argv.includes('--tab');
+  const {directDesktop}=tab?{}:require(path.join(root,'node_modules/.cache/jarvis-internal/src/services/localIntent.js'));
   const {literalPlan,validatePlan}=require(path.join(out,'uiPlan.js'));
-  const temp=fs.mkdtempSync(path.join(root,'JarvisTeste-'));
+  const sandbox=tab?require('node:os').tmpdir():root;
+  const temp=fs.mkdtempSync(path.join(sandbox,'JarvisTeste-'));
   const profile=path.join(temp,'Chrome');
   const folder=path.join(temp,'Pasta');
   fs.mkdirSync(folder);
@@ -201,10 +203,14 @@ async function chromeSequence(main,arrows) {
   // Only the test harness adds the disposable profile and two local documents.
   cp.spawn=(exe,args,options)=>{
     if(path.basename(exe).toLowerCase()!=='chrome.exe')return spawnOriginal(exe,args,options);
+    if(tab && chrome){
+      assert.deepEqual(args,['https://instagram.com/']);
+      return spawnOriginal(exe,['--user-data-dir='+profile,...args],options);
+    }
     assert(!chrome && args.length===0);
     return chrome=spawnOriginal(exe,['--user-data-dir='+profile,'--no-first-run','--no-default-browser-check',
       '--disable-background-networking','--disable-sync','--disable-component-update','--disable-extensions',
-      '--host-resolver-rules=MAP * ~NOTFOUND','--new-window',...pages],options);
+      ...(tab?[]:['--host-resolver-rules=MAP * ~NOTFOUND']),'--new-window',...pages],options);
   };
   try{
     require(path.join(out,'localDesktop.js')).registerLocalDesktop(()=>main);
@@ -216,6 +222,29 @@ async function chromeSequence(main,arrows) {
       console.log(r.message);
       assert(r.ok);
     };
+    if(tab){
+      const {openInstalled}=require(path.join(out,'windowsApps.js'));
+      const {browserDestination}=require(path.join(out,'uiTools.js'));
+      const started=await openInstalled('Chrome');
+      console.log('Chrome temporário:',started.message);
+      assert(chrome?.pid,started.message);
+      await wait(1700);
+      const q='Abra uma aba no Chrome com o Instagram.';
+      const {url,chrome:requested}=browserDestination(q);
+      assert(requested);
+      const id=await js('window.electronAPI.beginUiTask('+JSON.stringify(q)+')');
+      assert(id);
+      const call={name:'open_browser',args:{url,browser:'chrome'}};
+      const r=await js('window.electronAPI.executeUiTask('+JSON.stringify(id)+','+JSON.stringify(call)+')');
+      assert(r.verified&&r.ok,r.message);
+      const count=Number(ps(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $root=[System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id ${chrome.pid}).MainWindowHandle)
+        $cond=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::TabItem)
+        $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond).Count`));
+      assert(count>=3,'Chrome não preservou as duas abas iniciais');
+      console.log('PASS Chrome isolado · barra conferida e abas:',count);
+      return;
+    }
     await local('Abre a pasta '+folder);
     await local('Abre o Chrome');
     assert(chrome?.pid);
@@ -240,8 +269,8 @@ async function chromeSequence(main,arrows) {
     }
     ps('$old=@('+ (previous.split(/\s+/).filter(n=>/^\d+$/.test(n)).join(',')) +'); foreach ($w in (New-Object -ComObject Shell.Application).Windows()) { if ($w.HWND -notin $old -and $w.Document.Folder.Self.Path -eq $env:TEST_FOLDER) { $w.Quit() } }');
     await wait(350);
-    if(path.dirname(fs.realpathSync(temp))===fs.realpathSync(root) && path.basename(temp).startsWith('JarvisTeste-'))
-      fs.rmSync(temp,{recursive:true,maxRetries:4});
+    if(path.dirname(fs.realpathSync(temp))===fs.realpathSync(sandbox) && path.basename(temp).startsWith('JarvisTeste-'))
+      await fs.promises.rm(temp,{recursive:true,maxRetries:12,retryDelay:180});
   }
 }
 
