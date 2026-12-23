@@ -84,22 +84,7 @@ async function run(){
   await main.loadURL('data:text/html,<title>Test</title>');
   const arrows=[];
   app.on('browser-window-created',(_,win)=>{
-    if(win.getSize().every(n=>n===104)){
-      const trace={shown:false,positions:[],pulses:0,svg:false};
-      arrows.push(trace);
-      const position=win.setPosition.bind(win);
-      win.setPosition=(x,y,...args)=>{trace.positions.push(x+','+y);return position(x,y,...args);};
-      const show=win.showInactive.bind(win);
-      win.showInactive=()=>{show();trace.shown=win.isVisible();};
-      const css=win.webContents.insertCSS.bind(win.webContents);
-      win.webContents.insertCSS=(s,...args)=>{if(s.includes('@keyframes pulse'))trace.pulses++;return css(s,...args);};
-      const load=win.loadURL.bind(win);
-      win.loadURL=(url,...args)=>{
-        const svg=decodeURIComponent(url);
-        trace.svg=svg.includes('fill="#F5F5F5"') && svg.includes('stroke="#000"') && svg.includes('M46 22 C27 14 12 26 24 52') && svg.includes('stroke-linecap="round"') && svg.includes('stroke-linejoin="round"');
-        return load(url,...args);
-      };
-    }
+    if(win.getSize().every(n=>n===104))arrows.push(win);
     const send=win.webContents.send.bind(win.webContents);
     win.webContents.send=(channel,view,...rest)=>{
       if(channel==='task:view'){
@@ -123,8 +108,7 @@ async function run(){
   await act('Selecione a aba Detalhes');
   const expected=['ready','value=t','value=te','value=tes','value=test','value=teste','selected'];
   assert.deepEqual(output.trim().split(/\r?\n/),expected);
-  assert.deepEqual(arrows.map(a=>a.pulses),[0,1]);
-  assert(arrows.every(a=>a.shown && a.svg && new Set(a.positions).size>1));
+  assert.equal(arrows.length,0,'O novo cursor não usa uma janela separada');
   if(process.argv.includes('--cursor-only'))return;
   // Exercise both actions against one pinned HWND, including a caption change.
   const js=code=>main.webContents.executeJavaScript(code);
@@ -257,8 +241,8 @@ async function chromeSequence(main,arrows) {
     assert(plan?.steps[0].tab && plan.window===title);
     await request(main,q);
     assert(activeTitle().includes(title+' '+other));
-    assert.deepEqual(arrows.map(a=>a.pulses),[0,0,1]);
-    assert(arrows.every(a=>a.shown && new Set(a.positions).size>1));
+    assert.equal(arrows.length,0);
+
     console.log('PASS pasta, Chrome, troca de aba e três movimentos com um pulso');
   } finally {
     cp.spawn=spawnOriginal;

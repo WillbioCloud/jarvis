@@ -24,6 +24,7 @@ export function registerHudShortcut(getHud: () => BrowserWindow | null, open: ()
 
 export function configureHudWindow(win: BrowserWindow, enabled: boolean) {
   if (!enabled && win.isMaximized()) win.unmaximize();
+  win.setContentProtection(true);
   win.setResizable(enabled);
   win.setMaximizable(enabled);
   // No Windows setResizable(false) congela os dois limites no tamanho atual.
@@ -115,6 +116,7 @@ export function attachHudWindow(win: BrowserWindow) {
     child.webContents.on('will-navigate', event => event.preventDefault());
     child.once('closed', () => { hudWindow = null; });
     configureHudWindow(child, true);
+    child.setContentProtection(true);
     bindHudWindow(child, () => hudWindow === child, win);
     // A solicitação de exibição vem do renderer após obter o documento do portal.
   });

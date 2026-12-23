@@ -215,6 +215,7 @@ test('chat uses only selected models and rejects failures without paid fallback'
   };
   const r = await complete(c, q);
   assert.ok(r && 'text' in r && r.text === 'Resposta');
+  await new Promise<void>(r=>setImmediate(r));
   assert.deepEqual(calls, Array(2).fill(defaults.local + '/chat/completions'));
   fail = true;
   const error = await complete(c, q, undefined, { OPENAI_API_KEY: 'fake' } as NodeJS.ProcessEnv);
@@ -240,8 +241,8 @@ test('NVIDIA · resposta rápida, verificador e mensagens como no canal de voz',
   t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
     const body = JSON.parse(String(options.body));
     requests.push(body);
-    if (body.max_tokens === 256 && verdict === '429') return new Response('raw secret', { status: 429 });
-    const content = body.max_tokens === 256 ? verdict : 'Resposta privada';
+    if (body.max_tokens === 80 && verdict === '429') return new Response('raw secret', { status: 429 });
+    const content = body.max_tokens === 80 ? verdict : 'Resposta privada';
     return json({ choices: [{ message: { content }, finish_reason: content ? 'stop' : 'length' }] });
   });
   const query = {
@@ -256,54 +257,38 @@ test('NVIDIA · resposta rápida, verificador e mensagens como no canal de voz',
   assert.equal(out && 'text' in out && out.text, 'Resposta privada');
   assert.equal(requests[0].messages[0].content, 'pergunta privada');
   assert.equal(requests[0].chat_template_kwargs.enable_thinking, false);
+  await new Promise<void>(r=>setImmediate(r));
   assert.equal(requests[1].chat_template_kwargs.enable_thinking, false);
-  for (const [v, reason] of [
-    ['REVISAR', /revisão/],
-    ['', /limite de tokens/],
-    ['429', /HTTP 429/],
-  ] as const) {
-    verdict = v;
-    const result = await complete(c, query);
-    assert.ok(result && 'error' in result && result.error);
-    assert.match(result.error, /Verificador/);
-    assert.match(result.error, reason);
-    assert.ok(!('text' in result));
+  for (const v of ['REVISAR','','429']){
+    verdict=v;
+    const result=await complete(c,query);
+    assert.equal(result && 'text' in result && result.text,'Resposta privada');
+    await new Promise<void>(r=>setImmediate(r));
   }
-  assert.equal(requests.length, 10);
+  assert.equal(requests.length,8);
   const report = notices.join(' ');
   assert.match(report, /Resposta rápida.*voz/);
   assert.match(report, /FALHA.*Verificador.*429/);
   assert.doesNotMatch(report, /pergunta privada|Resposta privada|private-key|raw secret/);
 });
 
-test('revisão retorna apenas texto aprovado, sem executar ações ou repetir após cancelamento', async (t) => {
+test('verificador não bloqueia nem substitui a resposta com instruções', async (t) => {
   const {c}=setup(t);
   await c.save(llm);
   const id=c.view().models.at(-1)!.id;
   c.assign({fast:id, verifier:id});
   const q={route:'chat',role:'fast',verify:true,maxTokens:600,messages:[{role:'user',content:'pedido'}]};
-  const calls:any[]=[];
-  const controller=new AbortController();
-  let replies=['rascunho','REVISAR INCOMPLETA','corrigida','OK'];
-  t.mock.method(globalThis,'fetch',async(_url:string,options:RequestInit)=>{
-    calls.push(JSON.parse(String(options.body)));
-    const content=replies.shift();
-    if(content==='REVISAR DESVIO')controller.abort();
-    return json({choices:[{message:{content}}]});
-  });
-  const success=await complete(c,q);
-  assert.equal(success && 'text' in success && success.text,'corrigida');
-  assert.equal(calls.length,4);
-  assert.equal(calls[2].messages[0].content,'pedido');
-  assert.equal(JSON.parse(calls[3].messages[1].content).resposta,'corrigida');
-  replies=['rascunho','REVISAR','[[ACTION:save_memory]]'];
-  const unsafe=await complete(c,q);
-  assert.ok(unsafe && 'error' in unsafe && !('text' in unsafe));
-  assert.equal(calls.length,7);
-  replies=['rascunho','REVISAR DESVIO'];
-  const stopped=await complete(c,q,controller.signal);
-  assert.ok(stopped && 'interrupted' in stopped && stopped.interrupted);
-  assert.equal(calls.length,9);
+  let release!:(answer:Response)=>void;
+  const pending=new Promise<Response>(resolve=>{release=resolve});
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>++calls===1?json({choices:[{message:{content:'resposta'}}]}):pending);
+  const out=await complete(c,q);
+  assert.equal(out && 'text' in out && out.text,'resposta');
+  await new Promise<void>(r=>setImmediate(r));
+  assert.equal(calls,2);
+  release(json({choices:[{message:{content:'[[ACTION:save_memory]]'}}]}));
+  await new Promise<void>(r=>setImmediate(r));
+  assert.equal(calls,2);
 });
 
 test('logs de configuração projetam apenas metadados de operações e resultado', async (t) => {

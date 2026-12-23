@@ -5,6 +5,9 @@ use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::Input::Key
 
 const TAG: usize = 0x4a525649;
 thread_local! {
+    static AGENT: Cell<bool> = const { Cell::new(false) };
+    static ESC_DOWN: Cell<bool> = const { Cell::new(false) };
+    static ESC_TIME: Cell<Option<u32>> = const { Cell::new(None) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
     static STOP: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
@@ -30,7 +33,18 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let event = &*(lp as *const KBDLLHOOKSTRUCT);
-        if event.vkCode == u32::from(VK_ESCAPE) {
+        if AGENT.get() && event.vkCode == u32::from(VK_ESCAPE) && event.flags & LLKHF_INJECTED == 0
+        {
+            let down = matches!(wp as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            if !ESC_DOWN.replace(down)
+                && down
+                && ESC_TIME
+                    .replace(Some(event.time))
+                    .is_some_and(|t| event.time.wrapping_sub(t) < 800)
+            {
+                STOP.set(Some("escape"));
+            }
+        } else if !AGENT.get() && event.vkCode == u32::from(VK_ESCAPE) {
             STOP.set(Some("escape"));
         }
     }
@@ -59,6 +73,19 @@ pub unsafe fn watch() -> Result<Guard, &'static str> {
         return Err("watch");
     }
     Ok(hooks)
+}
+pub unsafe fn watch_agent() -> Result<Guard, &'static str> {
+    AGENT.set(true);
+    let hook = SetWindowsHookExW(
+        WH_KEYBOARD_LL,
+        Some(key_hook),
+        GetModuleHandleW(std::ptr::null()),
+        0,
+    );
+    if hook.is_null() {
+        return Err("watch");
+    }
+    Ok(Guard([hook, null_mut()]))
 }
 pub fn pause(value: bool) {
     PAUSED.set(value);
@@ -146,7 +173,7 @@ unsafe fn send(events: &[INPUT]) -> ResultGuide {
     if n != events.len() {
         // Symmetric chord batches: release only keys already pressed.
         let pending = if events[0].r#type == INPUT_MOUSE {
-            usize::from(events.len() == 3 && n == 2)
+            usize::from(events.len() >= 3 && n > 0 && n % 2 == 0)
         } else {
             n.min(events.len() - n)
         };
@@ -154,6 +181,26 @@ unsafe fn send(events: &[INPUT]) -> ResultGuide {
             SendInput(pending as u32, &events[events.len() - pending], size);
         }
         return Err("dispatch");
+    }
+    Ok(())
+}
+pub unsafe fn type_text(c: &Choice, f: &Frame, text: &str) -> ResultGuide {
+    if text.is_empty() || text.len() > 16000 || text.chars().any(char::is_control) {
+        return Err("text");
+    }
+    for chunk in text.encode_utf16().collect::<Vec<_>>().chunks(32) {
+        if !valid(c, f) {
+            return Err("changed");
+        }
+        let mut events = Vec::new();
+        for &unit in chunk {
+            for flag in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+                let mut ev = key(0, flag);
+                ev.Anonymous.ki.wScan = unit;
+                events.push(ev);
+            }
+        }
+        send(&events)?;
     }
     Ok(())
 }
@@ -166,14 +213,38 @@ pub unsafe fn dispatch(
 ) -> ResultGuide {
     let h = choice.hwnd as HWND;
     let guard = || -> ResultGuide {
-        if !valid(choice, frame) || !super::actions::owns(h, point) {
+        if !valid(choice, frame)
+            || (!(AGENT.get() && action == "key") && !super::actions::owns(h, point))
+        {
             return Err("changed");
         }
         check()
     };
     guard()?;
     if action == "key" {
-        if let Some(keys) = chord(key_name.ok_or("input")?) {
+        let name = key_name.ok_or("input")?;
+        let extra: Option<&[u16]> = if AGENT.get() {
+            match name {
+                "Ctrl+A" => Some(&[VK_CONTROL, VK_A]),
+                "Ctrl+F" => Some(&[VK_CONTROL, VK_F]),
+                "Ctrl+Z" => Some(&[VK_CONTROL, VK_Z]),
+                "Ctrl+S" => Some(&[VK_CONTROL, VK_S]),
+                "Ctrl+W" => Some(&[VK_CONTROL, VK_W]),
+                "Ctrl+N" => Some(&[VK_CONTROL, VK_N]),
+                "Shift+Tab" => Some(&[VK_SHIFT, VK_TAB]),
+                "Shift+Enter" => Some(&[VK_SHIFT, VK_RETURN]),
+                "Ctrl+Enter" => Some(&[VK_CONTROL, VK_RETURN]),
+                "Win+I" => Some(&[VK_LWIN, VK_I]),
+                "Escape" => Some(&[VK_ESCAPE]),
+                "F6" => Some(&[VK_F6]),
+                "F5" => Some(&[VK_F5]),
+                "Alt+Down" => Some(&[VK_MENU, VK_DOWN]),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(keys) = chord(name).or(extra) {
             let flags = |vk| {
                 if vk == VK_LEFT {
                     KEYEVENTF_EXTENDEDKEY
@@ -200,7 +271,7 @@ pub unsafe fn dispatch(
         };
         return send(&[key(vk, flags), key(vk, flags | KEYEVENTF_KEYUP)]);
     }
-    if !matches!(action, "click" | "up" | "down") {
+    if !matches!(action, "click" | "double" | "up" | "down") {
         return Err("input");
     }
     let [x, y] = point;
@@ -224,6 +295,13 @@ pub unsafe fn dispatch(
     );
     guard()?;
     match action {
+        "double" => send(&[
+            position,
+            mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
+            mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0),
+            mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
+            mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0),
+        ]),
         "click" => send(&[
             position,
             mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
@@ -274,6 +352,33 @@ mod tests {
             );
             assert_eq!(STOP.get(), Some("escape"));
             STOP.set(None);
+        }
+    }
+
+    #[test]
+    fn two_physical_escape_presses_not_key_repeat() {
+        unsafe {
+            AGENT.set(true);
+            STOP.set(None);
+            let mut k = KBDLLHOOKSTRUCT::default();
+            k.vkCode = VK_ESCAPE as u32;
+            let event = |k: &KBDLLHOOKSTRUCT, wp: u32| {
+                key_hook(HC_ACTION as i32, wp as usize, k as *const _ as isize);
+            };
+            event(&k, WM_KEYDOWN);
+            k.time = 30;
+            event(&k, WM_KEYDOWN);
+            event(&k, WM_KEYUP);
+            assert_eq!(STOP.get(), None);
+            k.time = 1200;
+            event(&k, WM_KEYDOWN);
+            event(&k, WM_KEYUP);
+            assert_eq!(STOP.get(), None);
+            k.time = 1400;
+            event(&k, WM_KEYDOWN);
+            assert_eq!(STOP.get(), Some("escape"));
+            STOP.set(None);
+            AGENT.set(false);
         }
     }
 

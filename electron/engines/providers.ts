@@ -6,6 +6,7 @@ export type Chat = {
   messages: { role: string; content: any }[];
   maxTokens: number;
   desktopTools?: boolean;
+  agentTools?: {name:string;description:string;parameters:object}[];
   directAnswer?: boolean;
 };
 export const endpoint = (m: Engine, path: string) => m.base + (m.provider === 'ollama' ? '/v1' : '') + path;
@@ -69,9 +70,20 @@ function geminiPart(p: any) {
 }
 export async function chat(m: Engine, key: string, q: Chat, signal?: AbortSignal) {
   const maxTokens = Math.min(q.maxTokens, m.maxOutput ?? q.maxTokens);
-  const tools = q.desktopTools
+  const tools = q.agentTools ?? (q.desktopTools
     ? uiTools.map(({ name, description, argsSchema }) => ({ name, description, parameters: argsSchema }))
-    : undefined;
+    : undefined);
+  if(q.agentTools && m.provider==='ollama'){
+    const messages=q.messages.map(({role,content})=>Array.isArray(content)
+      ? {role,content:content.map(p=>p.text||'').join(' '),images:content.filter(p=>p.image_url).map(p=>p.image_url.url.split(',')[1])}
+      : {role,content});
+    const r=await request(m,key,m.base+'/api/chat',{model:m.model,messages,think:false,stream:false,
+      options:{num_ctx:4096,temperature:0,num_predict:maxTokens},tools:tools?.map(fn=>({type:'function',function:fn}))},signal);
+    const calls=r.message?.tool_calls;
+    if(calls?.length!==1)throw new EngineError('Esperava uma ação por vez.');
+    const fn=calls[0].function;
+    return {toolCall:{name:fn.name,args:fn.arguments},text:'',truncated:false,provider:m.provider,model:m.model};
+  }
   let text: string | undefined,
     toolCall: any,
     truncated = false;

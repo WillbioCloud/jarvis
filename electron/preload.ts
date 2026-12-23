@@ -185,6 +185,7 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:execute', toolName, args);
   },
 
+  desktopAgent:(goal:string)=>ipcRenderer.invoke('desktop:agent',goal),
   desktopCaptureSetting: (enabled?:boolean)=>ipcRenderer.invoke('ui:capture-setting',enabled),
   uiDecision:(id:string,decision:string)=>ipcRenderer.send('ui:decision',id,decision),
   endUiTask:(id:string,reason:string)=>ipcRenderer.send('ui:end',id,reason),

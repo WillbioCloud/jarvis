@@ -1,4 +1,6 @@
-import { registerWindowGuide } from './windowGuide';
+import {recoverCursor} from './nativeCursor';
+import { registerWindowGuide, executable as guideExecutable } from './windowGuide';
+import {registerAgent} from './agentRuntime';
 import { registerUiTasks } from './uiTask';
 import { SUPER_VL } from './guideCore';
 import { registerLocalDesktop } from './localDesktop';
@@ -227,6 +229,7 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  win.setContentProtection(true);
   mainWindow = win;
   getHudWindow = attachHudWindow(win);
 
@@ -577,6 +580,7 @@ let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
   const engines = registerEngines(() => mainWindow,()=>voice.read());
+  registerAgent(() => mainWindow,engines.store);
   const voiceSettings = () => {
     const choices = engines.store.view().choices;
     const base = voice.read();
@@ -2237,9 +2241,11 @@ app.whenReady().then(() => {
     },
     registerSecretForRedaction: (secret: string) => logger.registerSecret(secret),
   });
+  try{recoverCursor(guideExecutable())}catch{console.error('[Desktop] Falha ao restaurar o cursor.');}
   setupIPC();
   registerWindowGuide(() => mainWindow);
   registerUiTasks(() => mainWindow);
+
 
   // Wake word 24/7: evita que o sistema suspenda o renderer em background
   powerSaveBlocker.start('prevent-app-suspension');

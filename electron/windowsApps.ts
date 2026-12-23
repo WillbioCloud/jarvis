@@ -282,10 +282,18 @@ export async function populateComposer(target: string, draft: string, signal: Ab
 // Only the main process reads Local State. Never send account metadata or
 // command line arguments from this file to a provider.
 export function chromeProfiles(data:unknown){
-  const cache=(data as {profile?:{info_cache?:Record<string,{name?:unknown}>}})?.profile?.info_cache;
+  const cache=(data as {profile?:{info_cache?:Record<string,{name?:unknown;gaia_name?:unknown}>}})?.profile?.info_cache;
   return Object.entries(cache??{}).flatMap(([directory,entry])=>
     /^(?:Default|Profile [0-9]+)$/.test(directory) && typeof entry?.name==='string' && entry.name.trim()
-      ? [{directory,name:entry.name.trim()}]:[]);
+      ? [{directory,name:entry.name.trim(),...(typeof entry.gaia_name==="string"?{alias:entry.gaia_name}:{} )}]:[]);
+}
+export async function lastChromeDirectory(): Promise<string | undefined> {
+  if (!process.env.LOCALAPPDATA) return;
+  try {
+    const file = path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'User Data', 'Local State');
+    const data = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    return chromeProfiles(data).find(p => p.directory === data.profile?.last_used)?.directory;
+  } catch { return; }
 }
 export async function readChromeProfiles(){
   if(!process.env.LOCALAPPDATA)return [];

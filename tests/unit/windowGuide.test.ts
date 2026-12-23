@@ -306,11 +306,12 @@ async function safeguards() {
     /SendInput|mouse_event|keybd_event|SetCursorPos|sendInputEvent|desktopCapturer|BitBlt|GetDC\(|writeFile|\.focus\(/,
   );
   assert.equal(code.match(/PrintWindow\(/g)?.length, 1);
-  assert.match(code, /focusable: false/);
-  assert.match(code, /setIgnoreMouseEvents\(true\)/);
-  assert.match(code, /showInactive\(\)/);
+  const pointer = code.slice(code.indexOf('export async function prepareArrow'),code.indexOf('let selectedModel'));
+  assert.match(pointer, /takeCursor/);
+  assert.match(pointer, /cursor\.restore/);
+  assert.doesNotMatch(pointer, /new BrowserWindow|\.focus\(/);
   console.log(
-    'PASS consent, blocked, dimensions, stale before upload, 6 stale responses, 4 cancellation points, 9 invalid/absent/ambiguous results, passive overlay contract',
+    'PASS consent, blocked, dimensions, stale before upload, 6 stale responses, 4 cancellation points, 9 invalid/absent/ambiguous results, native cursor contract',
   );
 }
 
@@ -475,10 +476,10 @@ async function benchmark(active: boolean, guide: boolean) {
 // Exercise the production IPC and line protocol against a fake Electron and child process.
 async function ipcContract() {
   const ipcMain = Object.assign(new EventEmitter(), { handle: EventEmitter.prototype.on }),
-    app = Object.assign(new EventEmitter(), { getAppPath: () => '.' });
+    app = Object.assign(new EventEmitter(), { getAppPath: () => '.', getPath: () => '.' });
   const windows: FakeWindow[] = [];
   const status: string[] = [];
-  let arrows = 0,
+  let restored = 0, arrows = 0,
     stopped = 0,
     captures = 0,
     uploads = 0;
@@ -516,17 +517,11 @@ async function ipcContract() {
     destroy() {
       this.gone = true;
     }
-    setIgnoreMouseEvents(value: boolean) {
-      this.ignores = value;
-    }
-    showInactive() {
-      assert.ok(this.ignores);
-      assert.equal(this.options.focusable, false);
-      arrows++;
-    }
     focus = deny;
   }
   const screen = {
+    dipToScreenPoint: (p: Point) => p,
+    getCursorScreenPoint: () => ({x: 1, y: 2}),
     screenToDipPoint: (p: Point) => p,
     getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0 } }),
     getDisplayNearestPoint: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }),
@@ -549,6 +544,21 @@ async function ipcContract() {
     child.execFile = (_file: string, _args: string[], _opts: unknown, cb: Function) =>
       cb(null, JSON.stringify([choice]));
     child.spawn = (_file: string, args: string[], opts: any) => {
+      if (args[0] === 'cursor') {
+        assert.deepEqual(args, ['cursor']);
+        assert.equal(opts.env.NVIDIA_API_KEY, undefined);
+        assert.equal(opts.env.CHEAPER_INFERENCE_API_KEY, undefined);
+        const stdin = new PassThrough(), stdout = new PassThrough();
+        const proc = Object.assign(new EventEmitter(), {stdin, stdout, stderr:new PassThrough(), exitCode:0});
+        stdout.write('{"ready":true}\n');
+        stdin.on('data', data => {
+          assert.deepEqual(JSON.parse(String(data)), [1, 2, 1019, 127]);
+          arrows++;
+          stdout.write('{"moved":true}\n');
+        });
+        stdin.once('finish', () => { restored++; stdout.end(); proc.emit('close',0); });
+        return proc;
+      }
       assert.deepEqual(args, []);
       assert.equal(opts.env.NVIDIA_API_KEY, undefined);
       assert.equal(opts.env.CHEAPER_INFERENCE_API_KEY, undefined);
@@ -634,9 +644,11 @@ async function ipcContract() {
     assert.equal(uploads, 3);
     assert.equal(captures, 3);
     ipcMain.emit('guide:stop', sender(panel));
-    assert.ok(windows[2].gone);
+    await flush();
+    assert.equal(windows.length, 2);
+    assert.equal(restored, 1);
     assert.equal(stopped, 3);
-    console.log('PASS IPC sender, opt-in, duplicate, abort, stale response, click-through arrow and cleanup');
+    console.log('PASS IPC sender, opt-in, duplicate, abort, stale response, native cursor movement and cleanup');
   } finally {
     app.emit('before-quit');
     child.spawn = spawn;

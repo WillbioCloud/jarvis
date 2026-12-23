@@ -1,12 +1,12 @@
 use super::*;
 use windows_sys::Win32::{Security::*, System::Threading::*};
 
-fn reply(value: serde_json::Value) -> ResultGuide {
+pub(super) fn reply(value: serde_json::Value) -> ResultGuide {
     println!("{value}");
     io::stdout().flush().map_err(|_| "pipe")
 }
 
-unsafe fn standard(pid: u32) -> bool {
+pub(super) unsafe fn standard(pid: u32) -> bool {
     let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if process.is_null() {
         return false;
@@ -120,7 +120,7 @@ unsafe fn button(h: HWND, closing: bool) -> Option<[i32; 2]> {
     caption(h, p, if closing { HTCLOSE } else { HTMINBUTTON }).then_some(p)
 }
 
-fn pump() {
+pub(super) fn pump() {
     unsafe {
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -142,7 +142,7 @@ struct Command {
 
 // User activity may temporarily take focus. Reacquire only the original
 // identity. No dispatch, capture or receipt is allowed while focus is away.
-unsafe fn foreground(c: &Choice, allow_caption_change: bool) -> ResultGuide {
+pub(super) unsafe fn foreground(c: &Choice, allow_caption_change: bool) -> ResultGuide {
     let h = c.hwnd as HWND;
     let started = Instant::now();
     let mut retry = Duration::ZERO;

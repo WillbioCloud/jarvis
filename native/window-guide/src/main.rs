@@ -1,6 +1,8 @@
 //! One process per enumeration or request. Input is confined to the bound UI task.
-mod input;
 mod actions;
+mod agent;
+mod cursor;
+mod input;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -142,6 +144,10 @@ fn encode(mut bgra: Vec<u8>, width: u32, height: u32) -> Option<String> {
 // PrintWindow renders the full HWND, including non-client borders, into our memory DC.
 // GetWindowRect uses the matching outer origin, even for restored windows.
 unsafe fn capture(h: HWND, f: &Frame) -> Option<String> {
+    render(h, f, &[], |dc| PrintWindow(h, dc, PW_RENDERFULLCONTENT))
+}
+
+unsafe fn render(h: HWND, f: &Frame, masks: &[[i32; 4]], draw: impl FnOnce(HDC) -> i32) -> Option<String> {
     let mut affinity = 0;
     // The query can fail for ordinary, non-layered windows.
     let layered = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0;
@@ -168,7 +174,8 @@ unsafe fn capture(h: HWND, f: &Frame) -> Option<String> {
         if !old.is_null() {
             let len = (f.width * f.height * 4) as usize;
             std::ptr::write_bytes(pixels.cast::<u8>(), 0, len);
-            if PrintWindow(h, dc, PW_RENDERFULLCONTENT) == 0 {
+            let ok = draw(dc);
+            if ok == 0 {
                 REASON.set("print_window");
             } else if GdiFlush() == 0 {
                 REASON.set("gdi_flush");
@@ -186,7 +193,15 @@ unsafe fn capture(h: HWND, f: &Frame) -> Option<String> {
         DeleteObject(bitmap);
     }
     DeleteDC(dc);
-    let bytes = copy?;
+    let mut bytes = copy?;
+    for &[l, t, r, b] in masks {
+        let left = (l - f.x).clamp(0, f.width);
+        let right = (r - f.x).clamp(left, f.width);
+        for y in (t - f.y).max(0)..(b - f.y).min(f.height) {
+            bytes[((y * f.width + left) * 4) as usize..((y * f.width + right) * 4) as usize]
+                .fill(0);
+        }
+    }
     REASON.set("png_encode");
     let result = encode(bytes, f.width as u32, f.height as u32)?;
     REASON.set("");
@@ -318,6 +333,15 @@ type ResultGuide = Result<(), &'static str>;
 unsafe fn run() -> ResultGuide {
     if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null() {
         return Err("dpi");
+    }
+    match std::env::args().nth(1).as_deref() {
+        Some("history") => return agent::watch_focus(),
+        Some("cursor") => return cursor::serve(),
+        Some("restore") => return cursor::restore(),
+        _ => (),
+    }
+    if std::env::args().nth(1).as_deref() == Some("agent") {
+        return agent::serve();
     }
     if std::env::args().nth(1).as_deref() == Some("ui") {
         return actions::serve();

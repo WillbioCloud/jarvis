@@ -1,9 +1,10 @@
+import {takeCursor} from './nativeCursor';
 import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
 import {
-  arrowPosition,
+
   askGuideModel,
   GuideError,
   DEFAULT_GUIDE,
@@ -112,69 +113,10 @@ function startHelper(choice: Choice, controller: AbortController, trace: Trace) 
 }
 
 export async function prepareArrow(point: Point, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const { offsetX, offsetY, x, y } = arrowPosition(point, screen);
-  const dx = offsetX < 52 ? -1 : 1;
-  const dy = offsetY > 52 ? -1 : 1;
-  const arrow = new BrowserWindow({
-    width: 104,
-    height: 104,
-    x,
-    y,
-    transparent: true,
-    show: false,
-    frame: false,
-    focusable: false,
-    resizable: false,
-    skipTaskbar: true,
-    hasShadow: false,
-    alwaysOnTop: true,
-    movable: false,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
-  });
-  signal.addEventListener(
-    'abort',
-    () => {
-      if (!arrow.isDestroyed()) arrow.destroy();
-    },
-    { once: true },
-  );
-  arrow.setIgnoreMouseEvents(true);
-  arrow.setAlwaysOnTop(true, 'screen-saver');
-  const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-    <style>body{margin:0;overflow:hidden}svg{filter:drop-shadow(0 1px 3px #0003)}</style>
-    <svg width="104" height="104" viewBox="${-offsetX} ${-offsetY} 104 104" xmlns="http://www.w3.org/2000/svg">
-    <g transform="scale(${offsetX > 80 ? -1 : 1} ${offsetY > 80 ? -1 : 1})">
-      <svg width="28" height="28" viewBox="0 0 313 307">
-        <defs><path id="pointer" d="M3.15862 55.4351C-9.75164 24.4153 19.0196 -7.73654 51.2774 1.66242L284.153 69.5153C324.32 81.2189 321.83 138.941 280.804 147.142L214.096 160.478C196.937 163.908 183.999 178.094 182.159 195.495L174.185 270.896C169.828 312.098 113.398 320.31 97.4778 282.059L3.15862 55.4351Z"/>
-          <clipPath id="inside"><use href="#pointer"/></clipPath>
-        </defs>
-        <use href="#pointer" fill="#FDF8F8" stroke="#121315" stroke-width="28" clip-path="url(#inside)"/>
-      </svg>
-    </g></svg>`;
-  await arrow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-  signal.throwIfAborted();
-  const actual = arrow.getBounds();
-  if (Math.abs(actual.x - x) > 1 || Math.abs(actual.y - y) > 1)
-    throw new GuideError('Não pude posicionar a seta com precisão, senhor.');
-  return Object.assign(() => arrow.showInactive(), {
-    async approach() {
-      const bounds = screen.getDisplayNearestPoint({x,y}).bounds;
-      const startX = Math.max(bounds.x, Math.min(bounds.x + bounds.width - 104, x - dx * 145));
-      const startY = Math.max(bounds.y, Math.min(bounds.y + bounds.height - 104, y + dy * 72));
-      for(let i=0;i<=16;i++) {
-        signal.throwIfAborted();
-        const remaining = (1-i/16)**2;
-        arrow.setPosition(Math.round(x+(startX-x)*remaining), Math.round(y+(startY-y)*remaining));
-        if (!i) arrow.showInactive();
-        await new Promise(resolve => setTimeout(resolve,16));
-      }
-    },
-    pulse() {
-      if (signal.aborted || arrow.isDestroyed()) return;
-      void arrow.webContents.insertCSS(`body::after{content:"";position:fixed;left:${offsetX-7}px;top:${offsetY-7}px;width:10px;height:10px;border:2px solid #c8c6c9;border-radius:50%;animation:pulse .46s ease-out forwards}@keyframes pulse{to{transform:scale(3);opacity:0}}`).catch(()=>{});
-    }
-  });
+  const cursor=await takeCursor(executable(),signal);
+  signal.addEventListener('abort',()=>void cursor.restore().catch(()=>console.error('[Desktop] Falha ao restaurar cursor.')),{once:true});
+  const approach=()=>cursor.move(point.x,point.y);
+  return Object.assign(approach,{approach,pulse(){}});
 }
 
 let selectedModel: GuideSelection = DEFAULT_GUIDE;

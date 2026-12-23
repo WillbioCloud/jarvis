@@ -83,7 +83,7 @@ function worker(rust:boolean,signal:AbortSignal,onFailure?:(e:TaskFault)=>void,o
   return {read,dispose};
 }
 
-const html=`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'">
+export const html=`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'">
 <style>*{box-sizing:border-box}body{margin:4px;background:transparent;color:#e5e2e1;font:14px/1.35 'Segoe UI'}
 main{border-radius:12px;border:1px solid #46464b;background:#1c1b1c;padding:14px 20px;max-height:207px;display:flex;flex-direction:column;gap:8px}
 strong{color:#e5e2e1}p{margin:0;overflow:auto;overflow-wrap:anywhere;white-space:pre-line}
@@ -92,7 +92,7 @@ button{font:600 13px 'Segoe UI';border-radius:6px;background:#c8c6c9;border:0;co
 button:last-child{background:#353435;color:#e5e2e1;order:-1}button:hover{filter:brightness(1.2)}</style>
 <main><strong></strong><p></p><footer></footer></main>`;
 
-class Display {
+export class Display {
   readonly win:BrowserWindow;
   private version=0;
   private answer?: (index:number)=>void;
@@ -147,7 +147,7 @@ class Display {
 function preferencePath(){
   return path.join(app.getPath('userData'),'desktop-capture.json');
 }
-function automaticCapture(){
+export function automaticCapture(){
   try{return JSON.parse(fs.readFileSync(preferencePath(),'utf8')).enabled===true;}catch{return false;}
 }
 

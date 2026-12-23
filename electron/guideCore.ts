@@ -189,7 +189,7 @@ export async function pointOnce(
   signal.throwIfAborted();
   await ports.check(point);
   signal.throwIfAborted();
-  show();
+  await show();
   return point;
 }
 

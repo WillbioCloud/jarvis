@@ -2253,6 +2253,21 @@ export class JarvisStreamService {
     return result?.message || 'Não consegui confirmar o endereço no navegador, senhor.';
   }
 
+  private async visualAgent(query:string,voice:boolean,cb:StreamCallbacks,current:()=>boolean){
+    const api=typeof window!=='undefined'?window.electronAPI:undefined;
+    if(!api?.desktopAgent||!this.authorizedOwner(voice))return 'legacy';
+    const result=await api.desktopAgent(query).catch(()=>({message:'Não consegui, senhor. O agente local falhou.'}));
+    if(!current())return 'handled';
+    if(result&&'unavailable' in result&&result.unavailable)return 'legacy';
+    if(!result?.message)return 'chat';
+    const msg=result.message;
+    cb.onToken?.(msg,msg);
+    cb.onComplete?.(msg,query);
+    if(cb.textOnly)cb.onAudioEnd?.();
+    else await this.speakTextFallback(msg,cb,current);
+    return 'handled';
+  }
+
   private async desktopTurn(query: string, voice: boolean, cb: StreamCallbacks, current: () => boolean) {
     const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
     if (!api) return false;
@@ -5765,10 +5780,12 @@ export class JarvisStreamService {
 
     // FASE -1: Confirmação vocal de ações sensíveis pendentes (Etapa 5 - SDD v2 §T3)
     if (orb && !isSystemMessage) this.orbSessionMemory.recordUserTurn(profile.vault_id, prompt);
-    if (!isSystemMessage && !wantsCode(prompt) && await this.runCommandSequence(prompt,false,cb)) return;
+    const agentMode=isSystemMessage?'chat':await this.visualAgent(prompt,false,cb,isCurrent);
+    if(agentMode==='handled')return;
+    if (agentMode==='legacy' && !isSystemMessage && !wantsCode(prompt) && await this.runCommandSequence(prompt,false,cb)) return;
     const chatBridgeOutcome = isSystemMessage ? 'none' : await this.handleHudChatBridgeTurn(prompt, cb, isCurrent, orb);
     if (!isCurrent() || chatBridgeOutcome === 'handled') return;
-    if (!isSystemMessage && chatBridgeOutcome === 'none' &&
+    if (agentMode==='legacy' && !isSystemMessage && chatBridgeOutcome === 'none' &&
         await this.desktopTurn(prompt,false,cb,isCurrent)) return;
     if (!isSystemMessage && toolRegistry.hasPendingConfirmation()) {
       if (toolRegistry.isConfirmationAffirmative(prompt)) {
@@ -6990,9 +7007,11 @@ export class JarvisStreamService {
       }
     };
 
-    if (!wantsCode(merged) && await this.runCommandSequence(merged,true,cb)) { if (isCurrent()) this.segments=[]; return; }
+    const voiceAgentMode=await this.visualAgent(merged,true,cb,isCurrent);
+    if(voiceAgentMode==='handled'){if(isCurrent())this.segments=[];return;}
+    if (voiceAgentMode==='legacy' && !wantsCode(merged) && await this.runCommandSequence(merged,true,cb)) { if (isCurrent()) this.segments=[]; return; }
     const audioChatBridgeOutcome = await this.handleHudChatBridgeTurn(merged, cb, isCurrent, isManualSession || this.orbChannel, true);
-    if (!isCurrent() || audioChatBridgeOutcome === 'handled' || (audioChatBridgeOutcome === 'none' &&
+    if (!isCurrent() || audioChatBridgeOutcome === 'handled' || (voiceAgentMode==='legacy' && audioChatBridgeOutcome === 'none' &&
         await this.desktopTurn(merged,true,cb,isCurrent))) {
       if (isCurrent()) this.segments=[];
       return;

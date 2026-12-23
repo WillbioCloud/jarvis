@@ -8,6 +8,8 @@
     "settings:test:windows": "tsc -p tsconfig.electron.json --outDir node_modules/.cache/jarvis-engines && node tests/guide/settings.mjs && electron tests/guide/settings.cjs",
     "engines:test": "npx tsx tests/unit/engines.test.ts && npx tsx tests/unit/cheaper.test.ts",
     "engines:test:windows": "tsc -p tsconfig.electron.json --outDir node_modules/.cache/jarvis-engines && node tests/guide/engine-panel.mjs && electron tests/guide/engines.cjs",
+    "agent:test": "tsc -p tsconfig.electron.json --outDir node_modules/.cache/jarvis-agent && node tests/guide/agentPolicy.cjs && electron tests/guide/agentLoop.cjs",
+    "hands:test:windows": "tsc -p tsconfig.electron.json --outDir node_modules/.cache/jarvis-agent && electron tests/guide/hands.cjs",
     "ui:test": "tsc -p tsconfig.ui.json && node --permission --allow-fs-read=* node_modules/.cache/jarvis-ui/tests/unit/desktopCycle.test.js",
     "ui:test:windows": "npm run guide:build && tsc -p tsconfig.electron.json --outDir native/window-guide/target/ui-test && electron tests/guide/ui-task.cjs",
     "guide:test:windows": "npm run guide:build && tsc -p tsconfig.electron.json --outDir native/window-guide/target/windows-main && node tests/guide/run-windows.cjs",
