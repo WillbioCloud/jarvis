@@ -552,6 +552,35 @@ test('voice pending consumes the segment before stop, rejects text-only and echo
   delete (window.electronAPI as any).onDesktopApproval;
 });
 
+test('HUD approval after typed request reopens mic after doubt or silence, stops on dismissal', async()=>{
+  fixture();
+  let notify!:(id:number, ready:boolean, voice:boolean)=>void;
+  let attempts=0;
+  const events:number[]=[];
+  Object.assign(window.electronAPI!,{
+    onDesktopApproval:(cb:typeof notify)=>{notify=cb;return ()=>{}},
+    desktopApprovalAudio:async()=>{ if (++attempts===2) notify(0,false,false); },
+  });
+  try {
+    const service=new JarvisStreamService();
+    const unsubscribe=(service as any).onApprovalListening((id:number)=>events.push(id));
+    const blob=new Blob([new Uint8Array(32044)],{type:'audio/wav'});
+    notify(8,false,false);
+    assert.deepEqual(events,[]);
+    notify(8,true,false);
+    assert.deepEqual(events,[8]);
+    await service.streamAudioQuery(blob,{});
+    await service.streamAudioQuery(null,{});
+    await service.streamAudioQuery(blob,{});
+    assert.deepEqual(events,[8,8,8,0]);
+    assert.equal(attempts,2);
+    unsubscribe();
+  } finally {
+    delete (window.electronAPI as any).onDesktopApproval;
+    delete (window.electronAPI as any).desktopApprovalAudio;
+  }
+});
+
 test('GPT Live routes only the microphone transcript once, even without delegation', async()=>{
  for(const delegated of [true,false]){
   const f=fixture();

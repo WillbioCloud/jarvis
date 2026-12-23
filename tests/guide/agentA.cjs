@@ -96,9 +96,60 @@ app
     });
     await test('no repeat send / accurate outcome', async () => {
       let f = fixture([key('Enter', 'send'), key('Enter', 'send')]);
+      let effect;
+      f.ctx.onAction = (_, risk) => { effect = risk; };
       await assert.rejects(f.run(), /unverified/);
       assert.equal(f.acts.length, 1);
-      assert.equal(runtime.reason(Error('unverified')), 'Fiz a ação, mas não consegui confirmar, senhor.');
+      assert.equal(effect, 'send');
+      assert.equal(runtime.reason(Error('unverified'), { dispatched: effect }), 'Fiz a ação, mas não consegui confirmar, senhor.');
+    });
+    await test('ordinary incomplete steps and approval without dispatch', async () => {
+      const f = fixture([key('Ctrl+L'), key('Enter', 'send')]);
+      let lastStep, dispatched;
+      f.ctx.onAction = (step, risk) => { lastStep = step; dispatched ||= risk; };
+      f.ctx.hands.act = async a => { if (a.key === 'Enter') throw Error('focus'); };
+      await assert.rejects(f.run(), /focus/);
+      assert.equal(f.asks.length, 1);
+      assert.equal(dispatched, undefined);
+      assert.match(runtime.reason(Error('unverified'), { lastStep, dispatched }), /^Não concluí, senhor\..*Ctrl\+L/);
+      assert.match(runtime.reason(Error('stalled'), {}), /^Não concluí, senhor\./);
+      for (const risk of ['send', 'delete', 'publish', 'buy', 'push'])
+        assert.match(runtime.reason(Error('timeout'), { dispatched: risk }), /^Fiz a ação/);
+    });
+    const icon = (offset, hover = false, different = false) => {
+      const pixels = Buffer.alloc(1600 * 180 * 4, 255);
+      for (let y = 0; y < 150; ++y) for (let x = 0; x < 220; ++x) {
+        const dx = Math.abs(x - 80 - offset), dy = Math.abs(y - 80);
+        const ink = dx <= 8 && dy <= 8 && (different ? dx === dy : dx <= 1 || dy <= 1);
+        const shade = ink ? 30 : hover && y > 96 ? 48 : hover && x < 120 ? 180 : 255;
+        const i = (y * 1600 + x) * 4;
+        pixels.fill(shade, i, i + 3);
+      }
+      return nativeImage.createFromBitmap(pixels, {width:1600,height:180}).toPNG().toString('base64');
+    };
+    for (const [label, patch, clicks] of [
+      ['highlight, tooltip and animation', {png:icon(0, true)}, 1],
+      ['moved icon', {png:icon(12, true)}, 0],
+      ['replaced icon', {png:icon(0, true, true)}, 0],
+      ['other window', {choice:{...choice, hwnd:5}}, 0],
+      ['new frame', {frame:{x:2,y:0,width:1600,height:180,dpi:96}}, 0],
+    ]) await test('coordinate guard: ' + label, async () => {
+      const f = fixture([tool('point',{x:80,y:80,action:'click',effect:'ordinary'}),done,yes], []);
+      const observe = f.ctx.hands.observe;
+      f.ctx.hands.observe = async () => ({...await observe(), png:icon(0), ...(f.moves.length ? patch : {})});
+      await f.run();
+      assert.equal(f.moves.length, 1);
+      assert.equal(f.acts.length, clicks);
+    });
+    await test('owner send aliases only apply to sending', () => {
+      for (const phrase of ['Pode mandar!', 'envia', 'manda']) {
+        assert.equal(runtime.voiceDecision(phrase,true,false,'Enviar'), 'approve');
+        assert.equal(runtime.voiceDecision(phrase,true,false,'Comprar'), 'wait');
+        assert.equal(runtime.voiceDecision(phrase,false,false), 'wait');
+        assert.equal(runtime.voiceDecision(phrase,true,true), 'wait');
+        assert.equal(runtime.voiceDecision('não ' + phrase,true,false), 'cancel');
+        assert.equal(runtime.voiceDecision(phrase + '?',true,false), 'wait');
+      }
     });
     await test('point and visibility', async () => {
       let f = fixture(
