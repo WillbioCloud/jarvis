@@ -580,7 +580,7 @@ let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
   const engines = registerEngines(() => mainWindow,()=>voice.read());
-  registerAgent(() => mainWindow,engines.store);
+
   const voiceSettings = () => {
     const choices = engines.store.view().choices;
     const base = voice.read();
@@ -1522,7 +1522,7 @@ function setupIPC() {
     const result = await localStt.transcribeBuffer(buffer, { orb: true, partial: true });
     return result.success ? result.text || '' : '';
   });
-  ipcMain.handle('cloudflare:transcribe', async (_event, arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active', hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }) => {
+  const transcribeTurn = async (arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active', hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }) => {
     const tTotalStart = Date.now();
     try {
       if (!arrayBuffer || arrayBuffer.byteLength < 500) {
@@ -1692,6 +1692,13 @@ function setupIPC() {
       console.error('[STT] Exceção na transcrição:', err);
       return { success: false, error: err?.message || String(err), provider: 'none' };
     }
+  };
+  ipcMain.handle('cloudflare:transcribe', (_event,...args:Parameters<typeof transcribeTurn>)=>transcribeTurn(...args));
+  registerAgent(()=>mainWindow,engines.store,async (wav,localOnly)=>{
+    const auth=await speakerAuth.verifySpeaker(wav,{skipClusterRegistration:true});
+    if(!auth.ownerEnrolled || !auth.verified || auth.role!=='owner')return {owner:false,text:''};
+    const result=await transcribeTurn(wav,'active',{id:'owner',words:[],localOnly,skipSpeakerAuth:true});
+    return {owner:true,text:result.success && 'text' in result ? result.text || '' : ''};
   });
 
   // Gestão Autônoma do Ciclo de Memória de 30 Dias

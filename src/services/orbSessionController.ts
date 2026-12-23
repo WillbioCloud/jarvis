@@ -48,6 +48,7 @@ export interface OrbSessionControllerDeps {
     getCurrentQuery: () => string;
     getOutputLevel?: () => number;
     registerInterruption: () => void;
+    readonly awaitingDesktopApproval?:boolean;
     stopCurrent: () => void;
     resetSessionConversationBoundary?: () => void;
     streamQuery: (prompt: string, callbacks: StreamCallbacks, attachment?: ChatAttachment, channel?: 'orb' | 'hud') => Promise<void>;
@@ -449,6 +450,7 @@ export class OrbSessionController {
   }
 
   public interruptCurrentTurn(): number {
+    if(this.streamService.awaitingDesktopApproval)return 0;
     const t0 = performance.now();
     if (typeof window !== 'undefined') window.electronAPI?.cancelOrbStt?.();
     const busy =
@@ -610,6 +612,10 @@ export class OrbSessionController {
       return;
     }
 
+    if(this.streamService.awaitingDesktopApproval){
+      await this.streamService.streamAudioQuery(wavBlob,{}, {text:'',manualSession:true});
+      return;
+    }
     // Caso um turno anterior ainda não tenha sido interrompido pelo pré-gatilho de barge-in, registra agora
     if (
       !wasBargeIn &&

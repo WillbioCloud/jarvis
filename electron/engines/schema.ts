@@ -80,7 +80,8 @@ export const connections: Connection[] = [
 export const connectionId = (p: Pick<Connection, 'provider' | 'base'>) => p.provider + ':' + p.base;
 export function providerName(c: Catalog, m: Engine) {
   return (
-    (c.connections || connections).find((p) => connectionId(p) === connectionId(m))?.name || providers[m.provider]
+    (c.connections || connections).find((p) => connectionId(p) === connectionId(m))?.name ||
+    providers[m.provider]
   );
 }
 export type Discovery = Pick<Engine, 'caps' | 'audio' | 'contextWindow' | 'maxOutput'> & {
@@ -94,7 +95,7 @@ export const localEmbeds = {
   nemotron: 'hf.co/zenmagnets/Nemotron-3-Embed-1B-Q4_K_M-GGUF:Q4_K_M',
 };
 export const remoteEmbed = 'nvidia/nemotron-3.5-embed-1b:free';
-export const liveModels = { openai: 'gpt-realtime-2.1', gemini: 'gemini-3.8-live' };
+export const liveModels = { cheaper: 'gpt-live-1', openai: 'gpt-realtime-2.1', gemini: 'gemini-3.8-live' };
 export function preset(
   id: string,
   name: string,
@@ -121,7 +122,7 @@ export function supports(m: Engine, r: Role) {
     return (
       m.caps.includes('audio') &&
       !!m.audio?.includes(r) &&
-      (m.provider === 'gemini' || m.provider === 'openai') &&
+      (m.provider === 'gemini' || m.provider === 'openai' || m.provider === 'cheaper') &&
       m.base === defaults[m.provider] &&
       m.model === liveModels[m.provider]
     );
@@ -134,11 +135,19 @@ export function resolve(c: Catalog, r: Role, seen: Role[] = []): Engine | undefi
   const id = c.choices[r];
   if ((r === 'stt' && (id === 'groq' || id === 'cloudflare')) || (r === 'tts' && id === 'profiles')) return;
   if (!id || (id === 'builtin' && (r === 'stt' || r === 'tts'))) return;
-  const m = id.startsWith('@') ? resolve(c, id.slice(1) as Role, [...seen, r]) : c.models.find((x) => x.id === id);
+  const m = id.startsWith('@')
+    ? resolve(c, id.slice(1) as Role, [...seen, r])
+    : c.models.find((x) => x.id === id);
   if (!m || !supports(m, r)) throw Error('Modelo incompatível com ' + roles[r] + '.');
   return m;
 }
 export function warning(m: Engine) {
+  if (m.provider === 'cheaper' && m.model === liveModels.cheaper)
+    return (
+      'Voz paga por tempo de sessão. Reserva de US$ ' +
+      (m.maxSessionUsd ?? 0.1).toFixed(2) +
+      ' ao conectar. O agente pode gerar custo adicional.'
+    );
   if (isLocal(m)) return 'Local · usa CPU e RAM. Sem cobrança de API.';
   if (m.model.endsWith(':free'))
     return 'Gratuito com limites. O provedor registra o conteúdo enviado. Não envie dados pessoais ou confidenciais.';
@@ -146,9 +155,13 @@ export function warning(m: Engine) {
 }
 export type CheaperModel = { id: string; endpoints: string[]; tools: boolean };
 export const cheaperLive = (m: CheaperModel) =>
-  m.endpoints.includes('/v1/realtime');
+  m.endpoints.includes('/v1/realtime') ||
+  (m.id === liveModels.cheaper && m.endpoints.includes('/v1/live/sessions'));
 export type EngineCommand =
-  | { op: 'discover' | 'check-connection' | 'save-connection' | 'remove-connection'; connection: ConnectionDraft }
+  | {
+      op: 'discover' | 'check-connection' | 'save-connection' | 'remove-connection';
+      connection: ConnectionDraft;
+    }
   | { op: 'migrate'; previous: Choices }
   | { op: 'cheaper-list'; draft: Draft }
   | { op: 'read' | 'compare' | 'compatibility' }
@@ -164,4 +177,11 @@ export type EngineResult = {
 };
 export type MemoryRow = { id: string; text: string };
 export type MemoryRequest = { vault: string; rows: MemoryRow[]; query: string };
-export type LiveResult = { text?: string; error?: string; active: boolean };
+export type LiveResult = {
+  input?: string;
+  delegated?: boolean;
+  audio?: string[];
+  text?: string;
+  error?: string;
+  active: boolean;
+};

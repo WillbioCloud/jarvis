@@ -268,7 +268,7 @@ export function EnginePanel({
         </div>
         {!isLocal(m) && (
           <p className="text-amber-200 text-[11px]">
-            {m.model.endsWith(':free') ? warning(m) : 'API sujeita a cobrança e limites.'}
+            {(m.model.endsWith(':free') || (m.provider==='cheaper' && supports(m,'realtime'))) ? warning(m) : 'API sujeita a cobrança e limites.'}
           </p>
         )}
         {m.audio?.includes('realtime') && !supports(m, 'realtime') && (
@@ -300,7 +300,7 @@ export function EnginePanel({
                 className={btn}
                 onClick={() => {
                   if (
-                    isLocal(m) ||
+                    isLocal(m) || (m.provider==='cheaper' && supports(m,'realtime')) ||
                     window.confirm(
                       'Testar ' + m.model + ' em ' + m.base + '? O provedor pode cobrar por esta solicitação.',
                     )
@@ -308,7 +308,7 @@ export function EnginePanel({
                     void run({ op: 'test', id: m.id, cap });
                 }}
               >
-                Testar modelo
+                {m.provider==='cheaper' && supports(m,'realtime')?'Verificar catálogo (sem sessão)':'Testar modelo'}
               </button>
             </>
           )}
@@ -473,8 +473,8 @@ export function EnginePanel({
                 />
               </label>
               <p>
-                O provedor reserva o limite ao conectar. A sessão termina ao esgotar o saldo reservado ou após
-                cerca de 13 minutos. Teste por texto disponível. Microfone e delegação sem protocolo confirmado.
+                {draft.model==='gpt-live-1' ? 'Microfone com cobrança por tempo de voz. A reserva é feita ao conectar. Testar consulta apenas o catálogo.' : <>O provedor reserva o limite ao conectar. A sessão termina ao esgotar o saldo reservado ou após
+                cerca de 13 minutos. Teste por texto disponível. Microfone e delegação sem protocolo confirmado.</>}
               </p>
             </>
           )}
@@ -759,8 +759,8 @@ export function EnginePanel({
             {choices.verifier && <p>O verificador recebe o pedido e a resposta. Se pedir revisão, o Jarvis tenta corrigir e verificar uma vez. Isso pode gerar duas chamadas extras.</p>}
             {live && (
               <p className="text-cyan-200">
-                Tempo real substitui STT e TTS nas conversas manuais. Após a gravação, o áudio vai direto à API. O
-                modo oferece conversa sem ferramentas.
+                {liveModel?.provider==='cheaper' ? 'GPT Live usa uma sessão paga por fala. O áudio gravado vai à CheaperInference e a transcrição segue ao agente configurado. A sessão fecha ao ficar ociosa ou ao parar.' : <>Tempo real substitui STT e TTS nas conversas manuais. Após a gravação, o áudio vai direto à API. O
+                modo oferece conversa sem ferramentas.</>}
               </p>
             )}
           </fieldset>

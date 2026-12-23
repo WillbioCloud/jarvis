@@ -96,7 +96,10 @@ export interface ElectronAPI {
   ) => () => void;
   executeTool: (toolName: string, args: Record<string, unknown>) => Promise<ToolResult>;
   hideWindow: () => Promise<void>;
-  desktopAgent?:(goal:string)=>Promise<{message?:string;unavailable?:boolean}|null>;
+  onDesktopApproval?:(cb:(id:number,ready:boolean,voice:boolean)=>void)=>()=>void;
+  desktopApprovalAudio?:(id:number,wav:ArrayBuffer,started:number,localOnly:boolean)=>Promise<void>;
+  clearDesktopContext?:()=>void;
+  desktopAgent?:(goal:string,voice?:boolean)=>Promise<{message?:string;unavailable?:boolean}|null>;
   desktopCaptureSetting?:(enabled?:boolean)=>Promise<boolean>;
   uiDecision?:(id:string,decision:string)=>void;
   endUiTask?:(id:string,reason:string)=>void;

@@ -1729,6 +1729,7 @@ export class JarvisStreamService {
   }
 
   public registerInterruption() {
+    if(this.desktopApproval)return;
     const pendingSegmentsText = this.segments
       .map((s) => s.text)
       .filter(Boolean)
@@ -2022,7 +2023,12 @@ export class JarvisStreamService {
     );
   }
 
+  private desktopApproval?: {id:number;ready:boolean};
+  public get awaitingDesktopApproval(){return !!this.desktopApproval}
   constructor() {
+    if(typeof window!=='undefined')window.electronAPI?.onDesktopApproval?.((id,ready)=>{
+      this.desktopApproval=id?{id,ready}:undefined;
+    });
     this.loadKeys();
     memoryCompressor.onMutation((evt) => this.syncMemoryMutation(evt));
     backgroundTaskRunner.configureDefaults({
@@ -2211,6 +2217,7 @@ export class JarvisStreamService {
     const changed = v !== vaults.active || v === vaults.guest;
     if (changed && typeof window !== 'undefined') window.electronAPI?.dismissLocal?.();
     if (changed) {
+      if(typeof window!=='undefined')window.electronAPI?.clearDesktopContext?.();
       this.desktop.reset();
       this.sessionEpoch += 1;
       this.setPendingReminderDraft(null);
@@ -2249,15 +2256,21 @@ export class JarvisStreamService {
     const api=typeof window!=='undefined'?window.electronAPI:undefined;
     const url=webUrl(value);
     if(!api||!url||!current())return 'Não consegui validar o endereço, senhor.';
+    if(api.desktopAgent && this.authorizedOwner(voice)){
+      const result=await api.desktopAgent('Abra '+url.href,voice);
+      if(!result?.unavailable)return result?.message||'Não consegui confirmar o endereço no navegador, senhor.';
+    }
     const result=await this.desktop.run('Abra '+url.href,api,this.authorizedOwner(voice),current,cb.onToolCall);
     return result?.message || 'Não consegui confirmar o endereço no navegador, senhor.';
   }
 
   private async visualAgent(query:string,voice:boolean,cb:StreamCallbacks,current:()=>boolean){
     const api=typeof window!=='undefined'?window.electronAPI:undefined;
-    if(!api?.desktopAgent||!this.authorizedOwner(voice))return 'legacy';
-    const result=await api.desktopAgent(query).catch(()=>({message:'Não consegui, senhor. O agente local falhou.'}));
+    if(!api?.desktopAgent){console.info('[Rota] legado indisponibilidade IPC');return 'legacy'}
+    if(!this.authorizedOwner(voice)){console.info('[Rota] conversa restrita');return 'chat'}
+    const result=await api.desktopAgent(query,voice).catch(()=>({message:'Não consegui, senhor. O agente local falhou.'}));
     if(!current())return 'handled';
+    console.info('[Rota]',voice?'voz':'texto',result && 'unavailable' in result && result.unavailable?'legado sem modelo compatível':result?.message?'agente':'conversa');
     if(result&&'unavailable' in result&&result.unavailable)return 'legacy';
     if(!result?.message)return 'chat';
     const msg=result.message;
@@ -2336,6 +2349,12 @@ export class JarvisStreamService {
     const ownerProfile = vaults.active.vault_id === 'owner';
     const confirmation = 'Confirme esse pedido por escrito no HUD do proprietário, senhor.';
     let reply = confirmation;
+    if(api?.desktopAgent){
+      console.info('[Rota] voz sem autorização, sem execução');
+      cb.onComplete?.(confirmation,query);
+      await this.speakTextFallback(confirmation,cb,current);
+      return;
+    }
     const action = directDesktop(query);
     const reminder = this.parseReminderIntent(query);
     if (commandClauses(query).length || desktopRequest(query) || action?.kind === 'send' ||
@@ -5589,6 +5608,10 @@ export class JarvisStreamService {
    */
   public async streamQuery(prompt: string, callbacks: StreamCallbacks, image?: ChatAttachment,
     channel: 'orb' | 'hud' | 'system' = 'hud') {
+    if(this.desktopApproval){
+      callbacks.onComplete?.('Aguardo sua confirmação no cartão, senhor.',prompt);
+      return;
+    }
     const orb = channel === 'orb';
     this.switchChannel(orb);
     this.textOnly = channel === 'hud';
@@ -5863,7 +5886,7 @@ export class JarvisStreamService {
       return;
     }
 
-    let localTool = (isSystemMessage || chatBridgeOutcome === 'read_context_injected')
+    let localTool = (agentMode==='chat' || isSystemMessage || chatBridgeOutcome === 'read_context_injected')
       ? null
       : await this.detectLocalToolIntent(prompt);
     const sessionHistoryForPrepare = isSystemMessage ? [] : this.getRecentHistory(prompt);
@@ -6628,6 +6651,19 @@ export class JarvisStreamService {
       metrics?: VoiceSegmentMetrics;
     }
   ) {
+    const pending=this.desktopApproval;
+    if(pending){
+      console.info('[Rota] aprovação pendente');
+      try{
+        if(!pending.ready || !audioBlob || vaults.active.vault_id!=='owner' ||
+           this.audioPlayer.playing || this.ttsSink.isSpeaking() || typeof window==='undefined')return;
+        const wav=audioBlob.type==='audio/wav' ? await audioBlob.arrayBuffer() : await convertBlobTo16kWav(audioBlob);
+        if(this.desktopApproval!==pending || this.audioPlayer.playing || this.ttsSink.isSpeaking())return;
+        const started=wake?.metrics?.startedAtEpochMs ?? Date.now()-Math.ceil((wav.byteLength-44)/32);
+        await window.electronAPI?.desktopApprovalAudio?.(pending.id,wav,started,!!wake?.localOnly);
+      }catch{console.warn('[Desktop] Falha ao verificar confirmação de voz')}
+      return;
+    }
     const tAudioStart = performance.now();
     const speechEnd = wake?.speechEnd ?? tAudioStart;
     let modelStart = 0;
@@ -6743,10 +6779,12 @@ export class JarvisStreamService {
         const wav = await convertBlobTo16kWav(audioBlob);
         if (!isCurrent()) return;
         if (!wav || wav.byteLength<=44) throw Error('Não consegui preparar o áudio.');
+        let liveOwner=!requireBiometrics && voiceProfile.vault_id==='owner';
         if (requireBiometrics) {
           const auth = await api.voiceVerify?.(wav);
           if (!isCurrent()) return;
           if (!auth || (auth.ownerEnrolled && !auth.verified)) throw Error('Não consegui verificar sua voz.');
+          liveOwner=auth.ownerEnrolled && auth.verified && voiceProfile.vault_id==='owner';
         }
         this.liveInProgress = true;
         this.audioPlayer.setOnEnd(()=>cb.onAudioEnd?.());
@@ -6757,6 +6795,30 @@ export class JarvisStreamService {
         });
         if (!isCurrent()) return;
         if (!result.active || result.error) throw Error(result.error || 'O modo de voz mudou.');
+        if(result.audio){
+          const input=result.input?.trim();
+          if(!input)throw Error('Não recebi a transcrição da sua fala, senhor.');
+          if(this.isLikelyEchoOfRecentOutput(input,wake?.metrics?.startedAtEpochMs))throw Error('Descartei um possível eco, senhor.');
+          cb.onTranscriptDetected?.(input);
+          this.liveInProgress=false;
+          if(liveOwner && api.desktopAgent){
+            const receipt=await api.desktopAgent(input,true);
+            if(!isCurrent())return;
+            if(receipt?.message){
+              cb.onToken?.(receipt.message,receipt.message);
+              cb.onComplete?.(receipt.message,input);
+              cb.onAudioEnd?.();
+              return;
+            }
+            if(receipt?.unavailable && result.delegated)throw Error('Agente indisponível, senhor.');
+          }else if(result.delegated)throw Error('Não foi possível autorizar a tarefa, senhor.');
+          if(result.delegated)throw Error('A tarefa delegada não foi confirmada, senhor.');
+          for(const chunk of result.audio){
+            if(!isCurrent())return;
+            if(this.receivedAudioChunks++===0)cb.onAudioStart?.();
+            void this.audioPlayer.playPcmChunk(chunk);
+          }
+        }
         if (result.text) cb.onToken?.(result.text,result.text);
         cb.onComplete?.(result.text||'');
         this.audioPlayer.markStreamFinished();
@@ -7106,7 +7168,7 @@ export class JarvisStreamService {
       return;
     }
 
-    let localTool = audioChatBridgeOutcome === 'read_context_injected'
+    let localTool = voiceAgentMode==='chat' || audioChatBridgeOutcome === 'read_context_injected'
       ? null
       : await this.detectLocalToolIntent(merged);
     if (!isCurrent()) return;

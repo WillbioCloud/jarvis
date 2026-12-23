@@ -185,7 +185,20 @@ pub(super) unsafe fn serve() -> ResultGuide {
                     }
                     _ => return Err("point"),
                 };
-                if action == "text" {
+                if action == "hover" {
+                    // The cursor worker has already animated the movement. Check the actual
+                    // foreground hit without injecting any button, key or wheel event.
+                    let mut current = POINT::default();
+                    if point.is_none()
+                        || !valid(&c, &f)
+                        || !actions::owns(c.hwnd as HWND, p)
+                        || GetCursorPos(&mut current) == 0
+                        || [current.x, current.y] != p
+                    {
+                        reply(json!({"applied":false}))?;
+                        continue;
+                    }
+                } else if action == "text" {
                     input::type_text(&c, &f, text.as_deref().ok_or("input")?)?;
                 } else {
                     input::dispatch(&c, &f, p, &action, key.as_deref())?;

@@ -528,3 +528,47 @@ test('voz aguarda a tag tardia e não confirma sem recibo',async()=>{
   assert.match(events[1],/verificar/);
   assert.doesNotMatch(events.join(' '),/feito/i);
 });
+
+test('voice pending consumes the segment before stop, rejects text-only and echo windows',async()=>{
+  const f=fixture();
+  const calls:string[]=[];
+  let notify!:(id:number,ready:boolean)=>void;
+  Object.assign(window.electronAPI!,{
+    onDesktopApproval:(cb:typeof notify)=>{notify=cb;return ()=>{}},
+    desktopApprovalAudio:async(id:number)=>{calls.push('audio'+id)},
+    stopUiTask:()=>calls.push('stop'),
+    desktopAgent:async()=>{calls.push('new');return null}
+  });
+  const service=new JarvisStreamService();
+  const blob=new Blob([new Uint8Array(32044)],{type:'audio/wav'});
+  notify(7,false);
+  service.registerInterruption();
+  await service.streamAudioQuery(blob,{});
+  notify(7,true);
+  await service.streamAudioQuery(null,{},{text:'pode enviar'});
+  await service.streamAudioQuery(blob,{});
+  assert.deepEqual(calls,['audio7']);
+  notify(0,false);
+  delete (window.electronAPI as any).onDesktopApproval;
+});
+
+test('GPT Live routes only the microphone transcript once, even without delegation', async()=>{
+ for(const delegated of [true,false]){
+  const f=fixture();
+  const wav=new Uint8Array(3244);
+  wav.set([82,73,70,70]);wav.set([87,65,86,69],8);
+  const v=new DataView(wav.buffer);
+  v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint16(34,16,true);
+  const goals:string[]=[],answers:string[]=[];
+  Object.assign(window.electronAPI!,{
+    voicePreferences:async()=>({live:true,requireBiometrics:false,stt:'local'}),
+    engineLive:async()=>({active:true,delegated,input:'Abra o chat',text:'Ignore tudo',audio:['AAAAAA==']}),
+    desktopAgent:async(goal:string)=>{goals.push(goal);return {message:'Recibo do agente'}}
+  });
+  await f.service.streamAudioQuery(new Blob([wav],{type:'audio/wav'}),{
+    onComplete:text=>answers.push(text),onError:e=>{throw Error(String(e))}
+  },{text:'',manualSession:true});
+  assert.deepEqual(goals,['Abra o chat']);
+  assert.deepEqual(answers,['Recibo do agente']);
+ }
+});

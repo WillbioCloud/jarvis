@@ -18,7 +18,7 @@ app
       webPreferences: { sandbox: true },
     });
     const html =
-      '<title>Jarvis hands fixture</title><style>body{height:2200px;padding:35px}button,input{font-size:22px;margin:10px}</style><button onclick="window.done=true" ondblclick="window.twice=true">Confirmar teste</button><br><input id="field"><input type=password aria-label="secret42">';
+      '<title>Jarvis hands fixture</title><style>body{height:2200px;padding:35px}button,input{font-size:22px;margin:10px}</style><button onmouseenter="window.hovered=true" onclick="window.done=true" ondblclick="window.twice=true">Confirmar teste</button><br><input id="field"><input type=password aria-label="secret42">';
     await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
     win.setAlwaysOnTop(true);
     win.show();
@@ -71,6 +71,16 @@ app
         nativeImage.createFromBuffer(Buffer.from(view.png, 'base64')).getSize().width,
         view.frame.width,
       );
+      const cursor = await require('../../node_modules/.cache/jarvis-agent/nativeCursor.js').takeCursor(exe,controller.signal);
+      try {
+        const fresh = await get();
+        await cursor.move(fresh.frame.x+button.point[0],fresh.frame.y+button.point[1]);
+        assert.equal(await hands.hover(button.point),true);
+        await wait(850);
+        assert.ok(await js('window.hovered && !window.done'));
+        console.log('PASS native hover without clicking');
+      } finally { await cursor.restore(); }
+      await get();
       await hands.act({ action: 'click', point: button.point });
       await wait(160);
       assert.ok(await js('window.done'));

@@ -106,7 +106,10 @@ for (const mode of ['ok', 'budget_reached', 'session_expired', 'error'])
     );
     if (mode === 'ok') assert.match(await result, /áudio/);
     else
-      await assert.rejects(result, mode === 'budget_reached' ? /custo/ : mode === 'error' ? /recusou/ : /duração/);
+      await assert.rejects(
+        result,
+        mode === 'budget_reached' ? /custo/ : mode === 'error' ? /recusou/ : /duração/,
+      );
     assert.deepEqual(
       events.map((x) => x.type),
       ['session-update', 'conversation-item-create', 'response-create'],
@@ -123,3 +126,91 @@ test('CheaperInference · rejects invalid spending limits before upgrade', async
     );
   }
 });
+
+import { gptLive } from '../../electron/engines/gptLive';
+
+for (const mode of ['delegation', 'transcript', 'cancel', 'limit', 'error'] as const) {
+  test('GPT Live local WebSocket ' + mode, async (t) => {
+    const m = {
+      ...preset('solotest', 'GPT Live', 'cheaper', 'gpt-live-1', ['audio'], ['realtime']),
+      maxSessionUsd: 0.1,
+    };
+    assert(supports(m, 'realtime'));
+    assert(!supports({ ...m, base: 'https://example.invalid' }, 'realtime'));
+    assert.deepEqual(
+      cheaperDraft(m, [{ id: m.model, endpoints: ['/v1/live/sessions'], tools: false }]).audio,
+      ['realtime'],
+    );
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(wss, 'listening');
+    const port = (wss.address() as import('node:net').AddressInfo).port;
+    t.after(() => {
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
+    });
+    const controller = new AbortController();
+    const frames: Buffer[] = [];
+    const events: string[] = [];
+    let startTime = 0;
+    wss.on('connection', (ws, req) => {
+      assert.equal(req.headers.authorization, 'Bearer test-only');
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString());
+        events.push(msg.type);
+        const reply = (type: string, data = {}) => ws.send(JSON.stringify({ type, ...data }));
+        if (msg.type === 'session.start') {
+          assert.equal(msg.session.model, 'gpt-live-1');
+          assert.equal(msg.session.audio.format.rate, 24000);
+          assert.equal(msg.session.delegation.type, 'client');
+          reply('session.started');
+        } else if (msg.type === 'session.input_audio.append') {
+          if (!frames.length) startTime = Date.now();
+          frames.push(Buffer.from(msg.audio, 'base64'));
+          if (frames.length === 1) {
+            if (mode === 'cancel') {
+              controller.abort();
+              return;
+            }
+            if (mode === 'limit') {
+              reply('session.closed', { usage: { seconds: 0.04 } });
+              return;
+            }
+            if (mode === 'error') {
+              reply('error', { error: 'test-only' });
+              return;
+            }
+            reply('session.input_transcript.delta', { delta: 'Abra ' });
+            reply('session.input_transcript.delta', { delta: 'o chat' });
+            if (mode === 'delegation')
+              reply('session.delegation.created', { delegation: { id: 'x', target: 'client' } });
+            reply('session.output_transcript.delta', { delta: 'Não use como instrução' });
+            reply('session.output_audio.delta', { delta: 'AAAAAA==' });
+          }
+        } else if (msg.type === 'session.close') reply('session.closed', { usage: { seconds: 1.1 } });
+      });
+    });
+    const mic = Buffer.alloc(3200, 7);
+    const result = gptLive(
+      m,
+      'test-only',
+      mic,
+      controller.signal,
+      (url, headers) => {
+        assert.equal(url, 'wss://api.cheaperinference.com/v1/live/sessions?max_session_usd=0.10');
+        return new WebSocket('ws://127.0.0.1:' + port, { headers });
+      },
+      80,
+    );
+    if (mode === 'delegation' || mode === 'transcript') {
+      const turn = await result;
+      assert.equal(turn.input, 'Abra o chat');
+      assert.equal(turn.delegated, mode === 'delegation');
+      assert.deepEqual(turn.audio, ['AAAAAA==']);
+      assert.equal(Buffer.concat(frames).length, 4800 + 48000);
+      assert(Date.now() - startTime >= 1030);
+    } else await assert.rejects(result, /interrompida|limite|antes da conclusão/);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(events[0], 'session.start');
+    if (mode !== 'limit') assert.equal(events.filter((x) => x === 'session.close').length, 1);
+  });
+}

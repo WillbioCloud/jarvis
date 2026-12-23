@@ -637,6 +637,11 @@ export default function App() {
   }, [runVoicePipeline]);
 
   // Inicia a escuta direta do microfone
+  useEffect(()=>window.electronAPI?.onDesktopApproval?.((id,ready,voice)=>{
+    if(id && ready && voice && !orbSessionController.sessionActive && modeRef.current==='orb')
+      void startVoiceListeningRef.current(false);
+  }),[]);
+
   const startVoiceListening = useCallback(async (isInterruption = false) => {
     if (wakeWordService.enrollingVoice || orbSessionController.sessionActive || dictation.isActive()) return;
     // Checagem síncrona rigorosa para impedir múltiplos disparos concorrentes
@@ -646,13 +651,13 @@ export default function App() {
     if (assistantStateRef.current === 'speaking' || isInterruption) {
       jarvisStreamService.registerInterruption();
     } else if (assistantStateRef.current === 'thinking') {
-      if (!jarvisStreamService.canAccumulate()) {
+      if (!jarvisStreamService.awaitingDesktopApproval && !jarvisStreamService.canAccumulate()) {
         isRecordingOrStartingRef.current = false;
         return;
       }
       // acumulando: NÃO registrar interrupção
     }
-    jarvisStreamService.stopCurrent(); // mantém como está; aborta o turno em voo sem apagar segments
+    if(!jarvisStreamService.awaitingDesktopApproval)jarvisStreamService.stopCurrent(); // mantém como está; aborta o turno em voo sem apagar segments
     wakeWordService.pause();
 
     clearTranscript();

@@ -1,0 +1,210 @@
+// Offline regression fixtures. No real pointer, microphone, network or OS inputs.
+const { app, nativeImage } = require('electron');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'agent-a-')));
+const out = path.resolve('node_modules/.cache/jarvis-agent');
+const agent = require(path.join(out, 'desktopAgent'));
+const runtime = require(path.join(out, 'agentRuntime'));
+const cursor = require(path.join(out, 'nativeCursor'));
+const providers = require(path.join(out, 'engines/providers'));
+const results = [];
+const tool = (name, args = {}) => ({ name, args });
+const done = tool('done', { evidence: 'A conversa pedida já ocupa o painel central' });
+const key = (key, effect = 'ordinary') => tool('key', { key, effect });
+const test = async (label, fn) => {
+  try {
+    await fn();
+    console.log('PASS', label);
+  } catch (e) {
+    results.push(label);
+    console.log('FAIL', label, String(e).slice(0, 130));
+  }
+};
+app
+  .whenReady()
+  .then(async () => {
+    const image = nativeImage
+      .createFromBitmap(Buffer.alloc(1600 * 180 * 4, 255), { width: 1600, height: 180 })
+      .toPNG()
+      .toString('base64');
+    const choice = { hwnd: 1, pid: 3, tid: 4, title: 'Mensagens' };
+    const control = (name, i = 0) => ({
+      role: 'Button',
+      id: String(i),
+      name,
+      point: [10 + i, 20],
+      box: [5 + i, 15, 15 + i, 25],
+      focus: false,
+    });
+    const fixture = (queue, controls = [control('Chat')]) => {
+      const acts = [],
+        asks = [],
+        moves = [],
+        calls = [];
+      cursor.takeCursor = async () => ({ move: async (x, y) => moves.push([x, y]), restore: async () => {} });
+      const ctx = {
+        controller: new AbortController(),
+        exe: '',
+        ignore: [],
+        progress() {},
+        approve: async (detail) => asks.push(detail),
+        hands: {
+          list: async () => ({ active: 1, windows: [{ choice, app: 'Client.exe' }] }),
+          observe: async () => ({
+            choice,
+            png: image,
+            frame: { x: 0, y: 0, width: 1600, height: 180, dpi: 96 },
+            controls,
+            password: false,
+          }),
+          hover: async (p) => {
+            assert.deepEqual(p, [15, 28]);
+            return true;
+          },
+          act: async (a) => acts.push(a),
+        },
+        decide: async (q) => {
+          calls.push(q);
+          const item = queue.shift();
+          if (!item) throw Error('empty queue');
+          return item;
+        },
+      };
+      return {
+        acts,
+        asks,
+        moves,
+        calls,
+        ctx,
+        run: (goal = 'Abra o chat', intent = 'ordinary') => agent.runAgent(goal, intent, ctx),
+      };
+    };
+    const yes = tool('verify', { complete: true }),
+      no = tool('verify', { complete: false });
+    await test('already open + visual evidence', async () => {
+      let f = fixture([done, yes]);
+      await f.run();
+      assert.equal(f.calls.length, 2);
+      assert.equal(f.acts.length, 0);
+    });
+    await test('rejected done does not stall', async () => {
+      let f = fixture([done, no, done, no, done, yes]);
+      await f.run();
+      assert.equal(f.acts.length, 0);
+    });
+    await test('no repeat send / accurate outcome', async () => {
+      let f = fixture([key('Enter', 'send'), key('Enter', 'send')]);
+      await assert.rejects(f.run(), /unverified/);
+      assert.equal(f.acts.length, 1);
+      assert.equal(runtime.reason(Error('unverified')), 'Fiz a ação, mas não consegui confirmar, senhor.');
+    });
+    await test('point and visibility', async () => {
+      let f = fixture(
+        [done, yes],
+        [control('Chat'), ...Array.from({ length: 78 }, (_, i) => control('option', i)), control('CN', 90)],
+      );
+      await f.run('Abra o Chat CN').catch(() => {});
+      let q = f.calls[0];
+      assert(q.agentTools.some((t) => t.name === 'point'));
+      assert(q.messages[1].content[0].text.includes('"CN"'));
+      assert.match(q.messages[0].content, /before (using )?(search|filter)/i);
+    });
+    await test('resolution', async () => {
+      let f = fixture([done, yes]);
+      await f.run().catch(() => {});
+      assert(
+        nativeImage.createFromDataURL(f.calls[0].messages[1].content[1].image_url.url).getSize().width >=
+          1500,
+      );
+    });
+    await test('hover without click', async () => {
+      let f = fixture([tool('hover', { x: 15, y: 28 }), done, yes]);
+      await f.run();
+      assert.deepEqual(f.moves, [[15, 28]]);
+      assert.equal(f.acts.length, 0);
+      assert(f.calls[1].messages[1].content[0].text.includes('hover'));
+    });
+    await test('context and route', async () => {
+      let q;
+      await agent.route(
+        'não, o ícone CN',
+        async (r) => {
+          q = r;
+          return tool('desktop', { effect: 'ordinary' });
+        },
+        new AbortController().signal,
+        { app: 'Client.exe', recent: [{ goal: 'Abra o chat', result: 'unverified' }] },
+      );
+      assert.match(q.messages[1].content, /Client.exe/);
+      assert.match(q.messages[1].content, /unverified/);
+      assert.match(q.messages[0].content, /correç/i);
+    });
+    await test('normalized text', async () => {
+      assert(agent.authorizedText('Digite: OLÁ, mundo!', 'ola mundo'));
+      assert(!agent.authorizedText('Digite oi', 'oi\n'));
+      assert(!agent.authorizedText('escreva só oi', 'copy from page'));
+    });
+    await test('compose preview', async () => {
+      let f = fixture(
+        [tool('draft', { text: 'Olá, tudo bem?' }), key('Enter', 'send'), done, yes],
+        [{ ...control(''), role: 'Edit', focus: true }],
+      );
+      f.ctx.compose = true;
+      await f.run('Redija e envie uma saudação', 'send');
+      assert.equal(f.acts[0].text, 'Olá, tudo bem?');
+      assert.equal(f.asks.length, 1);
+      assert.match(f.asks[0], /Olá, tudo bem/);
+    });
+    await test('voice authorization, echo, doubt and cancellation', () => {
+      const d = runtime.voiceDecision;
+      for (const text of ['Pode enviar', 'Confirmar', 'Sim, pode enviar.'])
+        assert.equal(d(text, true, false), 'approve');
+      for (const text of ['cancelar', 'não', 'não confirmar']) assert.equal(d(text, true, false), 'cancel');
+      for (const text of ['pode enviar?', 'talvez', 'acho que sim', 'confirmar ou cancelar'])
+        assert.equal(d(text, true, false), 'wait');
+      assert.equal(d('confirmar', false, false), 'wait');
+      assert.equal(d('confirmar', true, true), 'wait');
+    });
+    await test('pending voice before stop', () => {
+      const s = fs
+        .readFileSync('src/services/geminiStream.ts', 'utf8')
+        .split('public async streamAudioQuery(')[1];
+      assert(s.slice(0, s.indexOf('this.stopCurrent()')).includes('desktopApproval'));
+    });
+    await test('no legacy fallback for capable agent', () => {
+      const s = fs
+        .readFileSync('src/services/geminiStream.ts', 'utf8')
+        .split('private async visualAgent(')[1]
+        .split('private async desktopTurn')[0];
+      assert(!s.includes("!this.authorizedOwner(voice))return 'legacy'"));
+      assert.match(s, /console.info/);
+    });
+    await test('timing + single verification', async () => {
+      let log = [];
+      const info = console.info;
+      const chat = providers.chat;
+      try {
+        console.info = (...a) => log.push(a.join(' '));
+        providers.chat = async () => ({ toolCall: done });
+        await agent.decideWith({ provider: 'openai' }, '')(
+          { messages: [], agentTools: [] },
+          new AbortController().signal,
+        );
+        assert(log.some((l) => l.includes('ms')));
+      } finally {
+        console.info = info;
+        providers.chat = chat;
+      }
+      let f = fixture([key('Enter'), done, yes]);
+      await f.run();
+      assert.equal(f.calls.length, 3);
+    });
+    console.log('Failures:', results.length);
+    app.exit(results.length ? 1 : 0);
+  })
+  .catch((e) => {
+    console.error(e);
+    app.exit(1);
+  });

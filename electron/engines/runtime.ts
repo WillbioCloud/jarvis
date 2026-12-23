@@ -1,19 +1,32 @@
+import { gptLive } from './gptLive';
 import { traceCommand, traceEngine } from './log';
 import { discover } from './discovery';
 import { app, ipcMain, safeStorage, type BrowserWindow } from 'electron';
 import { EngineCatalog, EngineError, errorText, identity } from './catalog';
-import { resolve, supports, isLocal, type EngineCommand, type EngineResult, type MemoryRequest } from './schema';
+import {
+  resolve,
+  supports,
+  isLocal,
+  type EngineCommand,
+  type EngineResult,
+  type MemoryRequest,
+} from './schema';
 import { probe, synthesize, transcribe } from './providers';
 import { MemoryIndex, download, benchmark, compatibility } from './semantic';
 import { liveSession } from './realtime';
 
+import { cheaperLive } from './schema';
 import { cheaperModels, cheaperDraft, cheaperSession, fetchCheaperModels } from './cheaper';
-export function registerEngines(main: () => BrowserWindow | null, voice?: () => { stt: string; tts: string }) {
+export function registerEngines(
+  main: () => BrowserWindow | null,
+  voice?: () => { stt: string; tts: string },
+) {
   const store = new EngineCatalog(app.getPath('userData'), safeStorage, process.env);
   const index = new MemoryIndex();
   const trusted = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
     !!main() && event.senderFrame === main()?.webContents.mainFrame;
   let realtime: AbortController | undefined;
+  app.once('before-quit', () => realtime?.abort());
   let activeTest = false;
   ipcMain.handle('engines:command', async (event, command: EngineCommand): Promise<EngineResult> => {
     if (!trusted(event)) throw Error('Janela inválida.');
@@ -42,7 +55,8 @@ export function registerEngines(main: () => BrowserWindow | null, voice?: () => 
       if (command.op === 'save') {
         const d = command.draft;
         const validated = d.provider === 'cheaper' ? cheaperDraft(d, await cheaperModels(store, d)) : d;
-        if (store.view().revision !== prev.revision) throw new EngineError('A seleção mudou. Salve novamente.');
+        if (store.view().revision !== prev.revision)
+          throw new EngineError('A seleção mudou. Salve novamente.');
         await store.save(validated);
       }
       if (command.op === 'remove') store.remove(command.id);
@@ -66,7 +80,9 @@ export function registerEngines(main: () => BrowserWindow | null, voice?: () => 
         const ci = cap === 'realtime' && m.provider === 'cheaper' && m.audio?.includes('realtime');
         if (
           !cap ||
-          (cap === 'stt' || cap === 'tts' || cap === 'realtime' ? !ci && !supports(m, cap) : !m.caps.includes(cap))
+          (cap === 'stt' || cap === 'tts' || cap === 'realtime'
+            ? !ci && !supports(m, cap)
+            : !m.caps.includes(cap))
         )
           throw new EngineError('Capacidade indisponível.');
         const start = Date.now();
@@ -74,12 +90,14 @@ export function registerEngines(main: () => BrowserWindow | null, voice?: () => 
           if (realtime) throw new EngineError('Outra sessão está ativa.');
           ciController = realtime = new AbortController();
           const rows = await fetchCheaperModels(await store.key(m));
-          if (!rows.some((row) => row.id === m.model && row.endpoints.includes('/v1/realtime')))
+          if (!rows.some((row) => row.id === m.model && cheaperLive(row)))
             throw new EngineError('O catálogo atual não oferece tempo real para este modelo.');
           ciController.signal.throwIfAborted();
         }
         const detail = ciController
-          ? await cheaperSession(m, await store.key(m), 'Diga apenas OK.', ciController.signal)
+          ? supports(m, 'realtime')
+            ? 'Catálogo Live confirmado. Nenhuma sessão aberta'
+            : await cheaperSession(m, await store.key(m), 'Diga apenas OK.', ciController.signal)
           : cap === 'realtime'
             ? await liveSession(m, await store.key(m), null, () => {}, new AbortController().signal)
             : await probe(m, await store.key(m), cap);
@@ -125,8 +143,18 @@ export function registerEngines(main: () => BrowserWindow | null, voice?: () => 
     if (!trusted(event) || !m || !supports(m, 'realtime')) return { active: false };
     realtime?.abort();
     const controller = (realtime = new AbortController());
+    const cancel = () => controller.abort();
+    event.sender.once('destroyed', cancel);
+    event.sender.once('render-process-gone', cancel);
     const done = traceEngine('Tempo real', m);
     try {
+      if (m.provider === 'cheaper') {
+        if (!(audio instanceof ArrayBuffer)) throw new EngineError('Áudio inválido.');
+        const turn = await gptLive(m, await store.key(m), Buffer.from(audio), controller.signal);
+        controller.signal.throwIfAborted();
+        done();
+        return { active: true, ...turn };
+      }
       const text = await liveSession(
         m,
         await store.key(m),
@@ -143,6 +171,8 @@ export function registerEngines(main: () => BrowserWindow | null, voice?: () => 
       done(errorText(e));
       return { active: true, error: errorText(e) };
     } finally {
+      event.sender.removeListener('destroyed', cancel);
+      event.sender.removeListener('render-process-gone', cancel);
       if (realtime === controller) realtime = undefined;
     }
   });

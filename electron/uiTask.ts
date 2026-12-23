@@ -125,6 +125,7 @@ export class Display {
     this.win.showInactive();
     if(done)setTimeout(()=>{if(!this.win.isDestroyed())this.win.destroy();},10000).unref();
   }
+  confirmPending(){this.answer?.(0);}
   async ask(detail:string,options:string[]){
     const {signal}=this.controller;
     signal.throwIfAborted();

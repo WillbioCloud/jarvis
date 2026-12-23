@@ -6,7 +6,7 @@ const instructions =
   'Converse em português, trate o usuário por senhor e responda de forma breve. Esta sessão só permite conversa. Não execute nem afirme ter executado ações.';
 const pcm24 = { type: 'audio/pcm', rate: 24000 };
 
-function resample(input: Buffer) {
+export function resample(input: Buffer) {
   const n = input.length / 2;
   const result = Buffer.alloc(2 * Math.floor(n * 1.5));
   for (let i = 0; i < result.length / 2; i++) {
@@ -31,7 +31,7 @@ export async function liveSession(
   signal: AbortSignal,
   open = connect,
 ) {
-  if (!supports(m, 'realtime')) throw new EngineError('Tempo real indisponível para este ID e protocolo.');
+  if (m.provider==='cheaper'||!supports(m, 'realtime')) throw new EngineError('Tempo real indisponível para este ID e protocolo.');
   if (!key) throw new EngineError('Informe a chave do serviço de tempo real.');
   if (audio && (audio.length < 3200 || audio.length % 2 || audio.length > 32000 * 180))
     throw new EngineError('Trecho de voz inválido.');

@@ -164,6 +164,10 @@ export function createHands(exe: string, controller: AbortController) {
       }
       return { choice, frame, png, controls, password };
     },
+    hover: async (point:Point) => {
+      const result = await rust<{applied:boolean}>({ op:'act',action:'hover',point });
+      return result.applied;
+    },
     act: (action: Input) => {
       if (password && (action.action === 'text' || action.action === 'key')) throw Error('password');
       return rust({ op: 'act', ...action });

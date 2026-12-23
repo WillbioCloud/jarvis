@@ -1,18 +1,58 @@
+import { diagnoseProject } from './projectReader';
+import { createNote } from './notes';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { app, ipcMain, screen, type BrowserWindow } from 'electron';
 import { createHands } from './agentHands';
 import { automaticCapture, Display, html } from './uiTask';
-import { decideWith, route, runAgent } from './desktopAgent';
+import { decideWith, route, runAgent, type TaskContext } from './desktopAgent';
 import { executable } from './windowGuide';
 import type { EngineCatalog } from './engines/catalog';
 import { isLocal, type Engine } from './engines/schema';
 
-function reason(error: unknown) {
+export function voiceDecision(text: string, owner: boolean, echo: boolean, action = 'Enviar') {
+  if (!owner || echo || /[?¿]/.test(text)) return 'wait';
+  const clean = (s: string) =>
+    s
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .replace(/[,!.]/g, ' ')
+      .trim()
+      .replace(/\s+/g, ' ');
+  const reply = clean(text)
+    .replace(/^(?:jarvis |por favor )/, '')
+    .replace(/ por favor$/, '');
+  if (/^(?:nao|nunca|cancelar|cancela|cancele|pare|parar|negativo|desista|deixa pra la)(?: |$)/.test(reply))
+    return 'cancel';
+  if (
+    [
+      'sim',
+      'confirmo',
+      'confirmar',
+      'confirme',
+      'autorizo',
+      'pode',
+      'pode confirmar',
+      'sim pode',
+      'pode prosseguir',
+      'pode fazer',
+      'sim confirmo',
+      'sim autorizo',
+    ].includes(reply)
+  )
+    return 'approve';
+  const verb = clean(action);
+  return ['pode ' + verb, 'sim pode ' + verb, 'confirmo ' + verb].includes(reply) ? 'approve' : 'wait';
+}
+type ApprovalAudio = (wav: ArrayBuffer, localOnly: boolean) => Promise<{ text: string; owner: boolean }>;
+export function reason(error: unknown) {
   const code = error instanceof Error ? error.message : '';
+  if (code === 'unverified') return 'Fiz a ação, mas não consegui confirmar, senhor.';
   const messages: Record<string, string> = {
     unverified: 'não confirmei o resultado e evitei repetir a ação',
     stalled: 'a tela não avançou em duas tentativas',
+    project: 'não encontrei evidência suficiente no código disponível',
     steps: 'atingi o limite de passos',
     timeout: 'a tarefa atingiu o limite de tempo',
     changed: 'o alvo mudou antes da ação',
@@ -32,7 +72,51 @@ function reason(error: unknown) {
     ? 'Tarefa interrompida, senhor.'
     : 'Não consegui, senhor. ' + (messages[code] || 'O modelo ou o controle local falhou') + '.';
 }
-export function registerAgent(main: () => BrowserWindow | null, store: EngineCatalog) {
+export function registerAgent(
+  main: () => BrowserWindow | null,
+  store: EngineCatalog,
+  transcribe?: ApprovalAudio,
+) {
+  let pending:
+    | { id: number; action: string; controller: AbortController; view: Display; ready: number; busy: boolean }
+    | undefined;
+  let sequence = 0;
+  const recentTasks: TaskContext['recent'] = [];
+  ipcMain.on('desktop:clear-context', (e) => {
+    if (e.senderFrame === main()?.webContents.mainFrame) recentTasks.length = 0;
+  });
+  ipcMain.handle(
+    'desktop:approval-audio',
+    async (e, id: number, wav: ArrayBuffer, started: number, localOnly: boolean) => {
+      const p = pending;
+      if (
+        !p ||
+        p.id !== id ||
+        p.busy ||
+        p.controller.signal.aborted ||
+        !transcribe ||
+        e.senderFrame !== main()?.webContents.mainFrame ||
+        !(wav instanceof ArrayBuffer) ||
+        wav.byteLength < 500 ||
+        wav.byteLength > 480044 ||
+        !Number.isFinite(started) ||
+        started < p.ready ||
+        started > Date.now()
+      )
+        return;
+      p.busy = true;
+      try {
+        const { text, owner } = await transcribe(wav, localOnly === true);
+        if (pending !== p || p.controller.signal.aborted) return;
+        const response = voiceDecision(text, owner, false, p.action);
+        console.info('[Desktop] aprovação por voz', response);
+        if (response === 'approve') p.view.confirmPending();
+        if (response === 'cancel') p.controller.abort(Error('stop'));
+      } finally {
+        p.busy = false;
+      }
+    },
+  );
   let recent: { hwnd: number; pid: number; tid: number }[] = [];
   if (process.platform === 'win32') {
     const watcher = spawn(executable(), ['history'], {
@@ -57,7 +141,7 @@ export function registerAgent(main: () => BrowserWindow | null, store: EngineCat
   ipcMain.on('ui:stop', (e) => {
     if (e.senderFrame === main()?.webContents.mainFrame) stop();
   });
-  ipcMain.handle('desktop:agent', async (e, goal: unknown) => {
+  ipcMain.handle('desktop:agent', async (e, goal: unknown, voice = false) => {
     const owner = main();
     if (
       !owner ||
@@ -68,6 +152,7 @@ export function registerAgent(main: () => BrowserWindow | null, store: EngineCat
       goal.length > 12000
     )
       return null;
+    if (pending) return { message: 'Aguardo sua confirmação no cartão, senhor.' };
     const capable = (m: Engine | undefined): m is Engine =>
       !!m && m.caps.includes('tools') && m.caps.includes('vision') && m.caps.includes('text');
     // A desktop turn must not load another local model or switch providers by itself.
@@ -77,6 +162,10 @@ export function registerAgent(main: () => BrowserWindow | null, store: EngineCat
     const controller = (active = new AbortController());
     const timer = setTimeout(() => controller.abort(Error('timeout')), 178000);
     let view: Display | undefined;
+    let acted = false,
+      started = false,
+      appName = '';
+    let outcome = 'failed';
     try {
       const exe = executable();
       const hands = createHands(exe, controller);
@@ -98,14 +187,32 @@ export function registerAgent(main: () => BrowserWindow | null, store: EngineCat
           throw Error('captureOff');
         return predict(q, signal);
       };
+      appName = other.find((w) => w.choice.hwnd === initial)?.app || '';
+      const context: TaskContext = { app: appName, recent: recentTasks.slice(-3) };
       let intent: string | null;
       try {
-        intent = await route(goal, decide, controller.signal);
+        intent = await route(goal, decide, controller.signal, context);
       } catch {
         controller.signal.throwIfAborted();
-        intent = await route(goal, decide, controller.signal);
+        intent = await route(goal, decide, controller.signal, context);
       }
+      if (context.project) {
+        console.info('[Desktop] rota project', context.project);
+        const message = await diagnoseProject(app.getAppPath(), goal, decide, controller.signal);
+        controller.signal.throwIfAborted();
+        if (context.project === 'note') {
+          try {
+            createNote({ title: 'Diagnóstico do Jarvis', content: message, kind: 'note' }, main);
+            return { message: 'Criei uma nova nota com o diagnóstico, senhor.\n\n' + message };
+          } catch {
+            return { message: 'Não consegui salvar a nota, senhor.\n\n' + message };
+          }
+        }
+        return { message };
+      }
+      console.info('[Desktop] rota', intent ? 'agent' : 'chat', appName);
       if (!intent) return null;
+      started = true;
       if (!local(model) && !automaticCapture()) throw Error('captureOff');
       view = new Display(owner, controller);
       view.win.setContentProtection(true);
@@ -120,8 +227,65 @@ export function registerAgent(main: () => BrowserWindow | null, store: EngineCat
         controller,
         ignore: [process.pid],
         progress,
+        context,
+        onAction: () => {
+          acted = true;
+        },
+        onApp: (name) => {
+          appName = name;
+        },
         approve: async (detail) => {
-          await view!.ask(detail, ['Confirmar']);
+          const action = detail.split(' · ')[0];
+          const p = (pending = {
+            id: ++sequence,
+            action,
+            controller,
+            view: view!,
+            ready: Infinity,
+            busy: false,
+          });
+          owner.webContents.send('desktop:approval', p.id, false, voice === true);
+          const card = view!.ask(detail, ['Confirmar']);
+          // Fixed local speech only. Screen text and message bodies never reach the synthesizer.
+          const questions: Record<string, string> = {
+            Enviar: 'Autoriza o envio',
+            Excluir: 'Autoriza a exclusão',
+            Publicar: 'Autoriza a publicação',
+            Push: 'Autoriza o push',
+            Comprar: 'Autoriza a compra',
+          };
+          const question = (questions[action] || 'Autoriza esta ação') + ', senhor?';
+          const speech = spawn(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              'Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:JARVIS_QUESTION)',
+            ],
+            {
+              windowsHide: true,
+              stdio: 'ignore',
+              env: { SystemRoot: process.env.SystemRoot, JARVIS_QUESTION: question },
+            },
+          );
+          const ready = () => {
+            if (pending !== p || controller.signal.aborted) return;
+            p.ready = Date.now() + 600;
+            setTimeout(() => {
+              if (pending === p && !owner.isDestroyed())
+                owner.webContents.send('desktop:approval', p.id, true, voice === true);
+            }, 620);
+          };
+          speech.on('error', () => console.warn('[Desktop] Pergunta de voz indisponível'));
+          speech.once('close', ready);
+          try {
+            await card;
+          } finally {
+            if (speech.exitCode === null) speech.kill();
+            if (pending === p) pending = undefined;
+            if (!owner.isDestroyed()) owner.webContents.send('desktop:approval', 0, false, false);
+          }
           view!.show('Executando', 'Conferindo o alvo…');
         },
         origin: () => {
@@ -131,11 +295,21 @@ export function registerAgent(main: () => BrowserWindow | null, store: EngineCat
           return [point.x, point.y];
         },
       });
+      outcome = 'verified';
       console.info('[Desktop] tarefa conferida');
       return { message: 'Concluído e conferido na tela, senhor.' };
     } catch (e) {
-      return { message: reason(controller.signal.reason ?? e) };
+      const failure = controller.signal.reason ?? e;
+      const interrupted = ['escape', 'stop', 'stopped', 'Tarefa interrompida, senhor.'].includes(
+        failure?.message,
+      );
+      outcome = interrupted ? 'cancelled' : acted ? 'unverified' : 'failed';
+      return { message: reason(outcome === 'unverified' ? Error('unverified') : failure) };
     } finally {
+      if (started && active === controller && outcome !== 'cancelled') {
+        recentTasks.push({ goal: goal.slice(0, 1200), app: appName, result: outcome });
+        if (recentTasks.length > 3) recentTasks.shift();
+      }
       clearTimeout(timer);
       controller.abort();
       if (view && !view.win.isDestroyed()) view.win.destroy();
