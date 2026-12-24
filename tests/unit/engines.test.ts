@@ -34,6 +34,79 @@ function setup(t: test.TestContext) {
 const llm = preset('', 'Teste', 'local', 'modelo', ['text', 'tools', 'vision']);
 const json = (value: unknown) => Response.json(value);
 
+const router = connections.find(p => p.name === 'OpenRouter')!;
+const streamingIds = [
+  'inworld/inworld-stt-1.5-realtime:free',
+  'inworld/inworld-tts-2-flash-realtime:free',
+  'inworld/inworld-tts-2-realtime:free',
+];
+
+test('OpenRouter · ID manual libera STT e exige voz para TTS gratuito e preserva funções e voz', async t => {
+  const {dir,c} = setup(t);
+  t.mock.method(globalThis, 'fetch', () => { throw Error('cadastro é local'); });
+  await c.save(llm);
+  c.assign({planner:c.view().models.at(-1)!.id,stt:'groq',tts:'profiles'});
+  const before = c.view();
+  for(const model of streamingIds)
+    await c.save({...router, id:'', name:model, model, caps:['text','tools'], audio:['realtime']});
+  const saved = new EngineCatalog(dir, fakeStorage).view();
+  assert.deepEqual(saved.choices, before.choices);
+  assert.equal(JSON.stringify(saved.models.slice(0,before.models.length)), JSON.stringify(before.models));
+  for(const [i,m] of saved.models.slice(-3).entries()) {
+    assert.deepEqual(m.caps,['audio']);
+    assert.deepEqual(m.audio,[i ? 'tts':'stt']);
+    assert.equal(m.audioProtocol,i ? 'inworld_tts':'inworld_stt');
+    for(const role of ['stt','tts','planner','realtime'] as const)
+      assert.equal(supports(m,role),i===0 && role==='stt');
+    assert(!supports({...m, model:m.model.replace(':free','')},'stt'));
+    if (i) {
+      assert(supports({...m,voice:'Dennis'},'tts'));
+      assert(!supports({...m,voice:'clone:fish.mp3'},'tts'));
+      assert(!supports({...m,voice:'Dennis',model:m.model.replace(':free','')},'tts'));
+    }
+  }
+  await c.save({...llm,model:streamingIds[0]});
+  assert(supports(c.view().models.at(-1)!, 'planner'));
+});
+
+test('OpenRouter · quatro catálogos GET, deduplicação, modalidades V2 e falha parcial', async t => {
+  const {c}=setup(t);
+  const requests:string[]=[];
+  let denied=false;
+  t.mock.method(globalThis,'fetch',async(url:string, opts: RequestInit)=>{
+    assert.equal(opts.method,'GET');
+    const path=url.replace('https://openrouter.ai/api/','');
+    requests.push(path);
+    if (path==='v1/models?output_modalities=all') return json({data:[
+      {id:'chat',architecture:{output_modalities:['text']},supported_parameters:['tools']},
+      {id:'speech'}, {id:streamingIds[0],architecture:{output_modalities:['text']}},
+    ]});
+    if (path==='v1/audio/speech/models') return json({data:[{id:'speech'}]});
+    if (path==='v1/audio/transcriptions/models') return json({data:[{id:'transcription'}]});
+    if (path==='alpha/realtime/models' && !denied) return json({data:[
+      ...streamingIds.map(id=>({id})),
+      {id:'another',endpoints:[{event_schema:'inworld_stt'}]},
+      {id:'duplex',input_modalities:[{type:'audio'}],output_modalities:[{type:'audio'}]},
+    ]});
+    return new Response(null,{status:401});
+  });
+  const rows=await discover(c,router);
+  assert.equal(new Set(requests).size,4);
+  assert.equal(rows.length,8);
+  const row=(id:string)=>rows.find(m=>m.id===id)!;
+  assert.deepEqual(row('chat').caps,['text','tools']);
+  assert.deepEqual(row('speech').audio,['tts']);
+  assert.deepEqual(row('transcription').audio,['stt']);
+  assert.deepEqual(row('duplex').audio,['realtime']);
+  assert.deepEqual(row('another').audio,['stt']);
+  assert.deepEqual(streamingIds.map(id=>row(id).audio),[['stt'],['tts'],['tts']]);
+  denied=true;
+  assert.equal((await discover(c,router)).length,4);
+  requests.length=0;
+  await discover(c,router,true);
+  assert.deepEqual(requests,['v1/models?output_modalities=all']);
+});
+
 async function decisionFixture(t: test.TestContext) {
   const { c } = setup(t);
   await c.save(llm);

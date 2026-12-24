@@ -61,7 +61,7 @@
 }
 .orb-pill button {
   cursor: pointer;
-  transition: background-color 100ms;
+  transition: background-color 100ms, box-shadow 120ms;
 }
 .orb-pill button:hover {
   background: #3a3939;
@@ -90,12 +90,16 @@
     sans-serif;
 }
 .orb-info output {
+  min-width: 0;
   font-size: 12px;
   line-height: 15px;
   color: #c7c6cb;
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
+}
+.orb-info output[data-partial='true'] {
+  text-overflow: clip;
 }
 .orb-pill[data-active='true'] button {
   color: #303033;
@@ -105,8 +109,21 @@
 .orb-pill[data-active='true'] button:hover {
   background: #e5e2e1;
 }
+.orb-pill button[data-speaker='user'] {
+  --speech-color: #4ade80;
+}
+.orb-pill button[data-speaker='jarvis'] {
+  --speech-color: #60a5fa;
+}
+.orb-pill button[data-speaker],
+.orb-pill[data-active='true'] button[data-speaker] {
+  color: #101820;
+  background: var(--speech-color);
+  box-shadow: 0 0 10px var(--speech-color);
+}
 @media (prefers-reduced-motion: reduce) {
-  .orb-pill {
+  .orb-pill,
+  .orb-pill button {
     transition: none;
   }
 }

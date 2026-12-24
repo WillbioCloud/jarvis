@@ -26,6 +26,35 @@ export interface PassiveSpeakerCheckResult {
   role?: 'owner' | 'family' | 'guest' | 'unknown';
 }
 
+// Called only with a completed utterance. Repetition is scoped to one speaker
+// and one assistant response, never shared across profiles.
+export class InterruptionGate {
+  private last?: {turn:number; speaker:string; words:string; at:number};
+
+  decide(turn:number, speaker:string|undefined, final:string, echo:boolean, m:VoiceSegmentMetrics) {
+    if (backgroundReason(m) || m.speechMs<220) return 'ruido';
+    if (echo) return 'eco';
+    if (!speaker) return 'locutor';
+    const words=final.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'')
+      .replace(/[^\p{L}\d]+/gu,' ').trim();
+    if (!words) return 'sem_final';
+    if (/^(?:jarvis |por favor )*(?:pare|para|parar|calma|pera|espera|espere|aguarde|interrompa|silencio|chega|pausa|pause)(?: ai| agora| um pouco| um instante| de falar| por favor| jarvis)*$/.test(words))
+      return 'ordem';
+    if (/^(?:(?:a+h+|o+h+|hum+|u+hum+|hm+|ta|sim|ok|certo|legal|nossa|risos|tosse|espirro|respiracao|ruido|musica|obrigado|entendi|sei|bom|e|opa|oi|beleza) ?)+$/.test(words))
+      return 'incerta';
+    const prev=this.last;
+    this.last={turn,speaker,words,at:Date.now()};
+    if (words.length>=3 && prev?.turn===turn && prev.speaker===speaker &&
+        prev.words===words && Date.now()-prev.at<4000) return 'repetida';
+    if (/^(\p{L}{3,})(?: \1)+$/u.test(words)) return 'repetida';
+    const sustained=m.speechMs>=700 && (m.activeMs ?? 0)>=350 && m.snrOverAmbientDb>=12;
+    if (sustained && words.split(' ').length>=3 &&
+        (m.activeDb>=-24 || /^(?:jarvis|na verdade|nao|corrija|mude|quero|troque|deixa eu)\b/.test(words)))
+      return 'incisiva';
+    return 'incerta';
+  }
+}
+
 export type OrbGateReason =
   | 'accepted'
   | 'legacy_mock'

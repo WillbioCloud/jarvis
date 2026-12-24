@@ -1,11 +1,13 @@
 import type { ChatHistorySearchResult } from './chatHistoryService';
 
-import type { HudPanel, HudQuery } from './hudControl';
+import type { HudPanel, HudQuery, InventoryQuery } from './hudControl';
+import { categories } from './memoryCategories';
+import { parseOrbNote } from './orbMemory';
 
 export type HudChatIntent =
   | { kind: 'open'; panel: HudPanel }
   | { kind: 'unknown_panel' }
-  | { kind:'remember'; value:string }
+  | { kind:'remember'; value:string; durableOrbNote?: boolean }
   | { kind: 'inspect'; query: HudQuery }
   | { kind: 'destination'; target: 'notes' | 'ask'; content?: string }
   | { kind: 'html'; task: string }
@@ -26,6 +28,10 @@ export type HudChatIntent =
       kind: 'read_chat_history';
       query: string;
     };
+
+export function isProfileMemoryIntent(intent: HudChatIntent | null) {
+  return intent?.kind === 'remember' || (intent?.kind === 'inspect' && intent.query.kind === 'memory');
+}
 
 function normalizeAccents(raw: string): string {
   return (raw || '')
@@ -78,16 +84,69 @@ export function evaluateChatDestination(
   return { ambiguous: false };
 }
 
-/**
- * Detecta intenções explícitas de leitura ou escrita no chat persistido do HUD
- * (sem interferir com "bloco de notas" nem com "mudar para modo HUD").
- */
+// Só aceitar pedidos de inventário sem filtros ou ações adicionais. Uma pasta,
+// a tela ou um critério como "em andamento" exigem uma consulta diferente.
+function inspectInventory(spoken:string):InventoryQuery|undefined {
+  const counting = /\b(?:quant[oa]s|quantidade|total|numero|contagem|cont[ae]r?|recont[ae])\b/g;
+  const listing = /\b(?:quais|nomes?|list[ae]r?|mostr[ae]|enumere|cite)\b/g;
+  const count = !!spoken.match(counting);
+  const list = !!spoken.match(listing);
+  if (!count && !list) return;
+  const scoped = /\b(?:memorias?|grafo|categoria|categorias|atomos)\b/.test(spoken);
+  const words = new Set(spoken.split(' '));
+  const category = categories.find(c=>words.has(c));
+  if (!count && category!=='projetos') return;
+  const all = /\b(?:cada categoria|por categoria|todas as categorias)\b/.test(spoken);
+  if (!category && !all && !(scoped && count && /\b(?:atomos|registros|memorias|nos)\b/.test(spoken))) return;
+  if (!scoped && category!=='projetos') return;
+  if (!scoped && !/\b(?:meus|tenho|temos|salvos|registrados|cadastrados|guardados)\b/.test(spoken)) return;
+  const rest = spoken
+    .replace(/\b(?:com base|basead[oa]|de acordo com|a partir|de novo|mais uma vez|de contexto|de longo prazo|do usuario|perfil ativo)\b/g,' ')
+    .replace(/\b(?:analis[ae]|consult[ae]|verifique|confira|leia|veja|olhe|procure|busque|segundo|usando|considerando|diga|diz|dizer|fal[ae]|informe|quero saber|quero ver|qual)\b/g,' ')
+    .replace(counting,' ').replace(listing,' ')
+    .replace(/\b(?:ha|existem|tem|temos|tenho|constam|sao|estao|salv[oa]s?|registrad[oa]s?|cadastrad[oa]s?|guardad[oa]s?|armazenad[oa]s?|atualmente|ao todo|ai|novamente)\b/g,' ')
+    .replace(/\b(?:memorias?|grafo|categorias?|atomos|registros|itens|elementos|nos|contextual|cada|tod[oa]s|por|sobre)\b/g,' ')
+    .replace(/\b(?:eu|voce|me|meus?|minhas?|suas?|seus?|d?el[ae]s|que|e|[dn]?[oa]s?|em|de)\b/g,' ')
+    .trim();
+  if (rest !== (category || '')) return;
+  const projects = category==='projetos' && !/\b(?:atomos|registros|categoria|itens|elementos|nos)\b/.test(spoken);
+  return {category:category || 'all',projects,list};
+}
+
+export function inventoryFollowUp(raw:string, previous:InventoryQuery):HudChatIntent|null {
+  const text=normalizeAccents(raw).replace(/[,;:.!?]+/g,' ').replace(/\s+/g,' ').trim()
+    .replace(/^(?:(?:jarvis|por favor|agora|e|entao|me) )+/,'').replace(/ por favor$/,'');
+  const list=/^(?:quais(?: sao)?(?: eles| elas| todos| todas| os nomes)?|(?:liste|mostre|cite|diga|fale)(?: todos| todas| os nomes| o nome de todos)(?: eles| elas)?)$/.test(text)
+    || (previous.projects && /^(?:quais sao|liste|mostre) (?:todos )?os projetos$/.test(text));
+  const confirm=/^(?:voce )?tem certeza\b/.test(text);
+  const retry=text.replace(/^(?:voce )?tem certeza(?: que)?\s*/,'')
+    .replace(/\bna (?:sua )?memoria(?: de contexto)?\b/,'').replace(/\s+/g,' ').trim();
+  const repeat=/^(?:conte|reconte|confira|verifique|consulte|olhe|veja|procure)(?: de novo| novamente| direito| melhor| mais uma vez)?$/.test(retry);
+  const recount=/^(?:(?:sao )?so (?:esses|essas|isso|\d+|cinco)|quant[oa]s(?: sao)?(?: ao todo)?)$/.test(retry);
+  if (!list && !repeat && !recount && !(confirm && !retry)) return null;
+  return {kind:'inspect',query:{kind:'memory',context:false,inventory:{...previous,list:list || (previous.list && !recount)}}};
+}
+
 function inspectMemory(q:string):HudQuery|undefined{
   // Opening the panel and asking to read its data are separate requests.
   if (/^(?:mostr[ae]|quero ver) (?:o )?grafo(?: d[ae] memoria)?$/.test(q))return;
-  const read=q.replace(/^(?:voce )?(?:pode|consegue|poderia)\s+(?:me )?/,'').replace(/^me /,'');
+  const read=q.replace(/^(?:voce )?(?:pode|consegue|poderia)\s+(?:me )?/,'').replace(/^me /,'')
+    .replace(/\b(memorias?|grafo) (?:do (?:meu )?perfil(?: ativo)?|do jarvis)(?= sobre |$)/,'$1');
   // A segunda oração pode especificar o resultado da leitura, sem ser uma nova ação.
   const spoken = read.replace(/[,;:.!?]+/g,' ').replace(/\s+/g,' ').trim();
+  const inventory = inspectInventory(spoken);
+  if (inventory) return {kind:'memory',context:false,inventory};
+  const scopeMentioned = /\b(?:memorias?|grafo)\b/.test(spoken) &&
+    !/\b(?:ram|disco|computador|windows|processador|biometria)\b/.test(spoken);
+  const check = /^(?:(?:me )?(?:diga|diz|fale|explique|mostre|confirme|verifique|veja|confira) )?(?:como|onde|com qual chave|sob qual chave|se|voce|foi|ficou|esta|o que|qual)\b.*\b(?:salv\w*|grav\w*|guard\w*|registr\w*|armazen\w*)\b/.test(spoken);
+  const consult = /^(?:consult\w*|verifique|confira|leia|pesquise|busque|veja|acesse|procure|olhe)\b/.test(spoken);
+  if (scopeMentioned && (check || consult) && !/\b(?:exclua|limpe|apague|remova)\b/.test(spoken)) {
+    const variants = spoken.match(/\b(?:jervis|jorvis)\b/g);
+    if (variants || (check && !/^o que\b/.test(spoken))) {
+      const topic = spoken.match(/\b(?:sobre|a respeito de)\s+(.+)$/)?.[1];
+      return {kind:'memory',context:false,verify:true,topic:variants ? [...new Set(variants)].join(' ') : topic};
+    }
+  }
   if (/^(?:(?:leia|consulte|resuma|analise|descreva|liste|diga|mostre) (?:os dados (?:do |de )?)?(?:o )?(?:meu )?perfil (?:do usuario|de usuario|pessoal)|(?:o que (?:voce )?(?:sabe|lembra|tem|guardou)|quais (?:dados|informacoes) (?:voce )?tem) (?:no meu perfil|sobre mim no meu perfil))$/.test(spoken)) {
     return {kind:'memory',context:false,profile:true};
   }
@@ -109,10 +168,12 @@ function inspectMemory(q:string):HudQuery|undefined{
   }
   const request=q.replace(/^(?:diga|diz|fale|conte|informe|mostr[ae]|leia|le|ler|list[ae]|listar|resuma|consulte|(?:voce )?consegue (?:ler|me dizer)|quero saber|quero ver|tem como ler)\s+/,'');
   const question=request.replace(/^(?:o que(?: e que)?|quais (?:dados|informacoes|fatos|registros|memorias)|quantas memorias)\s+(?:(?:voce|eu|a gente)\s+)?(?:tem|ha|consta|existe|esta|estao|guarda|guardou|salvou|foi|ficou|foram|tenho|lembra|sabe|contem|diz)\s+/,'');
-  if(question===q)return;
+  if(question===q && !consult)return;
   const target=question.replace(/^(?:(?:tudo|que|voce|ja|esta|estao|salv[ao]s?|guardad[ao]s?|registrad[ao]s?|armazenad[ao]s?|escrito|o|a|as|do|da|no|na|nas|em|sua|minha|suas|minhas|seu|meu|conteudo|sobre mim|dados|dos|fatos|nos|desse|dessa)\s+)+/,'');
   const match=target.match(/^(grafo(?: d[ae] memoria)?|memorias?(?: (?:de contexto|contextual|do perfil|do jarvis|pessoal|permanente))?|contexto (?:pessoal|da sessao|atual|salvo))(?: (?:sobre|a respeito de) (.+))?$/);
   if(match)return {kind:'memory',context:/contexto|contextual/.test(match[1]),topic:match[2]};
+  if (scopeMentioned && consult && !/\b(?:exclua|limpe|apague|remova|clique|execute)\b/.test(spoken))
+    return {kind:'memory',context:false,topic:spoken.match(/\bsobre (.+)$/)?.[1]};
 }
 
 export function parseHudChatIntent(rawText: string, activeVaultName: string): HudChatIntent | null {
@@ -122,11 +183,47 @@ export function parseHudChatIntent(rawText: string, activeVaultName: string): Hu
 
   const q = norm.replace(/^(?:(?:jarvis|por favor|voce pode|pode|poderia|me|quero que voce)[, ]+)+/, '')
     .replace(/[.!?]+$/, '').replace(/,? (?:por favor|pra mim|para mim)$/, '');
+  const request = text.replace(/^(?:(?:ok|ei|j[aeo]rvis|por favor|agora|(?:eu )?(?:quero|preciso|gostaria) que(?: voc[eê]| o senhor)?|(?:voc[eê] )?(?:pode|poderia|consegue)|eu (?:quero|preciso de)|me)[,.:!\s]+)+/i,'');
+  const command = request.replace(/^(?:(?:fa[çc]a o seguinte|faz o seguinte|tem como|vamos l[aá]|ent[aã]o|voc[eê]|por gentileza|por favor|s[oó]|agora|me fa[çc]a um favor|preste aten[cç][aã]o|escute|olha)[,.:!\s]+)+/i,'');
+  const write = command.match(/^((?:guard|memoriz|anot|salv|registr|grav|armazen)(?:[ae]r?|asse)|lembre(?:-se)?|coloque|adicione)\b[,: ]*(.*)$/is);
+  if (write) {
+    const body = write[2].trim();
+    // Keep the original transcript after the dictation cue, including punctuation
+    // and words that might otherwise be interpreted as a second command.
+    const cue = /^(?:isso|isto|o seguinte|(?:essa|esta|a seguinte|uma) informa[cç][aã]o)\b[\s.,:;!?…–—-]*/i;
+    const target = /\b(?:na|em|no|dentro da|dentro do)\s+(?:(?:sua|minha|seu|meu)\s+)?(?:mem[oó]ria(?: de contexto| contextual| permanente| de longo prazo| do (?:meu )?perfil(?: ativo)?)?|grafo(?: da mem[oó]ria)?)\b/i;
+    const payload = body.replace(cue,'');
+    const location = target.exec(payload);
+    if (location?.index === 0 && !/^\s+(?:ram|do windows|do computador)\b/i.test(payload.slice(location[0].length))) {
+      const value = payload.slice(location[0].length).replace(/^[\s.,:;!?…–—-]+/,'').replace(cue,'')
+        .replace(/^(?:de )?que\b\s*/i,'').trim();
+      return {kind:'remember',value};
+    }
+    if (location && /^[,.!?\s]*(?:por favor[.!?]*)?$/i.test(payload.slice(location.index+location[0].length)))
+      return {kind:'remember',value:payload.slice(0,location.index).replace(/^(?:de )?que\b\s*/i,'').trim()};
+    const otherDestination = /^(?:e |(?:n[ao]s?|em|para|como) (?:(?:uma?|minhas?|meus?|o|a) )?(?:notas?|bloco|chat|agenda|arquivo|lembrete|pasta|computador|windows|desktop|downloads)\b)/i;
+    if (payload && payload !== body && /^(?:salv|guard|memoriz|registr|grav|armazen)/i.test(write[1]) &&
+        !otherDestination.test(payload))
+      return {kind:'remember',value:payload};
+    if (/^(?:uma|essa|esta|a seguinte) informa[cç][aã]o[.!?:]*$/i.test(body))
+      return {kind:'remember',value:''};
+    if (!/\b(?:notas? rapidas|agenda|lembrete|bloco de notas)\b/.test(q)) {
+      if (/^(?:de )?que\b/i.test(body))
+        return {kind:'remember',value:body.replace(/^(?:de )?que\b\s*/i,'')};
+      const orb = parseOrbNote(text);
+      if (orb?.durable) return {kind:'remember',value:orb.note.text,durableOrbNote:true};
+      if (/^memoriz/i.test(write[1])) return {kind:'remember',value:body};
+    }
+  }
   if (/\b(?:do windows|no windows|notepad|no antigravity|no navegador|no whatsapp|no telegram)\b/.test(q)) return null;
-  const explicitFact=text.match(/^(?:(?:jarvis|por favor|voc[eê] pode|pode|quero que voc[eê])[, ]+)*(?:guard[ae]r?|memoriz[ae]r?|lembre(?:-se)?|anot[ae]r?|salv[ae]r?|registr[ae]r?)\s+(?:(?:de )?que\s+|(?:na|em|no)\s+(?:(?:sua|minha|seu|meu)\s+)?(?:mem[oó]ria(?: de contexto| contextual)?|grafo(?: da mem[oó]ria)?)\s*[:,]?\s*(?:que\s+)?)(.+)$/i);
-  if(explicitFact&&!/\b(?:nota[s]? r[aá]pidas|agenda|lembrete)\b/i.test(text))return {kind:'remember',value:explicitFact[1].trim()};
-  const memory=inspectMemory(q);
+  const spokenRequest = normalizeAccents(request).replace(/[.!?]+$/, '').replace(/,? (?:por favor|pra mim|para mim)$/, '');
+  const memory=inspectMemory(spokenRequest) || (spokenRequest !== q ? inspectMemory(q) : undefined);
   if(memory)return {kind:'inspect',query:memory};
+  // Do not silently redirect an ambiguous request to Quick Notes.
+  if (/\b(?:salv|guard|registr|grav|memoriz|armazen)(?:[ae]r?|asse)\b.*\b(?:na|em|no) (?:sua |minha |seu |meu )?(?:memoria|grafo)\b/.test(spokenRequest) &&
+      !/\b(?:ram|disco|computador|processador|notas?|como fazer)\b/.test(spokenRequest)) {
+    return {kind:'remember',value:''};
+  }
   const open = q.match(/^(?:abr[ae]|abrir|mostr[ae]|mostrar|exib[ae]|exibir|quero ver|va para|vai para|(?:clique|clica|clicar|pressione|aperte|selecione|seleciona)(?: em)?|acess[ae])\s+(.+)$/);
   if (open) {
     const target = open[1].replace(/^(?:o hud (?:n[ao]|e abre) |no hud,? )/, '')

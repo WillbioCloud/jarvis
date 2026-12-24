@@ -49,7 +49,7 @@ export function voiceDecision(text: string, owner: boolean, echo: boolean, actio
   return ['pode ' + verb, 'sim pode ' + verb, 'confirmo ' + verb].includes(reply) ? 'approve' : 'wait';
 }
 type ApprovalAudio = (wav: ArrayBuffer, localOnly: boolean) => Promise<{ text: string; owner: boolean }>;
-type DesktopProgress = { lastStep?: string; dispatched?: string };
+type DesktopProgress = { lastStep?: string; dispatched?: string; approved?: boolean };
 export function reason(error: unknown, progress?: DesktopProgress) {
   const code = error instanceof Error ? error.message : '';
   const messages: Record<string, string> = {
@@ -63,6 +63,8 @@ export function reason(error: unknown, progress?: DesktopProgress) {
     password: 'o campo é protegido',
     capture: 'a captura da janela falhou',
     protocol: 'a leitura dos controles falhou',
+    privacy: 'não consegui proteger os campos privados para a captura',
+    edited: 'houve edição manual após a digitação e não posso confiar no rascunho anterior',
     uia: 'o Windows não forneceu os controles',
     privilege: 'a janela está protegida',
     input: 'o atalho não é permitido',
@@ -75,6 +77,11 @@ export function reason(error: unknown, progress?: DesktopProgress) {
     return 'Tarefa interrompida, senhor.';
   if (progress?.dispatched && ['send', 'delete', 'publish', 'buy', 'push'].includes(progress.dispatched))
     return 'Fiz a ação, mas não consegui confirmar, senhor.';
+  if (progress?.approved) {
+    const detail=messages[code] || 'não consegui validar o alvo';
+    return 'Não concluí, senhor. Recebi a aprovação, mas não confirmei o disparo da ação. '+
+      detail[0].toUpperCase()+detail.slice(1)+'.';
+  }
   const cause = messages[code] || 'o modelo ou o controle local falhou';
   if (progress || code === 'unverified') {
     const step = progress?.lastStep ? 'Por último, ' + progress.lastStep : 'Nenhum passo foi executado';
@@ -86,6 +93,7 @@ export function registerAgent(
   main: () => BrowserWindow | null,
   store: EngineCatalog,
   transcribe?: ApprovalAudio,
+  diagnostics?: import('./engines/orbDiagnostics').OrbDiagnostics,
 ) {
   let pending:
     | { id: number; action: string; controller: AbortController; view: Display; ready: number; busy: boolean }
@@ -119,7 +127,7 @@ export function registerAgent(
         const { text, owner } = await transcribe(wav, localOnly === true);
         if (pending !== p || p.controller.signal.aborted) return;
         const response = voiceDecision(text, owner, false, p.action);
-        console.info('[Desktop] aprovação por voz', response);
+        console.info('[Desktop] aprovação por voz',p.id,response);
         if (response === 'approve') p.view.confirmPending();
         if (response === 'cancel') p.controller.abort(Error('stop'));
       } finally {
@@ -151,7 +159,7 @@ export function registerAgent(
   ipcMain.on('ui:stop', (e) => {
     if (e.senderFrame === main()?.webContents.mainFrame) stop();
   });
-  ipcMain.handle('desktop:agent', async (e, goal: unknown, voice = false, classify = false) => {
+  ipcMain.handle('desktop:agent', async (e, goal: unknown, voice = false, classify = false, traceId?:string) => {
     const owner = main();
     if (
       !owner ||
@@ -204,7 +212,9 @@ export function registerAgent(
       const decide: typeof predict = (q, signal) => {
         if (!local(model) && q.messages.some((m) => Array.isArray(m.content)) && !automaticCapture())
           throw Error('captureOff');
-        return predict(q, signal);
+        if (!voice || !traceId || !diagnostics?.enabled) return predict(q, signal);
+        diagnostics.mark(traceId, 'llm.agente.inicio');
+        return predict(q, signal).finally(() => diagnostics.mark(traceId, 'llm.agente.fim'));
       };
       appName = other.find((w) => w.choice.hwnd === initial)?.app || '';
       const context: TaskContext = { app: appName, recent: recentTasks.slice(-3) };
@@ -243,6 +253,11 @@ export function registerAgent(
       await runAgent(goal, intent, {
         exe,
         initial,
+        card:view.win.getNativeWindowHandle().readUInt32LE(),
+        paused:()=>{
+          if (!pending && !controller.signal.aborted)
+            view?.show('Pausado','Aguardando o mouse e o teclado · Esc duas vezes para parar');
+        },
         hands,
         decide,
         controller,
@@ -303,6 +318,8 @@ export function registerAgent(
           speech.once('close', ready);
           try {
             await card;
+            execution.approved=true;
+            console.info('[Desktop] cartão',p.id,'aprovado · disparo ainda não confirmado');
           } finally {
             if (speech.exitCode === null) speech.kill();
             if (pending === p) pending = undefined;

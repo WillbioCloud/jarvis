@@ -8,6 +8,9 @@ import { destination, shortcut, validatePlan, literalPlan } from '../../electron
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JarvisStreamService } from '../../src/services/geminiStream';
+import { OrbSessionController } from '../../src/services/orbSessionController';
+import { vaults } from '../../src/services/vaults';
+import type { ContinuousSessionCallbacks } from '../../src/services/voiceRecorder';
 import { toolRegistry } from '../../src/services/toolRegistry';
 import { memoryCompressor } from '../../src/services/memoryCompressor';
 import * as ui from '../../electron/uiAutomation';
@@ -38,6 +41,65 @@ function fixture(fail = '') {
     ask:(s:string)=>service.streamQuery(s,cb,undefined,'hud'),
     voice:(text:string,manualSession:boolean)=>service.streamAudioQuery(null,cb,{text,manualSession})};
 }
+
+test('Orb STT · previews are display-only, final uses speaker path and profile switch cancels',async()=>{
+  const f=fixture();
+  const owner=vaults.active;
+  let rec!:ContinuousSessionCallbacks, preview!:(id:string,text:string)=>void;
+  const routed:string[]=[];
+  let stream='', stops=0, checks=0;
+  Object.assign(window.electronAPI!,{
+    voicePreferences:async()=>({streamingStt:true,engineStt:true,requireBiometrics:true}),
+    onOrbSttPreview:(cb:typeof preview)=>{preview=cb;return ()=>{};},
+    cancelOrbStt:()=>stops++,
+    orbSttPcm:(id:string,profile:string)=>{assert.equal(profile,owner.vault_id);stream=id;},
+    transcribeAudio:async(_wav:ArrayBuffer,_mode:string,hints:any)=>{
+      assert.equal(hints.streamId,stream);
+      assert.equal(hints.passiveSpeakerCheck,true);
+      checks++;
+      return {success:true,text:'Abra o chat agora',speakerVerification:{vault_id:owner.vault_id,role:'owner',verified:checks===1,ownerEnrolled:true}};
+    },
+    desktopAgent:async(goal:string)=>{routed.push(goal);return {message:'Simulado'};},
+  });
+  const controller=new OrbSessionController({
+    recorder:{startContinuousSession:async cb=>{rec=cb;return true;},stopContinuousSession(){},cancel(){}},
+    wakeWord:{setManualSessionActive(){},setOrbModeSuspended(){}},streamService:f.service,
+  });
+  try {
+    await controller.startSession();
+    rec.onSpeechStart?.();
+    await Promise.resolve();
+    assert(rec.streaming?.());
+    rec.onSpeechPcm?.(new ArrayBuffer(3200));
+    preview(stream,'Abra');
+    preview(stream,'Abra o');
+    assert.equal(controller.getSnapshot().transcript,'Abra o');
+    assert.equal(routed.length,0);
+    const wav=new Uint8Array(16044);
+    wav.set([82,73,70,70]);
+    rec.onSegmentReady(new Blob([wav],{type:'audio/wav'}),500,false);
+    await new Promise(r=>setTimeout(r,100));
+    assert.equal(checks,1);
+    assert.deepEqual(routed,['Abra o chat agora']);
+    rec.onSpeechStart?.();
+    await Promise.resolve();
+    rec.onSpeechPcm?.(new ArrayBuffer(3200));
+    rec.onSegmentReady(new Blob([wav],{type:'audio/wav'}),500,false);
+    await new Promise(r=>setTimeout(r,100));
+    assert.equal(checks,2);
+    assert.equal(routed.length,1);
+    rec.onSpeechStart?.();
+    await Promise.resolve();
+    rec.onSpeechPcm?.(new ArrayBuffer(3200));
+    vaults.active=vaults.guest;
+    vaults.notify();
+    preview(stream,'stale');
+    assert.equal(controller.sessionActive,false);
+    assert(stops>0);
+    assert.equal(controller.getSnapshot().transcript,'');
+    assert.equal(routed.length,1);
+  } finally {controller.stopSession();vaults.active=owner;vaults.notify();}
+});
 
 test('destinos de interface não viram nomes de aplicativo',()=>{
   for(const q of ['Abra a aba Produtos do Navegador','Abra a página Perfil','Abra o perfil Trabalho','Abra o site exemplo.org','Abra as configurações do Editor']){

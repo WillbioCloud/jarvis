@@ -209,6 +209,96 @@ app
       assert.equal(f.moves.length, 1);
       assert.equal(f.acts.length, clicks);
     });
+    await test('physical movement while aiming: no stale click, reobserve and replan after idle',async()=>{
+      const click=x=>tool('point',{x,y:80,action:'click',effect:'ordinary'});
+      const f=fixture([click(80),click(92),done,yes],[]);
+      let busy=false, shifted=false, waits=0, observations=0, pulses=0;
+      cursor.takeCursor=async()=>({
+        move:async()=>{if(!shifted)busy=true}, restore:async()=>{}, pulse:async()=>pulses++
+      });
+      f.ctx.hands.begin=async()=>{
+        if(busy) {
+          assert.equal(f.acts.length,0);
+          if(++waits===2){busy=false;shifted=true}
+          return {idle:false,edits:0};
+        }
+        return {idle:true,edits:0};
+      };
+      f.ctx.hands.check=async()=>{if(busy) throw Error('paused')};
+      const observe=f.ctx.hands.observe;
+      f.ctx.hands.observe=async()=>{
+        assert(!busy); observations++;
+        return {...await observe(),png:icon(shifted?12:0)};
+      };
+      await f.run();
+      assert.equal(waits,2);
+      assert(observations>=4);
+      assert.deepEqual(f.acts,[{action:'click',point:[92,80]}]);
+      assert.equal(pulses,1);
+    });
+    await test('cancel while idle wait is pending never resumes',async()=>{
+      const f=fixture([key('Enter','ordinary')]);
+      let attempts=0;
+      f.ctx.hands.begin=async()=>({idle:++attempts>1,edits:1});
+      f.ctx.paused=()=>f.ctx.controller.abort(Error('stop'));
+      await assert.rejects(f.run());
+      assert.equal(attempts,1);
+      assert.equal(f.calls.length+f.acts.length,0);
+    });
+    await test('UIA failure: independent privacy masks, visual click, fail closed without masks',async()=>{
+      const {readControls}=require(path.join(out,'agentHands'));
+      const fail=async()=>{throw Error('uia')};
+      const f=fixture([tool('point',{x:80,y:80,action:'click',effect:'ordinary'}),done,yes],[]);
+      const observe=f.ctx.hands.observe;
+      f.ctx.hands.observe=async()=>({...await observe(),png:icon(0),
+        ...await readControls(fail,async()=>({masks:[[5,5,10,10]]}),f.ctx.controller.signal)});
+      await f.run();
+      assert.equal(f.acts.length,1);
+      assert(!f.calls[0].agentTools.some(t=>['text','key','control'].includes(t.name)));
+      await assert.rejects(readControls(fail,fail,f.ctx.controller.signal),/privacy/);
+    });
+    await test('approval click pauses, same scoped decision dispatches once after fresh observation',async()=>{
+      const enter=key('Enter','send'), f=fixture([enter,enter,done,yes]);
+      let paused=false,receipts=0;
+      f.ctx.approve=async d=>{f.asks.push(d);paused=true};
+      f.ctx.hands.check=async()=>{if(paused){paused=false;throw Error('paused')}};
+      f.ctx.onAction=()=>receipts++;
+      await f.run('Envie','send');
+      assert.deepEqual([f.asks.length,receipts,f.acts.length],[1,1,1]);
+    });
+    await test('two approvals are not dispatch receipts when focus moves',async()=>{
+      const enter=key('Enter','send'), f=fixture([enter,enter]);
+      const observe=f.ctx.hands.observe;
+      let count=0,receipts=0;
+      f.ctx.hands.observe=async()=>({...await observe(),controls:[{...control('Enviar',count++),focus:true}]});
+      f.ctx.approve=async detail=>{
+        assert.equal(runtime.voiceDecision('Pode enviar',true,false),'approve');
+        f.asks.push(detail);
+      };
+      f.ctx.onAction=()=>receipts++;
+      await assert.rejects(f.run('Envie','send'),/stalled/);
+      assert.deepEqual([f.asks.length,receipts,f.acts.length],[2,0,0]);
+      assert.match(runtime.reason(Error('stalled'),{approved:true}),/não confirmei o disparo/);
+    });
+    await test('physical keyboard input during typing never duplicates partial text',async()=>{
+      const type=tool('text',{text:'teste'});
+      const f=fixture([type,type],[{...control(''),role:'Edit',focus:true}]);
+      let partial=false;
+      f.ctx.hands.begin=async()=>({idle:true,edits:partial?1:0});
+      f.ctx.hands.act=async()=>{
+        assert(!partial);
+        partial=true;
+        throw Error('partial-text');
+      };
+      await assert.rejects(f.run('Digite teste'),/edited/);
+      assert.equal(f.calls.length,2);
+      assert.equal(f.asks.length,0);
+    });
+    await test('unverified delete cannot be replayed by Enter or point',async()=>{
+      const f=fixture([key('Delete','delete'),tool('point',{x:80,y:80,action:'click',effect:'ordinary'})]);
+      await assert.rejects(f.run('Exclua','delete'),/unverified/);
+      assert.deepEqual([f.acts.length,f.asks.length],[1,1]);
+    });
     await test('owner send aliases only apply to sending', () => {
       for (const phrase of ['Pode mandar!', 'envia', 'manda']) {
         assert.equal(runtime.voiceDecision(phrase,true,false,'Enviar'), 'approve');

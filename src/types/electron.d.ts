@@ -99,7 +99,7 @@ export interface ElectronAPI {
   onDesktopApproval?:(cb:(id:number,ready:boolean,voice:boolean)=>void)=>()=>void;
   desktopApprovalAudio?:(id:number,wav:ArrayBuffer,started:number,localOnly:boolean)=>Promise<void>;
   clearDesktopContext?:()=>void;
-  desktopAgent?:(goal:string,voice?:boolean,classify?:boolean)=>Promise<{message?:string;unavailable?:boolean;answerRole?:AnswerRole}|null>;
+  desktopAgent?:(goal:string,voice?:boolean,classify?:boolean,traceId?:string)=>Promise<{message?:string;unavailable?:boolean;answerRole?:AnswerRole}|null>;
   desktopCaptureSetting?:(enabled?:boolean)=>Promise<boolean>;
   hudPrintSetting?:(visible?:boolean)=>Promise<boolean>;
   uiDecision?:(id:string,decision:string)=>void;
@@ -135,10 +135,17 @@ export interface ElectronAPI {
   ) => () => void;
   previewOrbSpeech?: (buffer: ArrayBuffer) => Promise<string>;
   cancelOrbStt?: () => void;
+  orbDiagnostics?: (enabled?:boolean)=>Promise<boolean>;
+  streamOrbTts?: (id:string,text:string,onChunk:(pcm:string)=>void,traceId?:string)=>
+    Promise<{model?:string;voice?:string;error?:string}|null>;
+  cancelOrbTts?: (id:string)=>void;
+  orbTrace?: (id:string,stage:string,value?:string)=>void;
+  orbSttPcm?: (id:string, profile:string, pcm:ArrayBuffer, first:boolean)=>void;
+  onOrbSttPreview?: (cb:(id:string,text:string)=>void)=>()=>void;
   transcribeAudio: (
     buffer: ArrayBuffer,
     mode?: 'active' | 'ambient',
-    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }
+    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?:string }
   ) => Promise<{
     success: boolean;
     text?: string;
@@ -204,6 +211,7 @@ export interface ElectronAPI {
   getRuntimeStatus?: () => Promise<any>;
   memoryLoad?: () => Promise<{ success: boolean; data?: any; needMigration?: boolean; corrupted?: boolean; error?: string }>;
   memorySave?: (data: any) => Promise<{ success: boolean; error?: string }>;
+  memoryReceipt?: (status: 'verified' | 'failed' | 'missing' | 'found' | 'clarify' | 'too-long' | 'restricted' | 'denied') => void;
   voiceEnroll?: (
     wavBuffer: ArrayBuffer,
     profileName?: string,
@@ -223,7 +231,7 @@ export interface ElectronAPI {
     clusters: any[];
   }>;
   approveVoiceLocal?: (request: string) => Promise<boolean>;
-  voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings & {engineStt?:boolean;live?:boolean}>;
+  voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings & {engineStt?:boolean;live?:boolean;streamingTts?:boolean;streamingStt?:boolean}>;
   saveVoicePreferences?: (patch: Partial<import('../../electron/voicePreferences').VoicePreferences>) =>
     Promise<import('../../electron/voicePreferences').VoiceSettings>;
   voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;

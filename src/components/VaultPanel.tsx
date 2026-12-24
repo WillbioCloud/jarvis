@@ -265,6 +265,10 @@ export function VaultPanel({
   },[]);
   const [guideModel, setGuideModel] = useState<{ provider: string; model: string } | null>(null);
   const [diagnosis, setDiagnosis] = useState('');
+  const [voiceDebug,setVoiceDebug] = useState(false);
+  useEffect(()=>{
+    window.electronAPI?.orbDiagnostics?.().then(setVoiceDebug).catch(()=>setVoiceDebug(false));
+  },[]);
   const [msg, setMsg] = useState('');
   const [profileDirty,setProfileDirty] = useState(false);
 
@@ -734,6 +738,18 @@ export function VaultPanel({
       {/* Aba Voz do Jarvis: perfis de TTS, Voz principal, Fallback opcional e Testar voz */}
       {page === 'Voz' && <>
         <JarvisVoiceSettings busy={busy} />
+        {window.electronAPI?.orbDiagnostics && <section className={card}>
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" className="mt-1 accent-cyan-400" checked={voiceDebug}
+              onChange={async e=>{
+                try { setVoiceDebug(await window.electronAPI?.orbDiagnostics?.(e.target.checked) ?? false); }
+                catch { setDiagnosis('Não foi possível confirmar o modo de diagnóstico.'); }
+              }}/>
+            <span>Diagnóstico do orbe no terminal
+              <small className="block text-slate-400">Inclui tempos, frase final e resposta. Dados sensíveis detectados são ocultados. Revise antes de compartilhar. Desliga ao reiniciar.</small>
+            </span>
+          </label>
+        </section>}
           <section className={`${card} space-y-2`}>
             <h3 className="text-sm font-semibold text-white">Diagnóstico de voz local</h3>
             <div className="flex flex-wrap items-center gap-2">

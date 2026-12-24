@@ -336,7 +336,7 @@ unsafe fn run() -> ResultGuide {
     }
     match std::env::args().nth(1).as_deref() {
         Some("history") => return agent::watch_focus(),
-        Some("cursor") => return cursor::serve(),
+        Some("overlay") => return cursor::serve(),
         Some("restore") => return cursor::restore(),
         _ => (),
     }

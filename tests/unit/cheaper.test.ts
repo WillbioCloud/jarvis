@@ -128,6 +128,91 @@ test('CheaperInference · rejects invalid spending limits before upgrade', async
 });
 
 import { gptLive } from '../../electron/engines/gptLive';
+import { InworldTurn } from '../../electron/engines/inworldStt';
+
+for (const mode of ['final','cancel','profile','mismatch','timeout','error','access','retry','quota'] as const) {
+  test('Inworld STT · local socket · ' + mode, {timeout: 4000}, async t => {
+    const server = new WebSocketServer({host:'127.0.0.1',port:0,
+      verifyClient:(_,done)=>{
+        if(mode==='retry' && connections===1) return done(false,503);
+        if(mode==='quota') return done(false,429);
+        done(mode!=='access');
+      }});
+    await once(server,'listening');
+    t.after(()=>{for(const s of server.clients)s.terminate();server.close();});
+    const port=(server.address() as import('node:net').AddressInfo).port;
+    const frames: Buffer[] = [], events:string[] = [], previews:string[]=[];
+    const partial = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    let recording=true;
+    server.on('connection', ws=>{
+      ws.on('close',()=>closed.resolve());
+      ws.on('message',raw=>{
+        const msg=JSON.parse(raw.toString());
+        const emit=(transcript:string,isFinal:boolean)=>ws.send(JSON.stringify({result:{transcription:{transcript,isFinal}}}));
+        events.push(Object.keys(msg).find(k=>k!=='audioProtocol')!);
+        if(msg.transcribeConfig){
+          assert.equal(msg.transcribeConfig.sampleRateHertz,16000);
+          assert.equal(msg.transcribeConfig.numberOfChannels,1);
+          assert.equal(msg.transcribeConfig.audioEncoding,'LINEAR16');
+          assert.equal(msg.transcribeConfig.modelId,undefined);
+        }
+        if(msg.audioChunk){
+          frames.push(Buffer.from(msg.audioChunk.content,'base64'));
+          if(frames.length===1){
+            assert(recording);
+            emit('abra',false);
+            emit('abra o',false);
+          }
+        }
+        if(msg.endTurn && (mode==='final'||mode==='retry')){
+          emit('abra o chat',true);
+          emit('abra o chat',true);
+        }
+        if(msg.endTurn && mode==='error')ws.send(JSON.stringify({error:{code:'unavailable'}}));
+      });
+    });
+    const model={...preset('mock','Inworld','openai','inworld/inworld-stt-1.5-realtime:free',['audio'],['stt']),
+      base:'https://openrouter.ai/api/v1',audioProtocol:'inworld_stt' as const};
+    const stages:string[]=[];
+    let connections=0;
+    const turn=new InworldTurn('id','a',model,Promise.resolve('fake'),text=>{
+      previews.push(text);
+      if(previews.length===2)partial.resolve();
+    },(url,key)=>{
+      assert.equal(new URL(url).searchParams.get('model'),model.model);
+      assert.equal(key,'fake');
+      connections++;
+      return new WebSocket('ws://127.0.0.1:'+port);
+    },250,stage=>stages.push(stage));
+    const pcm=Buffer.alloc(6400,8);
+    turn.append(pcm.subarray(0,3200));
+    if(mode==='access'||mode==='quota'){
+      await assert.rejects(turn.finish('a',pcm),mode==='access'?/HTTP 401/:/HTTP 429/);
+      assert(stages.includes(mode==='access'?'ws.http_401':'ws.http_429'));
+      assert(!stages.includes('ws.primeiro_envio'));
+      assert.equal(connections,1);
+      return;
+    }
+    await partial.promise;
+    assert.deepEqual(previews,['abra','abra o']);
+    assert.deepEqual(events,['transcribeConfig','audioChunk']);
+    recording=false;
+    if(mode==='cancel')turn.cancel();
+    const final=turn.finish(mode==='profile'?'b':'a',mode==='mismatch'?Buffer.alloc(6400):pcm);
+    if(mode==='final'||mode==='retry'){
+      if(mode==='retry')assert(stages.includes('ws.reconectando'));
+      assert.equal(await final,'abra o chat');
+      assert.throws(()=>turn.finish('a',pcm),/consumido/);
+      assert.deepEqual(Buffer.concat(frames),pcm);
+      assert.deepEqual(previews,['abra','abra o']);
+    } else await assert.rejects(final,/interrompida|perfil|prazo|recusou/);
+    await closed.promise;
+    assert.equal(connections,mode==='retry'?2:1);
+    assert.equal(events.filter(x=>x==='closeStream').length,1);
+    assert.equal(events.filter(x=>x==='endTurn').length,['cancel','mismatch','profile'].includes(mode)?0:1);
+  });
+}
 
 for (const mode of ['delegation', 'transcript', 'cancel', 'limit', 'error', 'silence', 'budget', 'budget-error', 'deadline'] as const) {
   test('GPT Live local WebSocket ' + mode, async (t) => {

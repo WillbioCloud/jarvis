@@ -69,10 +69,14 @@ function TestHud() {
 
 function TestBar() {
   const [active, setActive] = useState(false);
+  const [phase, setPhase] = useState('listening');
+  window.setTestPhase = setPhase;
   return (
     <OrbBar
       sessionActive={active}
-      operationalState={active ? 'listening' : 'idle'}
+      capturingSpeech={phase === 'capturing_speech'}
+      transcript={phase === 'thinking' ? 'Abrir aplicativo' : ''}
+      operationalState={active ? (phase === 'capturing_speech' ? 'listening' : phase) : 'idle'}
       onToggleSession={() => setActive(!active)}
       onSubmitText={() => {}}
     />
@@ -89,6 +93,13 @@ memoryCompressor.ready.then(() => {
     tags: ['grupo' + (i % 20)],
   }));
   const target = window.testHud.document;
+  const initial = memoryCompressor.store.atoms;
+  window.testGalaxy = (count) => {
+    memoryCompressor.store.atoms = count === 300 ? initial : initial.slice(0,count).map((a,i)=>({
+      ...a, t:i+1, c:i<42 ? 'projetos' : ['perfil','relacoes','preferencias','sistema','decisoes','ferramentas'][i%6],
+    }));
+    memoryCompressor.notify();
+  };
   target.head.appendChild(target.importNode(document.querySelector('style'), true));
   const host = target.createElement('div');
   host.style.height = '100vh';

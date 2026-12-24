@@ -1,8 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 
-// Flatten the M/L/C/Z path of the orb SVG. Reuse the same silhouette, inner
-// stroke and hot spot for each Windows cursor instead of an overlay HWND.
+// The Orb silhouette is rendered into a private click-through surface.
 fn outline() -> Vec<(f64, f64)> {
     let svg = include_str!("../../../src/components/orbPointer.svg");
     let path = svg
@@ -102,24 +101,91 @@ pub unsafe fn restore() -> ResultGuide {
     }
     std::fs::remove_file(path).map_err(|_| "restore")
 }
-struct Guard;
-impl Drop for Guard {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = restore();
+// A transparent layered window is skipped by hit-testing. Fail closed if
+// Windows cannot exclude it from screen capture.
+unsafe fn paint(hwnd: HWND, sprite: &[u8], x: i32, y: i32, radius: f64) -> ResultGuide {
+    const N: usize = 80;
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = N as i32;
+    info.bmiHeader.biHeight = -(N as i32);
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    let mut data = null_mut();
+    let dc = CreateCompatibleDC(null_mut());
+    if dc.is_null() {
+        return Err("overlay");
+    }
+    let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut data, null_mut(), 0);
+    if bmp.is_null() {
+        DeleteDC(dc);
+        return Err("overlay");
+    }
+    let old = SelectObject(dc, bmp);
+    let pixels = std::slice::from_raw_parts_mut(data as *mut u8, N * N * 4);
+    pixels.fill(0);
+    for j in 0..N {
+        for i in 0..N {
+            let k = (j * N + i) * 4;
+            let d = (i as f64 - 40.).hypot(j as f64 - 40.);
+            if (d - radius).abs() < 1.4 {
+                pixels[k..k + 4].copy_from_slice(&[250, 221, 0, 255]);
+            }
+            if (38..70).contains(&i) && (38..70).contains(&j) {
+                let p = 44 + ((69 - j) * 32 + i - 38) * 4;
+                if sprite[p + 3] > 0 {
+                    pixels[k..k + 4].copy_from_slice(&sprite[p..p + 4]);
+                }
+            }
         }
     }
+    let ok = UpdateLayeredWindow(
+        hwnd,
+        null_mut(),
+        &POINT {
+            x: x - 40,
+            y: y - 40,
+        },
+        &SIZE { cx: 80, cy: 80 },
+        dc,
+        &POINT::default(),
+        0,
+        &BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        },
+        ULW_ALPHA,
+    );
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    if ok == 0 {
+        return Err("overlay");
+    }
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    Ok(())
 }
 pub unsafe fn serve() -> ResultGuide {
     let bytes = resource();
-    let _file = std::fs::File::create_new(marker()?).map_err(|_| "cursor_busy")?;
-    let _guard = Guard;
-    for id in [OCR_NORMAL, OCR_HAND, OCR_IBEAM, OCR_CROSS, OCR_APPSTARTING] {
-        let h =
-            CreateIconFromResourceEx(bytes.as_ptr(), bytes.len() as u32, 0, 0x00030000, 32, 32, 0);
-        if h.is_null() || SetSystemCursor(h, id) == 0 {
-            return Err("cursor");
-        }
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        class.as_ptr(),
+        null_mut(),
+        WS_POPUP,
+        0,
+        0,
+        80,
+        80,
+        null_mut(),
+        null_mut(),
+        null_mut(),
+        null_mut(),
+    );
+    if hwnd.is_null() || SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+        return Err("overlay");
     }
     actions::reply(json!({"ready":true}))?;
     let (tx, rx) = mpsc::channel();
@@ -130,22 +196,44 @@ pub unsafe fn serve() -> ResultGuide {
             }
         }
     });
-    while let Ok(line) = rx.recv_timeout(Duration::from_secs(185)) {
-        let [x, y, to_x, to_y]: [i32; 4] = serde_json::from_str(&line).map_err(|_| "point")?;
-        for i in 0..=30 {
-            let t = i as f64 / 30.;
+    let mut pos = (0, 0);
+    loop {
+        actions::pump();
+        let line = match rx.recv_timeout(Duration::from_millis(16)) {
+            Ok(l) => l,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
+        let pulse = line == "pulse";
+        let [x, y, tx, ty] = if pulse {
+            [pos.0, pos.1, pos.0, pos.1]
+        } else {
+            serde_json::from_str(&line).map_err(|_| "point")?
+        };
+        for i in 0..=16 {
+            let t = i as f64 / 16.;
             let k = t * t * (3. - 2. * t);
             let v = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * k).round() as i32;
-            if SetCursorPos(v(x, to_x), v(y, to_y)) == 0 {
-                return Err("move");
-            }
-            match rx.recv_timeout(Duration::from_millis(14)) {
+            paint(
+                hwnd,
+                &bytes,
+                v(x, tx),
+                v(y, ty),
+                if pulse { 5. + t * 28. } else { 11. },
+            )?;
+            actions::pump();
+            match rx.recv_timeout(Duration::from_millis(12)) {
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 _ => return Ok(()),
             }
         }
+        pos = (tx, ty);
+        if pulse {
+            ShowWindow(hwnd, SW_HIDE);
+        }
         actions::reply(json!({"moved":true}))?;
     }
+    DestroyWindow(hwnd);
     Ok(())
 }
 #[cfg(test)]

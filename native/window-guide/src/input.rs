@@ -4,6 +4,38 @@ use super::*;
 use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::Input::KeyboardAndMouse::*};
 
 const TAG: usize = 0x4a525649;
+use std::sync::Mutex;
+#[derive(Default)]
+struct Activity {
+    epoch: u64,
+    edits: u64,
+    card: usize,
+    last: Option<Instant>,
+    stopped: bool,
+}
+impl Activity {
+    fn physical(&mut self, now: Instant) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.last = Some(now);
+    }
+    fn idle(&self, now: Instant) -> bool {
+        self.last
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(1100))
+    }
+}
+static ACTIVITY: Mutex<Activity> = Mutex::new(Activity {
+    epoch: 0,
+    edits: 0,
+    card: 0,
+    last: None,
+    stopped: false,
+});
+fn activity() -> std::sync::MutexGuard<'static, Activity> {
+    ACTIVITY.lock().unwrap_or_else(|e| e.into_inner())
+}
+thread_local! {
+    static PLAN:Cell<u64>=const { Cell::new(0) };
+}
 thread_local! {
     static AGENT: Cell<bool> = const { Cell::new(false) };
     static ESC_DOWN: Cell<bool> = const { Cell::new(false) };
@@ -14,6 +46,21 @@ thread_local! {
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && !PAUSED.get() {
         let event = &*(lp as *const MSLLHOOKSTRUCT);
+        if AGENT.get() {
+            if event.flags & LLMHF_INJECTED == 0 || event.dwExtraInfo != TAG {
+                let hit = if matches!(wp as u32, WM_LBUTTONDOWN | WM_LBUTTONUP) {
+                    GetAncestor(WindowFromPoint(event.pt), GA_ROOT) as usize
+                } else {
+                    0
+                };
+                let mut a = activity();
+                a.physical(Instant::now());
+                if wp as u32 != WM_MOUSEMOVE && (hit == 0 || hit != a.card) {
+                    a.edits += 1;
+                }
+            }
+            return CallNextHookEx(null_mut(), code, wp, lp);
+        }
         if (event.flags & LLMHF_INJECTED == 0 || event.dwExtraInfo != TAG)
             && matches!(
                 wp as u32,
@@ -33,6 +80,11 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let event = &*(lp as *const KBDLLHOOKSTRUCT);
+        if AGENT.get() && (event.flags & LLKHF_INJECTED == 0 || event.dwExtraInfo != TAG) {
+            let mut a = activity();
+            a.physical(Instant::now());
+            a.edits += 1;
+        }
         if AGENT.get() && event.vkCode == u32::from(VK_ESCAPE) && event.flags & LLKHF_INJECTED == 0
         {
             let down = matches!(wp as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
@@ -42,7 +94,7 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     .replace(Some(event.time))
                     .is_some_and(|t| event.time.wrapping_sub(t) < 800)
             {
-                STOP.set(Some("escape"));
+                activity().stopped = true;
             }
         } else if !AGENT.get() && event.vkCode == u32::from(VK_ESCAPE) {
             STOP.set(Some("escape"));
@@ -74,23 +126,55 @@ pub unsafe fn watch() -> Result<Guard, &'static str> {
     }
     Ok(hooks)
 }
-pub unsafe fn watch_agent() -> Result<Guard, &'static str> {
+// Keep hooks responsive while the capture thread encodes PNGs or waits on stdin.
+pub unsafe fn watch_agent() -> ResultGuide {
     AGENT.set(true);
-    let hook = SetWindowsHookExW(
-        WH_KEYBOARD_LL,
-        Some(key_hook),
-        GetModuleHandleW(std::ptr::null()),
-        0,
-    );
-    if hook.is_null() {
-        return Err("watch");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        AGENT.set(true);
+        let Ok(_hooks) = watch() else { return };
+        let _ = tx.send(());
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            DispatchMessageW(&msg);
+        }
+        activity().stopped = true;
+    });
+    rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "watch")
+}
+pub fn cancelled() -> ResultGuide {
+    if AGENT.get() && activity().stopped {
+        Err("escape")
+    } else {
+        Ok(())
     }
-    Ok(Guard([hook, null_mut()]))
+}
+pub unsafe fn begin_step(card: usize) -> (bool, u64) {
+    let mut a = activity();
+    a.card = card;
+    let edits = a.edits;
+    if a.stopped || !a.idle(Instant::now()) {
+        return (false, edits);
+    }
+    PLAN.set(a.epoch);
+    drop(a);
+    (!(1..=254).any(|vk| GetAsyncKeyState(vk) < 0), edits)
+}
+pub fn interrupted() -> bool {
+    if !AGENT.get() {
+        return false;
+    }
+    let a = activity();
+    a.epoch != PLAN.get() || !a.idle(Instant::now())
 }
 pub fn pause(value: bool) {
     PAUSED.set(value);
 }
 pub fn check() -> ResultGuide {
+    cancelled()?;
+    if interrupted() {
+        return Err("paused");
+    }
     if let Some(reason) = STOP.get() {
         Err(reason)
     } else {
@@ -169,6 +253,7 @@ unsafe fn send(events: &[INPUT]) -> ResultGuide {
         return Err("stopped");
     }
     let size = size_of::<INPUT>() as i32;
+    check()?;
     let n = SendInput(events.len() as u32, events.as_ptr(), size) as usize;
     if n != events.len() {
         // Symmetric chord batches: release only keys already pressed.
@@ -188,9 +273,19 @@ pub unsafe fn type_text(c: &Choice, f: &Frame, text: &str) -> ResultGuide {
     if text.is_empty() || text.len() > 16000 || text.chars().any(char::is_control) {
         return Err("text");
     }
-    for chunk in text.encode_utf16().collect::<Vec<_>>().chunks(32) {
+    // A partial edit must never be replayed after a pause.
+    for (index, chunk) in text
+        .encode_utf16()
+        .collect::<Vec<_>>()
+        .chunks(16)
+        .enumerate()
+    {
         if !valid(c, f) {
-            return Err("changed");
+            return Err(if index == 0 {
+                "changed"
+            } else {
+                "partial-text"
+            });
         }
         let mut events = Vec::new();
         for &unit in chunk {
@@ -200,7 +295,13 @@ pub unsafe fn type_text(c: &Choice, f: &Frame, text: &str) -> ResultGuide {
                 events.push(ev);
             }
         }
-        send(&events)?;
+        if let Err(error) = send(&events) {
+            return Err(if index != 0 && error == "paused" {
+                "partial-text"
+            } else {
+                error
+            });
+        }
     }
     Ok(())
 }
@@ -271,7 +372,8 @@ pub unsafe fn dispatch(
         };
         return send(&[key(vk, flags), key(vk, flags | KEYEVENTF_KEYUP)]);
     }
-    if !matches!(action, "click" | "double" | "up" | "down") {
+    if !(AGENT.get() && action == "hover") && !matches!(action, "click" | "double" | "up" | "down")
+    {
         return Err("input");
     }
     let [x, y] = point;
@@ -295,6 +397,7 @@ pub unsafe fn dispatch(
     );
     guard()?;
     match action {
+        "hover" => send(&[position]),
         "double" => send(&[
             position,
             mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
@@ -359,13 +462,39 @@ mod tests {
     fn two_physical_escape_presses_not_key_repeat() {
         unsafe {
             AGENT.set(true);
+            let mut m = MSLLHOOKSTRUCT::default();
+            m.flags = LLMHF_INJECTED;
+            m.dwExtraInfo = TAG;
+            mouse_hook(
+                HC_ACTION as i32,
+                WM_MOUSEMOVE as usize,
+                &m as *const _ as isize,
+            );
+            assert!(!interrupted());
+            m.flags = 0;
+            mouse_hook(
+                HC_ACTION as i32,
+                WM_MOUSEMOVE as usize,
+                &m as *const _ as isize,
+            );
+            assert!(interrupted());
+            assert!(!activity().idle(Instant::now()));
+            assert!(activity().idle(Instant::now() + Duration::from_secs(2)));
+            assert!(interrupted()); // Old plan cannot become valid through time alone.
+            *activity() = Activity::default();
             STOP.set(None);
             let mut k = KBDLLHOOKSTRUCT::default();
             k.vkCode = VK_ESCAPE as u32;
             let event = |k: &KBDLLHOOKSTRUCT, wp: u32| {
                 key_hook(HC_ACTION as i32, wp as usize, k as *const _ as isize);
             };
+            k.flags = LLKHF_INJECTED;
+            k.dwExtraInfo = TAG;
             event(&k, WM_KEYDOWN);
+            assert!(!interrupted());
+            k.flags = 0;
+            event(&k, WM_KEYDOWN);
+            assert!(interrupted());
             k.time = 30;
             event(&k, WM_KEYDOWN);
             event(&k, WM_KEYUP);
@@ -376,8 +505,9 @@ mod tests {
             assert_eq!(STOP.get(), None);
             k.time = 1400;
             event(&k, WM_KEYDOWN);
-            assert_eq!(STOP.get(), Some("escape"));
-            STOP.set(None);
+            assert_eq!(cancelled(), Err("escape"));
+            assert!(!begin_step(0).0);
+            *activity() = Activity::default();
             AGENT.set(false);
         }
     }

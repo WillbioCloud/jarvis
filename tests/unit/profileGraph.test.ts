@@ -16,6 +16,16 @@ const records=[
   make('desconhecido','Conteúdo','Antiga'),
 ];
 const original=structuredClone(records);
+for (const count of [0,1,66,67,300]) {
+  const stars=Array.from({length:count},(_,i)=>({...make('proj_'+i,'Exemplo','projetos'),t:i+1}));
+  const layout=computeStaticNeuralLayout(stars,890,603);
+  const points=layout.nodes.filter(n=>n.type==='atom');
+  assert.equal(points.length,count);
+  points.sort((a,b)=>a.originalAtom!.t-b.originalAtom!.t);
+  assert.deepEqual(points.map(n=>n.orbit?.arm),stars.map((_,i)=>i%3));
+  assert.ok(points.every(n=>Number.isFinite(n.x+n.y)));
+  assert.deepEqual(layout,computeStaticNeuralLayout([...stars].reverse(),890,603));
+}
 const graph=computeStaticNeuralLayout(records,860,530,'Teste');
 assert.deepEqual(original,records);
 assert.equal(graph.nodes.filter(n=>n.type==='atom').length,records.length);

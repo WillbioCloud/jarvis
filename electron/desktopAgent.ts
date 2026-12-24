@@ -397,6 +397,8 @@ function signature(view: Frame) {
 }
 export type Context = {
   initial?: number;
+  card?: number;
+  paused?: () => void;
   context?: TaskContext;
   compose?: boolean;
   onAction?: (step: string, risk?: string) => void;
@@ -415,6 +417,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
   const { signal } = controller;
   const hands = ctx.hands ?? createHands(ctx.exe, controller);
   let cursor: Awaited<ReturnType<typeof takeCursor>> | undefined;
+  hands.onActivity?.(()=>ctx.paused?.());
   try {
     let stuck = 0,
       changed = false,
@@ -455,7 +458,35 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
     const canDraft = ctx.compose || ctx.context?.compose;
     let lastDispatched = 0;
     let waited = false;
+    let authorization='';
+    let lastWindow:WindowRef['choice']|undefined;
+    let edits=0;
+    let uncertainEdit=false;
+    const checkpoint=async()=>{
+      signal.throwIfAborted();
+      await hands.check?.();
+      signal.throwIfAborted();
+    };
     for (let step = 1; step <= 18; step++) {
+      signal.throwIfAborted();
+      try {
+      if (hands.begin) {
+        let idle=await hands.begin(ctx.card);
+        if (!idle.idle) ctx.paused?.();
+        while (!idle.idle) {
+          await sleep(120,undefined,{signal});
+          idle=await hands.begin(ctx.card);
+        }
+        if (edits!==idle.edits) {
+          authorization='';
+          if (typed && !sent) {
+            uncertainEdit=true;
+            editor=false;
+            feedback='Operator input may have changed the editor. Reassess. Never submit or duplicate its contents.';
+          }
+        }
+        edits=idle.edits;
+      }
       signal.throwIfAborted();
       ctx.progress(step);
       const { active, windows: all } = await hands.list();
@@ -465,6 +496,9 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         : windows.find((w) => w.choice.hwnd === active) || windows[0];
       if (!window) throw Error('focus');
 
+      if (lastWindow?.hwnd===window.choice.hwnd &&
+          (lastWindow.pid!==window.choice.pid || lastWindow.tid!==window.choice.tid)) throw Error('focus');
+      lastWindow=window.choice;
       if (retryWindow && (retryWindow.pid !== window.choice.pid || retryWindow.tid !== window.choice.tid))
         throw Error('focus');
       retryWindow = undefined;
@@ -508,6 +542,8 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
       if (previousTitle && previousTitle !== view.choice.title) feedback += ' Active window title changed.';
       previousTitle = view.choice.title;
       ctx.onApp?.(window.app);
+      await checkpoint();
+      if (view.visualOnly) feedback+=' Accessibility failed. Use only visible, distinct image targets via point or hover. No typing or keys.';
       const data = present(view, windows, history, feedback, goal, ctx.context);
       const targets = data.index.map((c, i) => String(i) + ' ' + c.role);
       const tools = targets.length
@@ -520,7 +556,11 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
             ...stepTools,
           ]
         : [...stepTools];
-      if (canDraft && !sent && !draft)
+      if (view.visualOnly || sent) {
+        const allowed=sent ? ['done','wait'] : ['done','point','hover','wait','focus'];
+        for(let i=tools.length-1;i>=0;i--) if(!allowed.includes(tools[i].name)) tools.splice(i,1);
+      }
+      if (canDraft && !sent && !draft && !view.visualOnly)
         tools.push(
           schema(
             'draft',
@@ -584,7 +624,9 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         continue;
       }
       signal.throwIfAborted();
+      await checkpoint();
       let { name, args } = tool;
+      if (sent && name!=='done' && name!=='wait') throw Error('unverified');
       if (!tools.some((t) => t.name === name)) {
         feedback = 'Unsupported operation. Pick only the available tools.';
         last = sig;
@@ -629,7 +671,11 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
           signal,
         );
         signal.throwIfAborted();
-        if (check.name === 'verify' && check.args.complete === true) return;
+        await checkpoint();
+        if (check.name === 'verify' && check.args.complete === true) {
+          console.info('[Desktop] resultado verificado na tela',step);
+          return;
+        }
         feedback =
           'Goal not yet confirmed. Examine the current screen and remaining steps. Do not repeat submitted actions.';
         if (sent) throw Error('unverified');
@@ -675,6 +721,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
           pendingProfile = { profile: selected, previous: new Set(all.map((w) => w.choice.hwnd)) };
         }
         signal.throwIfAborted();
+        await checkpoint();
         await startCatalogApp(app, false, profile ? { profile, signal } : undefined);
         ctx.onAction?.('solicitei a abertura do aplicativo');
         launched.add(requested);
@@ -710,6 +757,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         const origin = cursor ? undefined : ctx.origin?.();
         cursor ??= await takeCursor(ctx.exe, signal);
         await cursor.move(view.frame.x + px, view.frame.y + py, origin);
+        await checkpoint();
         if (!(await hands.hover([px, py]))) {
           feedback = 'Pointer no longer over the target. Check position and focus.';
           continue;
@@ -775,13 +823,17 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         feedback = 'Missing action effect.';
         continue;
       }
+      if (uncertainEdit && (action.action==='text' || ['send','publish','push','buy','delete'].includes(intent)))
+        throw Error('edited');
       const submits = action.action === 'key' && ['Enter', 'Ctrl+Enter'].includes(action.key);
-      const risk = draft && submits ? 'send' : approval(action, target, String(args.effect), intent, editor);
+      const risk = draft && submits ? 'send' : approval(action, target, String(args.effect), intent, editor) ||
+        (!target && ['click','double'].includes(action.action) && danger.includes(intent) ? intent : undefined);
       if (draft && textWindow !== window.choice.hwnd) throw Error('unverified');
       if (draft && (action.action === 'text' || (action.action === 'key' && !submits)))
         throw Error('unverified');
       if (draft && risk === 'send' && intent !== 'send') throw Error('unverified');
       const effectId = [window.choice.hwnd, risk, target?.id, target?.name].join('|');
+      if (risk && uncertainEdit) throw Error('edited');
       if (risk && committed.has(effectId)) throw Error('unverified');
       if (risk) {
         const info = (
@@ -790,7 +842,10 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
             string
           >
         )[risk];
-        await ctx.approve(
+        const scope=createHash('sha256').update(JSON.stringify([effectId,action,typed,sig,view.frame,edits])).digest('hex');
+        if (authorization!==scope) {
+          await checkpoint();
+          await ctx.approve(
           info +
             ' · ' +
             window.app +
@@ -798,6 +853,10 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
             (target?.name || action.action) +
             (risk === 'send' && textWindow === window.choice.hwnd && typed ? '\n' + typed : ''),
         );
+          authorization=scope;
+          console.info('[Desktop] aprovação recebida · aguardando validação do alvo',step,risk);
+          await checkpoint();
+        }
         if (action.action === 'double') action = { action: 'click', point: action.point };
       }
       signal.throwIfAborted();
@@ -806,6 +865,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         cursor ??= await takeCursor(ctx.exe, signal);
         await cursor.move(view.frame.x + action.point[0], view.frame.y + action.point[1], origin);
       }
+      await checkpoint();
       // A plan can take seconds. Re-read UIA after motion/approval before dispatch.
       const fresh = await observe(window.choice);
       if (!fresh) continue;
@@ -824,10 +884,15 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
             : !stablePoint(view, fresh, action.point)
           : !match(focus(view), focus(fresh)))
       ) {
+        authorization='';
+        console.info('[Desktop] alvo mudou · ação não disparada',step);
         feedback = 'Target moved or focus changed. Observe again.';
         continue;
       }
+      await checkpoint();
       await hands.act(action);
+      authorization='';
+      console.info('[Desktop] ação disparada · aguardando conferência',step,action.action,risk || 'ordinary');
       // Report only dispatched input. Never include the draft or a label supplied by the screen.
       const description = action.action === 'key' ? 'pressionei ' + action.key : {
         text: 'digitei o texto',
@@ -842,7 +907,8 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
         textWindow = window.choice.hwnd;
         if (name === 'draft') draft = action.text;
       }
-      if (risk === 'send') sent = true;
+      if (risk) sent = true;
+      if (action.action==='click' || action.action==='double') await cursor?.pulse?.();
       staleFrames = 0;
       if (risk) committed.add(effectId);
       if (action.action === 'key' && ['Win+I', 'Ctrl+N', 'Ctrl+W'].includes(action.key)) preferred = 0;
@@ -858,9 +924,28 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
       );
       editor = action.action === 'text' || (action.action === 'key' && action.key === 'Ctrl+L');
       await sleep(460, undefined, { signal });
+      } catch(error) {
+        signal.throwIfAborted();
+        if (!(error instanceof Error) || !['paused','partial-text','stale-frame'].includes(error.message)) throw error;
+        if (error.message==='partial-text') uncertainEdit=true;
+        const paused=error.message!=='stale-frame';
+        if (paused) {
+          ctx.paused?.();
+          step--; // Waiting for the operator is not an action attempt.
+        } else authorization='';
+        console.info('[Desktop]',paused?'pausa por entrada física':'alvo obsoleto','· descartando plano');
+        await cursor?.restore();
+        cursor=undefined;
+        last='';
+        stuck=0;
+        seen.clear();
+        editor=false;
+        feedback=(uncertainEdit?'Possibly incomplete manual edit. Do not type again or submit. ':'')+'Previous plan discarded. Reassess the current window and target. Do not repeat dispatched operations.';
+      }
     }
     throw Error('steps');
   } finally {
+    hands.onActivity?.();
     await cursor?.restore();
   }
 }

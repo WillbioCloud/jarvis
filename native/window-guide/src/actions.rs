@@ -174,6 +174,7 @@ pub(super) unsafe fn foreground(c: &Choice, allow_caption_change: bool) -> Resul
             if retry == Duration::ZERO {
                 reply(json!({"recovering":true}))?;
             }
+            crate::input::check()?;
             if IsIconic(h) != 0 {
                 ShowWindowAsync(h, SW_RESTORE);
             }
@@ -189,8 +190,10 @@ pub(super) unsafe fn foreground(c: &Choice, allow_caption_change: bool) -> Resul
                     && standard(active_pid)
                     && AttachThreadInput(here, thread_id, 1) != 0
                 {
-                    BringWindowToTop(h);
-                    SetForegroundWindow(h);
+                    if crate::input::check().is_ok() {
+                        BringWindowToTop(h);
+                        SetForegroundWindow(h);
+                    }
                     AttachThreadInput(here, thread_id, 0);
                 }
             }

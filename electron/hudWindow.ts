@@ -86,20 +86,6 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
       maximized: win.isMaximized(),
     });
   };
-  // A barra flutuante não deve ficar acima do cabeçalho do HUD no portal.
-  if(owner!==win){
-    const syncLayer=()=>{
-      if(owner.isDestroyed())return;
-      const shown=!win.isDestroyed() && win.isVisible() && !win.isMinimized();
-      owner.setAlwaysOnTop(!shown);
-    };
-    win.on('show',syncLayer);
-    win.on('hide',syncLayer);
-    win.on('minimize',syncLayer);
-    win.on('restore',syncLayer);
-    win.on('focus',syncLayer);
-    win.on('closed',syncLayer);
-  }
   win.on('show', report);
   win.on('hide', report);
   win.on('minimize', report);
@@ -120,7 +106,7 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
     if (action === 'show') {
       if (win.isMinimized()) win.restore();
       if (!onDisplay(win)) configureHudWindow(win, true);
-      revealOrb(owner,owner===win);
+      revealOrb(owner);
       win.show();
       win.focus();
     }
@@ -140,10 +126,10 @@ export function bindHudWindow(win: BrowserWindow, isHud: () => boolean, owner = 
   });
 }
 
-function revealOrb(win: BrowserWindow, topmost:boolean) {
+function revealOrb(win: BrowserWindow) {
   if (win.isMinimized()) win.restore();
   if (!win.isVisible()) win.showInactive();
-  win.setAlwaysOnTop(topmost);
+  win.setAlwaysOnTop(true, 'screen-saver');
 }
 
 export function attachHudWindow(win: BrowserWindow) {

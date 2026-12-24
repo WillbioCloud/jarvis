@@ -6,7 +6,9 @@ export type OrbOperationalState = 'idle' | 'listening' | 'thinking' | 'speaking'
 export interface OrbBarProps {
   sessionActive: boolean;
   transcript?: string;
+  partialId?: string;
   opening?: boolean;
+  capturingSpeech?: boolean;
   operationalState: OrbOperationalState;
   statusHint?: string | null;
   onToggleSession: () => void;
@@ -17,14 +19,16 @@ export interface OrbBarProps {
 const labels: Record<OrbOperationalState, string> = {
   idle: 'Em espera',
   listening: 'Ouvindo',
-  thinking: 'Processando',
+  thinking: 'Trabalhando…',
   speaking: 'Falando',
 };
 
 export const OrbBar: React.FC<OrbBarProps> = ({
   sessionActive,
   transcript,
+  partialId,
   opening,
+  capturingSpeech,
   operationalState,
   statusHint,
   onToggleSession,
@@ -33,6 +37,18 @@ export const OrbBar: React.FC<OrbBarProps> = ({
 }) => {
   const [text, setText] = useState('');
   const submittingRef = useRef(false);
+  const output = useRef<HTMLOutputElement>(null);
+  const rendered = useRef('');
+  React.useLayoutEffect(() => {
+    const node = output.current;
+    if (!node || !partialId || !transcript) return;
+    node.scrollLeft = node.scrollWidth;
+    if (rendered.current !== partialId && node.clientWidth && node.textContent === transcript &&
+        node.ownerDocument.visibilityState === 'visible') {
+      rendered.current = partialId;
+      window.electronAPI?.orbTrace?.(partialId,'legenda.renderizada');
+    }
+  }, [partialId, transcript, sessionActive]);
 
   // Arraste seguro apenas pela carcaça da barra (fora do input e do botão)
   const dragRef = useRef<{
@@ -113,8 +129,12 @@ export const OrbBar: React.FC<OrbBarProps> = ({
         ? 'listening'
         : 'idle';
 
+  const signal = capturingSpeech && sessionActive ? 'user' : visualState === 'speaking' ? 'jarvis' : undefined;
   const caption = opening
     ? 'Abrindo microfone…'
+    : statusHint?.startsWith('STT') || statusHint?.startsWith('Falha na transcrição') ? statusHint
+    : partialId && transcript ? transcript
+    : visualState === 'thinking' ? labels.thinking
     : transcript || statusHint || (visualState === 'listening' ? 'Cursor pronto' : labels[visualState]);
   const label = sessionActive ? 'Encerrar sessão de voz contínua' : 'Iniciar sessão de voz contínua';
   return (
@@ -142,19 +162,20 @@ export const OrbBar: React.FC<OrbBarProps> = ({
           onChange={(e) => setText(e.target.value)}
           autoComplete="off"
           spellCheck={false}
-          placeholder={statusHint || 'Pergunte ao assistente...'}
+          placeholder={visualState === 'thinking' ? labels.thinking : statusHint || 'Pergunte ao assistente...'}
           aria-label="Pergunte ao Jarvis"
         />
         {sessionActive && (
           <div className="orb-info">
-            <strong>Controle ativo</strong>
-            <output aria-label="Transcrição de voz" title={caption}>
+            <strong>{partialId ? 'Transcrição parcial' : 'Controle ativo'}</strong>
+            <output ref={output} data-partial={!!partialId} aria-label="Transcrição de voz" title={transcript || caption}>
               {caption}
             </output>
           </div>
         )}
         <button
           type="button"
+          data-speaker={signal}
           aria-pressed={sessionActive}
           aria-label={label}
           title={label + ' · ' + labels[visualState]}
@@ -164,7 +185,7 @@ export const OrbBar: React.FC<OrbBarProps> = ({
           }}
         >
           <span aria-hidden="true" className="material-symbols-outlined">
-            {sessionActive ? 'close' : 'mic'}
+            {sessionActive && !signal ? 'close' : 'mic'}
           </span>
         </button>
       </form>

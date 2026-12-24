@@ -1,4 +1,8 @@
 import { gptLive } from './gptLive';
+import { inworldTts } from './inworldTts';
+import { isInworldTts } from './schema';
+import { InworldTurn } from './inworldStt';
+import { OrbDiagnostics } from './orbDiagnostics';
 import { traceCommand, traceEngine } from './log';
 import { discover } from './discovery';
 import { app, ipcMain, safeStorage, type BrowserWindow } from 'electron';
@@ -7,6 +11,7 @@ import {
   resolve,
   supports,
   isLocal,
+  isInworldStt,
   type EngineCommand,
   type EngineResult,
   type MemoryRequest,
@@ -15,7 +20,7 @@ import { probe, synthesize, transcribe } from './providers';
 import { MemoryIndex, download, benchmark, compatibility } from './semantic';
 import { liveSession } from './realtime';
 
-import { cheaperLive } from './schema';
+import { cheaperLive, routerProtocol } from './schema';
 import { cheaperModels, cheaperDraft, cheaperSession, fetchCheaperModels } from './cheaper';
 export function registerEngines(
   main: () => BrowserWindow | null,
@@ -25,6 +30,86 @@ export function registerEngines(
   const index = new MemoryIndex();
   const trusted = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
     !!main() && event.senderFrame === main()?.webContents.mainFrame;
+  let synthesis: {id:string; controller:AbortController} | undefined;
+  const stopTts=()=>synthesis?.controller.abort();
+  app.once('before-quit',stopTts);
+  ipcMain.on('orb:cancel-tts',(event,id:string)=>{
+    if (trusted(event) && synthesis?.id===id) stopTts();
+  });
+  ipcMain.handle('orb:tts',async(event,id:string,text:string,traceId?:string)=>{
+    if (!trusted(event) || typeof id!=='string' || !/^[a-f0-9-]{36}$/.test(id) || typeof text!=='string')
+      throw Error('Requisição inválida.');
+    const m=store.selected('tts');
+    if (!m || !isInworldTts(m)) return null;
+    stopTts();
+    const controller=new AbortController();
+    synthesis={id,controller};
+    const cancel=()=>controller.abort();
+    const sender=event.sender;
+    sender.once('destroyed',cancel);
+    sender.once('did-start-navigation',cancel);
+    sender.once('render-process-gone',cancel);
+    try {
+      await inworldTts(m,store.key(m),id,text,controller.signal,
+        pcm=>sender.send('orb:tts-pcm',id,pcm),
+        stage=>{if (traceId) diagnostics.mark(traceId,stage)});
+      return {model:m.model,voice:m.voice};
+    } catch {
+      return {error:'Síntese Inworld indisponível. Confira a voz, a conexão e a cota gratuita.'};
+    } finally {
+      sender.off('destroyed',cancel);
+      sender.off('did-start-navigation',cancel);
+      sender.off('render-process-gone',cancel);
+      if (synthesis?.controller===controller) synthesis=undefined;
+    }
+  });
+  let speech: InworldTurn | undefined;
+  const diagnostics = new OrbDiagnostics();
+  ipcMain.handle('orb:diagnostics', (event, enabled?:boolean) => {
+    if (!trusted(event)) return false;
+    if (typeof enabled === 'boolean') diagnostics.set(enabled);
+    return diagnostics.enabled;
+  });
+  ipcMain.on('orb:diagnostic-event', (event, id:string, stage:string, value?:string) => {
+    if (!trusted(event) || !diagnostics.enabled) return;
+    if (stage === 'fala.inicio') {
+      const stt = store.selected('realtime') || store.selected('stt');
+      value = stt?.model || store.view().choices.stt || voice?.().stt || 'local';
+    }
+    diagnostics.mark(id, stage, value);
+  });
+  let detach: (() => void) | undefined;
+  function stopSpeech() {
+    speech?.cancel();
+    speech = undefined;
+    detach?.();
+    detach = undefined;
+  }
+  app.once('before-quit', stopSpeech);
+  ipcMain.on('orb:cancel-stt', event => { if (trusted(event)) stopSpeech(); });
+  ipcMain.on('orb:stt-pcm', (event, id:string, profile:string, chunk:ArrayBuffer, first:boolean) => {
+    if (!trusted(event) || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) ||
+        typeof profile !== 'string' || !profile || !(chunk instanceof ArrayBuffer)) return;
+    const m = store.selected('stt');
+    if (!m || !isInworldStt(m) || store.selected('realtime')) return;
+    if (first && speech?.id !== id) {
+      diagnostics.mark(id, 'pcm.primeiro');
+      stopSpeech();
+      const wc = event.sender;
+      wc.once('destroyed',stopSpeech);
+      wc.once('render-process-gone',stopSpeech);
+      wc.once('did-start-navigation',stopSpeech);
+      detach = () => {
+        wc.off('destroyed',stopSpeech);
+        wc.off('render-process-gone',stopSpeech);
+        wc.off('did-start-navigation',stopSpeech);
+      };
+      speech = new InworldTurn(id,profile,m,store.key(m), text => {
+        if (speech?.id === id && !wc.isDestroyed()) wc.send('orb:stt-preview',id,text);
+      }, undefined, undefined, stage => diagnostics.mark(id, stage));
+    }
+    if (speech?.id === id && speech.profile === profile) speech.append(Buffer.from(chunk));
+  });
   let realtime: AbortController | undefined;
   let liveClosed: Promise<void> | undefined;
   app.once('before-quit', () => realtime?.abort());
@@ -64,6 +149,7 @@ export function registerEngines(
       if (command.op === 'assign') store.assign(command.choices, command.approve);
       const state = store.view();
       if (prev.revision !== state.revision) {
+        stopSpeech();
         realtime?.abort();
         const before = resolve(prev, 'embedding'),
           after = store.selected('embedding');
@@ -77,6 +163,9 @@ export function registerEngines(
       }
       if (command.op === 'test') {
         const m = store.model(command.id);
+        if (isInworldTts(m)) throw new EngineError('Teste a voz no orbe após selecionar o modelo.');
+        if (isInworldStt(m)) throw new EngineError('STT por streaming disponível apenas durante a escuta.');
+        if (routerProtocol(m)) throw new EngineError('WebSocket OpenRouter · integração pendente.');
         const cap = command.cap;
         const ci = cap === 'realtime' && m.provider === 'cheaper' && m.audio?.includes('realtime');
         if (
@@ -192,8 +281,28 @@ export function registerEngines(
   });
   return {
     store,
-    async stt(bytes: ArrayBuffer) {
+    diagnostics,
+    async stt(bytes: ArrayBuffer, profile = '', streamId?: string) {
       const m = store.selected('stt')!;
+      if (streamId || isInworldStt(m)) {
+        if (!isInworldStt(m) || store.selected('realtime') || !profile || bytes.byteLength < 46)
+          throw new EngineError('Seleção STT alterada ou áudio indisponível.');
+        const wav = Buffer.from(bytes);
+        if (wav.toString('ascii',0,4)!=='RIFF' || wav.readUInt16LE(20)!==1 || wav.readUInt16LE(22)!==1 ||
+            wav.readUInt32LE(24)!==16000 || wav.readUInt16LE(34)!==16 || wav.toString('ascii',36,40)!=='data')
+          throw new EngineError('O STT requer áudio mono PCM16 a 16 kHz.');
+        if (streamId && (!speech || speech.id !== streamId || speech.model.id !== m.id)) {
+          diagnostics.mark(streamId,'stt.sem_sessao');
+          throw new EngineError('Sessão STT interrompida.');
+        }
+        if (!streamId) {
+          stopSpeech();
+          speech = new InworldTurn('', profile, m, store.key(m), () => {});
+        }
+        const turn = speech!;
+        try { return await turn.finish(profile,wav.subarray(44)); }
+        finally { if (speech === turn) stopSpeech(); }
+      }
       const done = traceEngine('STT', m);
       try {
         const text = await transcribe(m, await store.key(m), Buffer.from(bytes));
@@ -206,6 +315,7 @@ export function registerEngines(
     },
     async tts(text: string) {
       const m = store.selected('tts')!;
+      if (isInworldTts(m)) throw new EngineError('Use o player de streaming da Inworld.');
       const done = traceEngine('TTS', m);
       try {
         const result = await synthesize(m, await store.key(m), text);

@@ -15,6 +15,7 @@ export interface TtsSinkConfig {
   audioPlayer?: {
     init: () => void;
     beginStream?: () => void;
+    playPcmChunk?: (pcm:string)=>Promise<boolean | void>;
     playAudioBlob: (blob: Blob) => Promise<boolean>;
     waitForCurrentPlaybackEnd?: () => Promise<void>;
     stopAll?: () => void;
@@ -300,6 +301,8 @@ export class TtsSink {
   private openRouterConsecutiveTransientFailures = 0;
   private lastPlaybackResult: TtsPlaybackResult | null = null;
   public audibleText = '';
+  private contextId?: string;
+  public diagnosticId?: string;
   private playbackGeneration = 0;
   private activeHtmlAudio: HTMLAudioElement | null = null;
   private speaking = false;
@@ -335,6 +338,8 @@ export class TtsSink {
   public stop(reason = 'manual_stop') {
     console.warn('[TTS][STOP]', reason, new Error().stack?.split('\n')[2]);
     this.playbackGeneration += 1;
+    if (this.contextId) window.electronAPI?.cancelOrbTts?.(this.contextId);
+    this.contextId=undefined;
     this.setSpeakingState(false);
     hologramEngine.onInterrupted();
     this.finishHtmlAudio?.(false);
@@ -1000,6 +1005,57 @@ export class TtsSink {
         this.config.audioPlayer.init();
       }
       this.config.audioPlayer.setOnEnd(dispatchAudioEndOnce);
+    }
+
+    const api=typeof window==='undefined' ? undefined : window.electronAPI;
+    const player=this.config.audioPlayer;
+    if (api?.streamOrbTts && player?.playPcmChunk) {
+      const context=this.contextId=crypto.randomUUID();
+      const diagnosticId=this.diagnosticId;
+      const start=performance.now();
+      const current=()=>generation===this.playbackGeneration;
+      const interrupted:TtsPlaybackResult={success:false,provider:'none',error:'Reprodução interrompida.'};
+      let queue=Promise.resolve();
+      let failed=false;
+      // Only approved speech enters the sink. Strip control blocks before the wire.
+      const prose=sanitized.replace(/\[\[[\s\S]*?(?:\]\]|$)/g,' ')
+        .replace(/<(reasoning|analysis|tool_call|action)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi,' ')
+        .replace(/<[^>]*>/g,' ').trim();
+      const result=await api.streamOrbTts(context,prose,pcm=>{
+        queue=queue.then(async()=>{
+          if (!current() || failed) return;
+          if (await player.playPcmChunk!(pcm)===false) throw Error();
+          if (!current()) return;
+          if (!startDispatched) {
+            if (diagnosticId) api.orbTrace?.(diagnosticId,'audio.primeira_reproducao');
+            this.audibleText=prose.slice(-1500);
+            emitAudioStartOnce();
+          }
+        }).catch(()=>{failed=true;api.cancelOrbTts?.(context)});
+      },diagnosticId).catch(()=>({error:'Conexão TTS indisponível.',model:'',voice:''}));
+      await queue;
+      if (!current()) return interrupted;
+      this.contextId=undefined;
+      if (result) {
+        if (failed || result.error || !startDispatched) {
+          player.stopAll?.();
+          dispatchAudioEndOnce();
+          const error=result.error || 'Não consegui reproduzir a voz Inworld.';
+          voiceChoice.update({unavailable:true,lastError:{message:error,timestamp:Date.now()}});
+          return recordAndReturn({success:false,provider:'openrouter',error});
+        }
+        player.markStreamFinished?.();
+        await player.waitForCurrentPlaybackEnd?.();
+        if (!current()) return interrupted;
+        dispatchAudioEndOnce();
+        voiceChoice.update({unavailable:false,lastError:null,lastUsed:{
+          vaultId:vaults.active.vault_id,profileId:result.model ?? '',profileName:'Inworld',provider:'openrouter',providerLabel:'OpenRouter · Inworld',
+          model:result.model ?? "",voiceUsed:result.voice ?? "",voiceLabel:result.voice ?? "",
+          fallbackUsed:false,timestamp:Date.now()
+        }});
+        return recordAndReturn({success:true,provider:'openrouter',model:result.model,
+          voiceUsed:result.voice,latencyMs:Math.round(performance.now()-start)});
+      }
     }
 
     const preferPocket = this.isPocketTtsPreferred();

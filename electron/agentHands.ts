@@ -20,6 +20,7 @@ export type Frame = {
   png: string;
   controls: Control[];
   password: boolean;
+  visualOnly?: boolean;
 };
 export type Input =
   | { action: 'click' | 'double' | 'up' | 'down'; point: Point }
@@ -75,7 +76,49 @@ while($null -ne ($line=[Console]::ReadLine())){
  }catch{[Console]::WriteLine('{"error":"uia"}')}
 }`;
 
-function channel(file: string, args: string[], controller: AbortController) {
+// A broken control/name provider must not disable masking. The independent
+// worker only requests password and editable rectangles, never values.
+const privacy = uia.slice(0,uia.indexOf('$cache=')) + String.raw`
+$filters=[System.Windows.Automation.Condition[]]@(
+  [System.Windows.Automation.PropertyCondition]::new($ae::IsPasswordProperty,$true),
+  [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit),
+  [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,[System.Windows.Automation.ControlType]::ComboBox)
+)
+$condition=[System.Windows.Automation.OrCondition]::new($filters)
+while($null -ne ($line=[Console]::ReadLine())){
+ try {
+  $win=$ae::FromHandle([IntPtr][long]$line)
+  $masks=[Collections.ArrayList]::new()
+  foreach($el in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)){
+    $c=$el.Current
+    if($c.IsOffscreen){continue}
+    $r=$c.BoundingRectangle
+    if($r.IsEmpty){throw 'mask'}
+    [void]$masks.Add(@([Math]::Floor($r.Left),[Math]::Floor($r.Top),[Math]::Ceiling($r.Right),[Math]::Ceiling($r.Bottom)))
+  }
+  [Console]::WriteLine((@{items=@();masks=$masks;password=$true;visualOnly=$true}|ConvertTo-Json -Compress -Depth 6))
+ }catch{[Console]::WriteLine('{"error":"privacy"}')}
+}`;
+
+type Tree={items:Control[]; masks:number[][]; password:boolean; visualOnly?:boolean};
+export async function readControls(read:()=>Promise<Tree>, mask:()=>Promise<Tree>, signal:AbortSignal) {
+  try {
+    return await read();
+  } catch {
+    signal.throwIfAborted();
+    console.info('[Desktop] UIA indisponível · tentando captura visual protegida');
+    try {
+      const tree=await mask();
+      if (!Array.isArray(tree.masks)) throw Error('privacy');
+      return {...tree,items:[],password:true,visualOnly:true};
+    } catch {
+      signal.throwIfAborted();
+      throw Error('privacy');
+    }
+  }
+}
+
+function channel(file: string, args: string[], controller: AbortController, active?:()=>void) {
   const { SystemRoot, TEMP, TMP } = process.env;
   const child = spawn(file, args, {
     windowsHide: true,
@@ -98,6 +141,13 @@ function channel(file: string, args: string[], controller: AbortController) {
     try {
       const value = JSON.parse(line);
       if (value.recovering) return;
+      if (value.operatorActive) { active?.(); return; }
+      if (value.paused) {
+        const call=pending;
+        pending=undefined;
+        call?.reject(Error('paused'));
+        return;
+      }
       if (value.error) return fail(value.error);
       const call = pending;
       pending = undefined;
@@ -117,23 +167,40 @@ function channel(file: string, args: string[], controller: AbortController) {
 }
 export function createHands(exe: string, controller: AbortController) {
   controller.signal.throwIfAborted();
-  const rust = channel(exe, ['agent'], controller);
-  const query = channel(
-    join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', uia],
-    controller,
-  );
+  let onActivity:(()=>void)|undefined;
+  const rust = channel(exe, ['agent'], controller,()=>onActivity?.());
+  function reader(script:string) {
+    let worker:AbortController | undefined;
+    let query:ReturnType<typeof channel>;
+    const stop=()=>worker?.abort();
+    controller.signal.addEventListener('abort',stop,{once:true});
+    return async (hwnd:number)=>{
+      controller.signal.throwIfAborted();
+      if (!worker || worker.signal.aborted) {
+        worker=new AbortController();
+        query=channel(join(process.env.SystemRoot!,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+          ['-NoProfile','-NonInteractive','-Command',script],worker);
+      }
+      const current=worker;
+      const timeout=setTimeout(()=>current.abort(Error('uia-timeout')),3500);
+      try {return await query<Tree>(hwnd)} finally {clearTimeout(timeout)}
+    };
+  }
+  const query=reader(uia), mask=reader(privacy);
   let password = false;
   return {
+    onActivity:(fn?:()=>void)=>{onActivity=fn;},
+    begin: (card=0) => rust<{idle:boolean;edits:number}>({op:'begin',card}),
+    check: () => rust({op:'check'}),
     list: () => rust<{ active: number; windows: WindowRef[] }>({ op: 'list' }),
     focus: (choice: Choice) => rust({ op: 'focus', choice }),
     async observe(choice: Choice): Promise<Frame> {
       await rust({ op: 'focus', choice });
-      const snapshot = () => query<{ items: Control[]; masks: number[][]; password: boolean }>(choice.hwnd);
-      let tree = await snapshot();
-      if (tree.items.length < 8) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        tree = await snapshot();
+      const snapshot=()=>readControls(()=>query(choice.hwnd),()=>mask(choice.hwnd),controller.signal);
+      let tree=await snapshot();
+      if (!tree.visualOnly && tree.items.length<8) {
+        await new Promise(resolve=>setTimeout(resolve,300));
+        tree=await snapshot();
       }
       const { items, masks, password: secret } = tree;
       password = secret;
@@ -162,7 +229,7 @@ export function createHands(exe: string, controller: AbortController) {
           box: [l - frame.x, t - frame.y, r - frame.x, b - frame.y],
         });
       }
-      return { choice, frame, png, controls, password };
+      return { choice, frame, png, controls, password, visualOnly:tree.visualOnly };
     },
     hover: async (point:Point) => {
       const result = await rust<{applied:boolean}>({ op:'act',action:'hover',point });
@@ -170,7 +237,10 @@ export function createHands(exe: string, controller: AbortController) {
     },
     act: (action: Input) => {
       if (password && (action.action === 'text' || action.action === 'key')) throw Error('password');
-      return rust({ op: 'act', ...action });
+      return rust<{applied:boolean;partial?:boolean}>({ op: 'act', ...action }).then(result=>{
+        if (result.partial) throw Error('partial-text');
+        if (result.applied!==true) throw Error('stale-frame');
+      });
     },
   };
 }

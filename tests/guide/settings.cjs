@@ -173,6 +173,28 @@ app
         path.join(out, 'orb-' + state + '.png'),
         (await bar.webContents.capturePage()).toPNG(),
       );
+      if (state === 'control') {
+        for (const [phase, color] of [
+          ['capturing_speech', 'rgb(74, 222, 128)'],
+          ['thinking', 'none'],
+          ['speaking', 'rgb(96, 165, 250)'],
+          ['listening', 'none'],
+        ]) {
+          await owner('window.setTestPhase(' + JSON.stringify(phase) + ')');
+          await wait(250);
+          const [shadow, dock, caption] = await owner(`[
+            getComputedStyle(document.querySelector('.orb-pill button')).boxShadow,
+            getComputedStyle(document.querySelector('.orb-dock')).boxShadow,
+            document.querySelector('.orb-info output').textContent]`);
+          assert.ok(shadow.includes(color), phase + ' ' + shadow);
+          assert.equal(dock, 'none');
+          if (phase === 'thinking') assert.equal(caption, 'Trabalhando…');
+          if (phase === 'listening') assert.equal(caption, 'Cursor pronto');
+        }
+        win.focus();
+        assert.ok(bar.isAlwaysOnTop());
+        console.log('PASS Orb speech feedback, working status and topmost with HUD focused');
+      }
       await owner("document.querySelector('.orb-pill button').click()");
       await wait(250);
     }
@@ -248,11 +270,11 @@ app
     await has('NVIDIA · fixture');
     assert.equal(store.view().previous.heavy, 'openrouter:fixture2');
     assert.equal(await run('document.querySelectorAll("nav[aria-label*=Seções] button").length'), 4);
-    assert.equal(bar.isAlwaysOnTop(), false);
+    assert.equal(bar.isAlwaysOnTop(), true);
     assert.ok(await owner('!!document.querySelector(\'[aria-label="Pergunte ao Jarvis"]\')'));
     assert.equal(
       await run('document.querySelector(".hud-memory fieldset").querySelectorAll("select").length'),
-      10,
+      Object.keys(require(path.join(out,'engines/schema.js')).roles).length,
     );
     await click('Salvos (');
     await run(
@@ -263,7 +285,7 @@ app
       `document.querySelector('[aria-label="Modelos salvos"]').querySelectorAll('fieldset').length===2`,
     );
     await click('Por função');
-    console.log('PASS Modelos, migration, search and HUD above bar');
+    console.log('PASS Modelos, migration, search and bar above HUD');
     await click('Modelos dos perfis de TTS');
     await until('!!document.querySelector("[aria-label^=Modelo]")');
     await run(`const model=document.querySelector('[aria-label="Modelo OpenRouter"]');
@@ -339,9 +361,28 @@ app
       `(()=>{const c=document.querySelector('.hud-memory canvas');return c&&c.height>0&&!document.body.innerText.includes('Carregando grafo')&&c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v>0)})()`,
     );
     await screenshot('graph');
+    await until(`(() => {
+      const counts = [...document.querySelectorAll('.map-filters button > span')];
+      return counts.length === 12 && counts[0].textContent === '300' &&
+        counts.slice(1).every(el => Number(el.textContent) ===
+          (/^(Projetos|Preferências|Sistema)/.test(el.parentElement.textContent) ? 100 : 0));
+    })()`);
     await has('Perfil do usuário');
     await has('Relações');
     console.log('PASS Memória + graph timing ms', await run('[window.firstDraw,window.nextPaint]'));
+    win.setSize(1540, 850);
+    await until("document.querySelector('.map-canvas canvas').width > 700");
+    await wait(180);
+    await screenshot('graph-wide');
+    await owner('window.testGalaxy(66)');
+    await has('66 nós');
+    await wait(550);
+    await screenshot('graph-spiral');
+    await owner('window.testGalaxy(67)');
+    await has('67 nós');
+    await owner('window.testGalaxy(300)');
+    await has('300 nós');
+    win.setSize(780, 530);
     await click('Voltar');
     await has('300 memórias');
     await click('Avançado');

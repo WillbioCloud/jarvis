@@ -38,6 +38,7 @@ export type Engine = {
   base: string;
   caps: Cap[];
   audio?: ('stt' | 'tts' | 'realtime')[];
+  audioProtocol?: 'inworld_stt' | 'inworld_tts' | 'openrouter_realtime';
   voice?: string;
   contextWindow?: number;
   maxOutput?: number;
@@ -87,7 +88,7 @@ export function providerName(c: Catalog, m: Engine) {
     providers[m.provider]
   );
 }
-export type Discovery = Pick<Engine, 'caps' | 'audio' | 'contextWindow' | 'maxOutput'> & {
+export type Discovery = Pick<Engine, 'caps' | 'audio' | 'audioProtocol' | 'contextWindow' | 'maxOutput'> & {
   id: string;
   name: string;
   owner?: string;
@@ -120,7 +121,47 @@ export const initial: Engine[] = [
   preset('gpt-live', 'GPT Realtime', 'openai', liveModels.openai, ['audio'], ['realtime']),
 ];
 export const isLocal = (m: Engine) => m.provider === 'ollama' || m.provider === 'local';
+export const audioLabels = {
+  stt: 'Transcrição (STT) · áudio → texto',
+  tts: 'Síntese (TTS) · texto → áudio',
+  realtime: 'Conversa em tempo real · áudio → áudio',
+};
+export const routerSocket = 'wss://openrouter.ai/api/alpha/realtime';
+export function isInworldTts(m?: Draft) {
+  return !!m && isRouter(m) && (m.model === 'inworld/inworld-tts-2-realtime:free' ||
+    m.model === 'inworld/inworld-tts-2-flash-realtime:free') && routerProtocol(m) === 'inworld_tts';
+}
+export function systemVoice(id?: string) {
+  return !!id && /^[\p{L}][\p{L}\d _-]{0,79}$/u.test(id) && !/^[a-f\d]{32}$/i.test(id);
+}
+export function isInworldStt(m?: Draft) {
+  return !!m && isRouter(m) && m.model === 'inworld/inworld-stt-1.5-realtime:free' &&
+    m.audioProtocol === 'inworld_stt' && m.audio?.includes('stt') === true;
+}
+export const isRouter = (m: Pick<Engine,'provider'|'base'>) =>
+  m.provider === 'openai' && m.base === 'https://openrouter.ai/api/v1';
+
+// Manual registration also works when the alpha catalog requires a key.
+const inworld = new Map<string, 'inworld_stt' | 'inworld_tts'>([
+  ['inworld/inworld-stt-1.5-realtime', 'inworld_stt'],
+  ['inworld/inworld-tts-2-flash-realtime', 'inworld_tts'],
+  ['inworld/inworld-tts-2-realtime', 'inworld_tts'],
+]);
+export function routerProtocol(m: Pick<Draft,'provider'|'base'|'model'|'audioProtocol'>) {
+  if (!isRouter(m)) return;
+  return inworld.get(m.model.replace(/:free$/, '')) ?? m.audioProtocol;
+}
+export function classifyAudio(d: Draft): Draft {
+  const audioProtocol = routerProtocol(d);
+  if (!audioProtocol) return d;
+  const audio: Engine['audio'] = audioProtocol === 'inworld_stt' ? ['stt']
+    : audioProtocol === 'inworld_tts' ? ['tts'] : d.audio;
+  return { ...d, audioProtocol, caps: ['audio'], audio };
+}
 export function supports(m: Engine, r: Role) {
+  if (isInworldStt(m)) return r === 'stt' && m.caps.includes('audio');
+  if (isInworldTts(m)) return r==='tts' && m.caps.includes('audio') && m.audio?.includes('tts')===true && systemVoice(m.voice);
+  if (m.audioProtocol) return false;
   if (r === 'decision')
     return m.caps.length === 1 && m.caps[0] === 'decision' &&
       m.provider === 'openai' && m.base === 'https://integrate.api.nvidia.com/v1';

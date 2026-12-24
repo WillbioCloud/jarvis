@@ -15,7 +15,7 @@ export function recoverCursor(exe: string) {
 }
 export async function takeCursor(exe: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  const child = spawn(exe, ['cursor'], options());
+  const child = spawn(exe, ['overlay'], options());
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   child.on('error', () => child.stdin.destroy());
@@ -34,7 +34,6 @@ export async function takeCursor(exe: string, signal: AbortSignal) {
     signal.removeEventListener('abort', stop);
     if (!child.stdin.writableEnded) stop();
     await closed;
-    if (child.exitCode !== 0) recoverCursor(exe);
   }
   try {
     await read('ready');
@@ -44,6 +43,11 @@ export async function takeCursor(exe: string, signal: AbortSignal) {
   }
   return {
     restore,
+    async pulse() {
+      signal.throwIfAborted();
+      child.stdin.write('pulse\n');
+      await read('moved');
+    },
     async move(x: number, y: number, origin?: [number, number]) {
       signal.throwIfAborted();
       const start = screen.dipToScreenPoint(screen.getCursorScreenPoint());

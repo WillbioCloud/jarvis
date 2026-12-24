@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   capabilities,
+  classifyAudio,
   connections,
   connectionId,
   type Connection,
@@ -71,6 +72,7 @@ export function parseConnection(d: Connection) {
   return { provider: d.provider, base, name };
 }
 function parseDraft(d: Draft, id: string): Engine {
+  d = classifyAudio({ ...d, base: checkedBase(d) });
   if (
     !Object.hasOwn(defaults, d.provider) ||
     !d.name.trim() ||
@@ -91,7 +93,7 @@ function parseDraft(d: Draft, id: string): Engine {
     (!Number.isFinite(limit) || limit < 0.01 || limit > 25 || Number(limit.toFixed(2)) !== limit)
   )
     throw new EngineError('Informe entre US$ 0,01 e US$ 25,00 com até duas casas decimais.');
-  const base = checkedBase(d);
+  const base = d.base;
   if (isLocal({ ...d, hasKey: false }) && /[:-]cloud$/i.test(d.model))
     throw new EngineError('Modelos de nuvem exigem um provedor de API.');
   if (d.provider === 'ollama' && d.caps.some((c) => c === 'audio'))
@@ -112,6 +114,7 @@ function parseDraft(d: Draft, id: string): Engine {
     model: d.model,
     caps: [...new Set(d.caps)],
     audio: d.caps.includes('audio') ? d.audio : undefined,
+    audioProtocol: d.audioProtocol,
     voice: d.voice?.trim().slice(0, 80),
     hasKey: false,
   };

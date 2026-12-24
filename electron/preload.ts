@@ -42,7 +42,23 @@ export interface ElectronAPIConfig {
   groqApiKey?: string;
 }
 
+let orbDiagnostics = false;
 const electronAPI = {
+  orbDiagnostics: async (enabled?:boolean) => {
+    if (enabled === false) orbDiagnostics = false;
+    orbDiagnostics = await ipcRenderer.invoke('orb:diagnostics',enabled);
+    return orbDiagnostics;
+  },
+  async streamOrbTts(id:string,text:string,onChunk:(pcm:string)=>void,traceId?:string) {
+    const receive=(_:Electron.IpcRendererEvent,key:string,pcm:string)=>{if(key===id) onChunk(pcm)};
+    ipcRenderer.on('orb:tts-pcm',receive);
+    try { return await ipcRenderer.invoke('orb:tts',id,text,traceId); }
+    finally { ipcRenderer.off('orb:tts-pcm',receive); }
+  },
+  cancelOrbTts:(id:string)=>ipcRenderer.send('orb:cancel-tts',id),
+  orbTrace: (id:string, stage:string, value?:string) => {
+    if (orbDiagnostics) ipcRenderer.send('orb:diagnostic-event',id,stage,value);
+  },
   engineDefaults: () => ipcRenderer.invoke('engines:defaults'),
   engineCommand: (command: import('./engines/schema').EngineCommand) => ipcRenderer.invoke('engines:command', command),
   engineSearch: (data: import('./engines/schema').MemoryRequest) => ipcRenderer.invoke('engines:search', data),
@@ -185,7 +201,7 @@ const electronAPI = {
     return ipcRenderer.invoke('tools:execute', toolName, args);
   },
 
-  desktopAgent:(goal:string,voice=false,classify=false)=>ipcRenderer.invoke('desktop:agent',goal,voice,classify),
+  desktopAgent:(goal:string,voice=false,classify=false,traceId?:string)=>ipcRenderer.invoke('desktop:agent',goal,voice,classify,traceId),
   clearDesktopContext:()=>ipcRenderer.send('desktop:clear-context'),
   desktopApprovalAudio:(id:number,wav:ArrayBuffer,started:number,localOnly:boolean)=>ipcRenderer.invoke('desktop:approval-audio',id,wav,started,localOnly),
   onDesktopApproval:(cb:(id:number,ready:boolean,voice:boolean)=>void)=>{
@@ -326,10 +342,17 @@ const electronAPI = {
 
   previewOrbSpeech: (buffer: ArrayBuffer) => ipcRenderer.invoke('orb:preview', buffer),
   cancelOrbStt: () => ipcRenderer.send('orb:cancel-stt'),
+  orbSttPcm: (id:string, profile:string, pcm:ArrayBuffer, first:boolean) =>
+    ipcRenderer.send('orb:stt-pcm',id,profile,pcm,first),
+  onOrbSttPreview: (cb:(id:string,text:string)=>void) => {
+    const handle = (_event:unknown,id:string,text:string) => cb(id,text);
+    ipcRenderer.on('orb:stt-preview',handle);
+    return () => { ipcRenderer.removeListener('orb:stt-preview',handle); };
+  },
   transcribeAudio: (
     buffer: ArrayBuffer,
     mode: 'active' | 'ambient' = 'active',
-    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }
+    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?:string }
   ): Promise<{
     success: boolean;
     text?: string;
@@ -496,6 +519,7 @@ const electronAPI = {
 
   // Persistência Centralizada de Memória (Etapa 4.4 - D6)
   memoryLoad: (): Promise<any> => ipcRenderer.invoke('memory:load'),
+  memoryReceipt: (status: string) => ipcRenderer.send('memory:receipt', status),
   memorySave: (data: any): Promise<any> => ipcRenderer.invoke('memory:save', data),
 
   // Biometria Vocal (Etapa 5.5 / Etapa 14)

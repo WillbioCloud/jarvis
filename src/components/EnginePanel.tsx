@@ -2,6 +2,12 @@ import { Trash2, Pencil, CheckCircle2, CircleAlert, LoaderCircle, X } from 'luci
 import { useEffect, useRef, useState } from 'react';
 import {
   capabilities,
+  audioLabels,
+  classifyAudio,
+  routerProtocol,
+  routerSocket,
+  isRouter,
+  isInworldStt, isInworldTts, systemVoice,
   connectionId,
   providerName,
   type Engine,
@@ -176,6 +182,7 @@ export function EnginePanel({
   }
   const update = (patch: Partial<Draft>) => setDraft({ ...draft!, ...patch });
   const ci = draft?.provider === 'cheaper';
+  const protocol = draft && routerProtocol(draft);
   const saved = models.find((m) => m.id === draft?.id);
   const connection = catalog.connections?.find((p) => draft && connectionId(p) === connectionId(draft));
   const live = !!choices.realtime;
@@ -207,18 +214,20 @@ export function EnginePanel({
     return system?.[role] || 'Sem modelo';
   }
   function editModel(d: Draft) {
-    setDraft(d);
+    setDraft(classifyAudio(d));
     setStatus('');
   }
   const filtered = models.filter((m) =>
-    [m.name, m.model, providerName(catalog, m), ...m.caps.map((k) => capabilities[k])]
+    [m.name, m.model, providerName(catalog, m), ...m.caps.map((k) => capabilities[k]),
+      ...(m.audio || []).map(k => audioLabels[k]), routerProtocol(m) && 'WebSocket streaming']
       .join(' ')
       .toLowerCase()
       .includes(search.trim().toLowerCase()),
   );
   const renderModel = (m: Engine) => {
+    const pending = routerProtocol(m);
     const provider = catalog.connections?.find((p) => connectionId(p) === connectionId(m));
-    const kinds = [
+    const kinds = pending ? [] : [
       ...m.caps.filter((k) => k !== 'audio' && k !== 'decision'),
       ...(m.audio || []).filter((k) => supports(m, k) || (m.provider === 'cheaper' && k === 'realtime')),
     ];
@@ -273,7 +282,13 @@ export function EnginePanel({
             {(m.model.endsWith(':free') || (m.provider==='cheaper' && supports(m,'realtime'))) ? warning(m) : 'API sujeita a cobrança e limites.'}
           </p>
         )}
-        {m.audio?.includes('realtime') && !supports(m, 'realtime') && (
+        {pending && <p className="text-amber-200">
+          {classifyAudio(m).audio?.map(k => audioLabels[k]).join(' · ')} · WebSocket · streaming · {isInworldStt(m)
+            ? 'Disponível para STT · oferta gratuita anunciada até 31/12/2026, sujeita a acesso e limites.'
+            : isInworldTts(m) ? systemVoice(m.voice) ? 'TTS · pt-BR · '+m.voice : 'Edite o modelo e informe a voz de sistema Inworld para liberar TTS.'
+            : 'integração pendente'}
+        </p>}
+        {!pending && m.audio?.includes('realtime') && !supports(m, 'realtime') && (
           <p>
             {m.provider === 'cheaper'
               ? 'Teste WebSocket por texto · reserva de US$ ' +
@@ -457,7 +472,12 @@ export function EnginePanel({
               className={field}
               readOnly={ci}
               value={draft.model}
-              onChange={(e) => update({ model: e.target.value.trim() })}
+              onChange={(e) => setDraft(classifyAudio({
+                ...draft, model: e.target.value.trim(), audioProtocol: undefined,
+                ...((routerProtocol({...draft,model:e.target.value.trim(),audioProtocol:undefined})==='inworld_tts') !==
+                  (protocol==='inworld_tts') ? {voice:undefined} : {}),
+                ...(protocol ? {caps: ['text'] as Cap[], audio: undefined} : {}),
+              }))}
             />
           </label>
           {ci && draft.audio?.includes('realtime') && (
@@ -512,11 +532,11 @@ export function EnginePanel({
               </label>
             )}
           </details>
-          <p>Para o planejador, marque Texto e Ferramentas. Para APIs de decisão estruturada, marque apenas Decisão.</p>
+          {!protocol && <p>Para o planejador, marque Texto e Ferramentas. Para APIs de decisão estruturada, marque apenas Decisão.</p>}
           {!draft.caps.length && (
             <p className="text-amber-200">Selecione pelo menos uma capacidade para salvar.</p>
           )}
-          <div className="flex flex-wrap gap-3">
+          {!protocol && <div className="flex flex-wrap gap-3">
             {(Object.keys(capabilities) as Cap[]).map((k) => (
               <label key={k}>
                 <input
@@ -530,10 +550,12 @@ export function EnginePanel({
                 {capabilities[k]}
               </label>
             ))}
-          </div>
+          </div>}
           {draft.caps.includes('audio') && (
             <>
-              <div className="flex flex-wrap gap-2">
+              <p className="font-semibold text-white">Modalidade de áudio</p>
+              {protocol ? <p className="text-cyan-200">{draft.audio?.map(k => audioLabels[k]).join(' · ')}</p> :
+              <div className="grid gap-2">
                 {(['stt', 'tts', 'realtime'] as const).map((k) => (
                   <label key={k}>
                     <input
@@ -542,11 +564,31 @@ export function EnginePanel({
                       checked={!!draft.audio?.includes(k)}
                       onChange={() => update({ audio: toggle(draft.audio || [], k) })}
                     />{' '}
-                    {roles[k]}
+                    {ci ? roles[k] : audioLabels[k]}
                   </label>
                 ))}
-              </div>
-              {draft.audio?.includes('tts') && (
+              </div>}
+              {protocol ? (
+                <div className="rounded-lg border border-cyan-400/20 p-2 space-y-1">
+                  <p>Protocolo · WebSocket · {protocol}</p>
+                  <p>Streaming · <code>{routerSocket}</code></p>
+                  <p className="text-amber-200">{isInworldStt(draft)
+                    ? 'Disponível em Por função → STT. Oferta gratuita anunciada até 31/12/2026. Requer acesso pela chave. Sem troca automática para a versão paga.'
+                    : isInworldTts(draft) ? 'TTS · português brasileiro. Oferta gratuita anunciada até 31/12/2026, sujeita a limites. Sem troca automática para a versão paga.'
+                    : 'integração pendente · Pode salvar. Teste e uso ficam indisponíveis. As funções atuais permanecem ativas.'}</p>
+                </div>
+              ) : isRouter(draft) && <p>Protocolo · {draft.audio?.includes('realtime') ? 'Conversa não confirmada neste ID' : 'HTTP · áudio por requisição'}</p>}
+              {isInworldTts(draft) && (
+                <label className="block">
+                  Voz de sistema Inworld · português (Brasil)
+                  <input className={field} value={draft.voice || ''} maxLength={80}
+                    placeholder="voiceId da biblioteca Inworld" onChange={e=>update({voice:e.target.value})}/>
+                  <span className="text-xs text-slate-300">Use o ID de uma voz de sistema do catálogo Inworld.
+                    IDs do Fish Audio e clones não são compatíveis. A disponibilidade depende do provedor.</span>
+                  {!systemVoice(draft.voice) && <p className="text-amber-200">Informe uma voz válida para liberar a seleção em TTS.</p>}
+                </label>
+              )}
+              {!protocol && draft.audio?.includes('tts') && (
                 <label className="block">
                   Voz opcional
                   <input

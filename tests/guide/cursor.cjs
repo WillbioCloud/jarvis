@@ -17,7 +17,7 @@ app
     try {
       const cursor = await takeCursor(exe, controller.signal);
       try {
-        assert.ok(marker());
+        assert.equal(marker(),false);
         const xs = new Set();
         const timer = setInterval(() => xs.add(screen.getCursorScreenPoint().x), 30);
         try {
@@ -26,7 +26,9 @@ app
           clearInterval(timer);
         }
         console.log('cursor positions', xs.size);
-        assert.ok(xs.size >= 4);
+        assert.equal(xs.size,1);
+        await cursor.pulse();
+        assert.deepEqual(screen.dipToScreenPoint(screen.getCursorScreenPoint()),starting);
       } finally {
         await cursor.restore();
       }
@@ -35,7 +37,7 @@ app
       controller.abort();
       await next.restore();
       assert.equal(marker(), false);
-      const crash = spawn(exe, ['cursor'], {
+      const crash = spawn(exe, ['overlay'], {
         windowsHide: true,
         env: { SystemRoot: process.env.SystemRoot, JARVIS_CURSOR_DIR: dir },
       });
@@ -44,13 +46,13 @@ app
         const closed = once(crash, 'exit');
         crash.kill();
         await closed;
-        assert.ok(marker());
+        assert.equal(marker(),false);
         recoverCursor(exe);
         assert.equal(marker(), false);
       } finally {
         crash.kill();
       }
-      console.log('PASS Windows cursor: move, restore, abort, startup recovery');
+      console.log('PASS Windows overlay: no cursor movement, cleanup, abort, crash');
     } finally {
       controller.abort();
       recoverCursor(exe);

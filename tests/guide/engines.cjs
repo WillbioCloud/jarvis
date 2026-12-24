@@ -128,6 +128,46 @@ app
     assert.ok(!(await command({ op: 'assign', choices: {} })).error);
     assert.ok(!(await command({ op: 'remove', id: m.id })).error);
     assert.equal(store.view().models.length, before.catalog.models.length);
+    const click = async text => {
+      const button = `[...document.querySelectorAll('button')].find(b=>b.offsetWidth && !b.disabled && b.textContent.trim()===${JSON.stringify(text)})`;
+      await until('!!' + button);
+      await run(button + '.click()');
+    };
+    await click('Provedores');
+    await until('[...document.querySelectorAll("strong")].some(x=>x.textContent==="OpenRouter")');
+    await run('[...document.querySelectorAll("strong")].find(x=>x.textContent==="OpenRouter").closest("button").click()');
+    const choices = store.view().choices;
+    for (const slug of ['stt-1.5', 'tts-2-flash', 'tts-2']) {
+      await click('Adicionar por ID');
+      await until('document.body.innerText.includes("ID do modelo")');
+      const model = 'inworld/inworld-' + slug + '-realtime:free';
+      await run(`(()=>{
+        const input=[...document.querySelectorAll('label')].find(l=>l.innerText.trim()==='ID do modelo').querySelector('input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(model)});
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      })()`);
+      await until(slug.startsWith('stt') ? 'document.body.innerText.includes("Disponível em Por função")'
+        : 'document.body.innerText.includes("Voz de sistema Inworld")');
+      if(slug.startsWith('tts')) await run(`(()=>{
+        const input=document.querySelector('input[placeholder="voiceId da biblioteca Inworld"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Dennis');
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      })()`);
+      assert(await run('document.body.innerText.includes("wss://openrouter.ai/api/alpha/realtime")'));
+      await click('Salvar');
+      await until('document.body.innerText.includes("Adicionar por ID")');
+      const savedModel = store.view().models.at(-1);
+      assert.equal(savedModel.model, model);
+      assert.deepEqual(savedModel.audio, [slug.slice(0,3)]);
+      assert.deepEqual(store.view().choices, choices);
+      assert.match((await command({op:'test', id:savedModel.id, cap:'text'})).error, /Teste a voz no orbe|apenas durante a escuta/);
+    }
+    await click('Por função');
+    await until('[...document.querySelectorAll("option")].some(o=>!o.disabled && o.textContent.includes("inworld-stt-1.5-realtime:free"))');
+    assert.deepEqual(store.view().choices, choices);
+    for(const slug of ['tts-2','tts-2-flash'])
+      await until(`[...document.querySelectorAll('option')].some(o=>!o.disabled && o.textContent.includes('inworld-${slug}-realtime:free'))`);
+    console.log('PASS · OpenRouter manual streaming registration and incompatible test guard');
     console.log('PASS · React, preload IPC, live role selection, Windows safeStorage roundtrip and deletion');
     win.destroy();
     fs.unlinkSync(path.join(profile, 'engines.json'));

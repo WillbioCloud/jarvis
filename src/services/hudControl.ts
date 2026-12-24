@@ -1,5 +1,6 @@
 import {hybridMemory} from './hybridMemory';
-import {memoryCompressor} from './memoryCompressor';
+import {memoryCompressor, type MemoryCategory, type MemoryAtom} from './memoryCompressor';
+import {memoryInventory, categoryLabels} from './memoryCategories';
 import { vaults } from './vaults';
 import { voiceChoice } from './voiceChoice';
 
@@ -34,8 +35,9 @@ export function observeEngine(kind: keyof typeof observations, vaultId: string, 
   if (value) observations[kind] = { vaultId, value };
 }
 
+export type InventoryQuery = {category:MemoryCategory|'all'; projects:boolean; list:boolean};
 export type HudQuery =
-  | {kind:'memory'; context:boolean; topic?:string;analyze?:boolean;preferences?:boolean;profile?:boolean}
+  | {kind:'memory'; context:boolean; topic?:string;analyze?:boolean;preferences?:boolean;profile?:boolean;verify?:boolean;inventory?:InventoryQuery}
   | { kind: 'panels' | 'appearance' | 'notes' }
   | { kind: 'note'; title: string }
   | { kind: 'engines'; vision: boolean; stt: boolean; tts: boolean };
@@ -49,20 +51,74 @@ const fold=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 function readable(s:string){
   return !!s.trim() && !/\[\[|<action|\b(?:senha|password|segredo|credencial|api[ _-]?key|chave (?:da |de )?api|bearer|token|pin|biometria)\b|(?:nvapi-|sk-|AIza)[a-z0-9_-]{8}/i.test(s);
 }
+function readableAtom(a:MemoryAtom) {
+  return a.c!=='biometria' && a.source!=='biometric' &&
+    readable([a.k,a.title,a.v,...a.tags||[]].join(' ').replace(/_/g,' '));
+}
+
+function inventoryReport(query:InventoryQuery, vaultId:string) {
+  const {atoms,groups}=memoryInventory(memoryCompressor.getAllAtoms(),vaultId);
+  const {category,projects,list}=query;
+  console.info('[Memória] Contagem local · '+category+' · '+(category==='all'?atoms.length:groups.get(category)!.length));
+  if(category==='all') {
+    const counts=[...groups].map(([c,rows])=>categoryLabels[c]+' ('+rows.length+')');
+    return 'Senhor, há '+atoms.length+(atoms.length===1?' registro':' registros')+' na memória deste perfil.\n'+counts.join(', ')+'.';
+  }
+  const rows=groups.get(category)!;
+  const total=rows.length+(rows.length===1?' registro':' registros');
+  let answer='Senhor, há '+total+' na categoria '+categoryLabels[category]+'.';
+  if(!projects && !list) return answer;
+
+  // Uma anotação técnica pode estar em Projetos sem representar outro projeto.
+  const names=new Map<string,string>();
+  for(const a of rows.filter(readableAtom)) {
+    if(projects && a.source!=='project_auditor' && !/^(?:proj|projeto)_/i.test(a.k) &&
+        !/^projeto\s*:/i.test(a.title||'') && !a.tags?.includes('projeto')) continue;
+    const name=(a.title?.trim() || a.k).replace(/^projeto\s*:\s*/i,'');
+    if(name) names.set(projects ? name.toLowerCase() : a.k,name);
+  }
+  if(projects && rows.length) {
+    const identified=names.size ? 'Identifiquei '+names.size+(names.size===1?' projeto':' projetos')+' pelo nome.' :
+      'Não encontrei nomes de projetos que pudesse confirmar.';
+    answer='Senhor, a categoria Projetos contém '+total+'. '+identified;
+  }
+  if(!list || !names.size) return answer;
+  return [answer,...[...names.values()].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true})).map(name=>'• '+name)].join('\n');
+}
+
 async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:string[]){
   const profile=vaults.active;
   if(profile===vaults.guest)return 'A memória pessoal não está disponível no modo visitante, senhor.';
   await memoryCompressor.ready;
   if(profile!==vaults.active || !memoryCompressor.isLoaded)return 'Não consegui conferir a memória deste perfil, senhor.';
+  if(query.inventory) return inventoryReport(query.inventory,profile.vault_id);
   const all=memoryCompressor.getAllAtoms().filter(a=>
     (!a.vault_id||a.vault_id===profile.vault_id)&&(!a.expiresAt||a.expiresAt>Date.now())&&
     (!query.profile || a.c==='perfil') &&
     (!query.preferences || (a.c!=='perfil' && a.c!=='relacoes')) &&
-    (!query.preferences || fold(a.c||'')==='preferencias' || /\b(?:prefiro|prefere|gosto de|gosta de|preferencia)\b/.test(fold(a.v))) &&
-    a.c!=='biometria'&&a.source!=='biometric'&&readable([a.k,a.title,a.v,...a.tags||[]].join(' ').replace(/_/g,' ')));
+    (!query.preferences || a.type === 'behavioral' || a.k === 'lembrar_sempre_importante' ||
+      fold(a.c||'')==='preferencias' || /\b(?:prefiro|prefere|gosto de|gosta de|preferencia)\b/.test(fold(a.v))) &&
+    readableAtom(a));
   const words=fold(query.topic||'').split(/\s+/).filter(w=>w.length>1&&!['de','da','do','minha','meu'].includes(w));
   const matches=(s:string)=>words.every(w=>fold(s).includes(w));
   const exact=all.filter(a=>matches([a.title,a.k,a.v,a.c,...a.tags||[]].join(' '))).sort((a,b)=>b.t-a.t);
+  if (query.verify) {
+    const failure = () => {
+      window.electronAPI?.memoryReceipt?.('missing');
+      return 'Não consegui confirmar esse registro na memória do perfil ativo, senhor.';
+    };
+    if (profile.vault_id !== 'owner') return failure();
+    const disk = await window.electronAPI?.memoryLoad?.().catch(() => undefined);
+    if (profile !== vaults.active || !disk?.success || !Array.isArray(disk.data?.atoms)) return failure();
+    const verified = exact.filter(a => a.source === 'explicit' && disk.data.atoms.some(
+      (row: typeof a) => row.vault_id === profile.vault_id && row.k === a.k && row.v === a.v &&
+        (!row.expiresAt || row.expiresAt > Date.now())));
+    if (!verified.length) return failure();
+    window.electronAPI?.memoryReceipt?.('found');
+    const heading = query.topic ? 'Registros encontrados no arquivo de memória, senhor.' :
+      'Estes são os registros explícitos mais recentes que conferi em disco, senhor.';
+    return [heading, ...verified.slice(0,3).map(a => '• ' + a.k + ' — ' + a.v.slice(0,400))].join('\n');
+  }
   let facts=exact;
   if(words.length&&query.topic&&!query.preferences){
     const ranked=await hybridMemory(all,query.topic,exact);

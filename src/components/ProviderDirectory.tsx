@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ChevronRight, Plus, Search, Check, LoaderCircle } from 'lucide-react';
 import {
   capabilities,
+  audioLabels,
+  isRouter,
+  isInworldStt, isInworldTts,
   connections,
   connectionId,
   defaults,
@@ -128,7 +131,13 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
         setNotice({
           text: 'Catálogo acessível. Alguns são públicos. Para confirmar a chave, teste um modelo salvo.',
         });
-      } else setRows(result.found || []);
+      } else {
+        const found = result.found || [];
+        setRows(found);
+        if (isRouter(draft) && !found.some(m => m.audioProtocol)) {
+          setNotice({ text: 'Nenhum modelo de streaming retornado. O catálogo Realtime depende da chave. Use “Adicionar por ID” para cadastrar um modelo Inworld.' });
+        }
+      }
     } catch {
       setNotice({ error: true, text: 'Falha ao consultar o provedor.' });
     } finally {
@@ -146,6 +155,7 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
       model: row?.id || '',
       caps: row?.caps ?? ['text'],
       audio: row?.audio,
+      audioProtocol: row?.audioProtocol,
       contextWindow: row?.contextWindow,
       maxOutput: row?.maxOutput,
     });
@@ -157,8 +167,9 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
         (!owner || m.owner === owner) &&
         match(filter, m.id, m.name, m.owner) &&
         (!cap ||
-          (cap === 'realtime'
-            ? m.audio?.includes('realtime')
+          (cap === 'streaming' ? !!m.audioProtocol
+            : cap === 'realtime' || cap === 'stt' || cap === 'tts'
+            ? m.audio?.includes(cap)
             : cap === 'unknown'
               ? !m.caps.length
               : m.caps.some((k) => k === cap))),
@@ -400,9 +411,9 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
                 }}
               >
                 <option value="">Todas as capacidades</option>
-                {rows.some((m) => m.audio?.includes('realtime')) && (
-                  <option value="realtime">Tempo real · WebSocket</option>
-                )}
+                {(['stt','tts','realtime'] as const).map(k => rows.some(m => m.audio?.includes(k)) &&
+                  <option key={k} value={k}>{k === 'realtime' && draft.provider === 'cheaper' ? 'Tempo real · WebSocket' : audioLabels[k]}</option>)}
+                {rows.some(m => m.audioProtocol) && <option value="streaming">Streaming · WebSocket</option>}
                 {Object.entries(capabilities).map(([k, n]) => (
                   <option key={k} value={k}>
                     {n}
@@ -423,9 +434,15 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
                   <strong className="text-white font-medium">{m.name}</strong>
                   {m.name !== m.id && <p className="text-slate-400">{m.id}</p>}
                   <p className="text-slate-300 text-[11px]">
-                    {m.audio?.includes('realtime')
-                      ? 'Tempo real · WebSocket · entrada por texto'
+                    {draft.provider === 'cheaper' && m.audio?.includes('realtime')
+                      ? 'Tempo real · WebSocket'
+                      : m.audio?.length
+                      ? m.audio.map(k => audioLabels[k]).join(' · ')
                       : m.caps.map((c) => capabilities[c]).join(' · ') || 'Capacidades não informadas'}
+                    {m.audioProtocol && (isInworldStt({ ...draft, ...m, model:m.id })
+                      ? ' · WebSocket · streaming · disponível para STT'
+                      : isInworldTts({...draft,...m,model:m.id}) ? ' · WebSocket · TTS · configure uma voz Inworld'
+                      : ' · WebSocket · streaming · integração pendente')}
                     {m.contextWindow ? ' · Contexto ' + tokenCount(m.contextWindow) : ''}
                     {m.maxOutput ? ' · Saída ' + tokenCount(m.maxOutput) : ''}
                   </p>

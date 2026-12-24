@@ -74,6 +74,10 @@ pub(super) unsafe fn watch_focus() -> ResultGuide {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Begin {
+        card: usize,
+    },
+    Check,
     List,
     Focus {
         choice: Choice,
@@ -111,7 +115,7 @@ pub(super) unsafe fn serve() -> ResultGuide {
     if !standard(GetCurrentProcessId()) {
         return Err("privilege");
     }
-    let _watch = input::watch_agent()?;
+    input::watch_agent()?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
@@ -120,19 +124,44 @@ pub(super) unsafe fn serve() -> ResultGuide {
             }
         }
     });
+    let mut notified = false;
     let mut observed: Option<(Choice, Frame)> = None;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(185) {
         pump();
-        input::check()?;
+        input::cancelled()?;
+        if !notified && input::interrupted() {
+            notified = true;
+            observed = None;
+            reply(json!({"operatorActive":true}))?;
+        }
         let line = match rx.recv_timeout(Duration::from_millis(12)) {
             Ok(l) => l,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => return Ok(()),
         };
         let req: Request = serde_json::from_str(&line).map_err(|_| "input")?;
+        if let Request::Begin { card } = req {
+            observed = None;
+            let (idle, edits) = input::begin_step(card);
+            if idle {
+                notified = false;
+            }
+            reply(json!({"idle":idle,"edits":edits}))?;
+            continue;
+        }
+        if !matches!(req, Request::List) && input::interrupted() {
+            observed = None;
+            reply(json!({"paused":true}))?;
+            continue;
+        }
+        if matches!(req, Request::Check) {
+            reply(json!({"ok":true}))?;
+            continue;
+        }
         let last = observed.take();
         match req {
+            Request::Begin { .. } | Request::Check => unreachable!(),
             Request::List => {
                 let mut choices = Vec::<Choice>::new();
                 if EnumWindows(Some(collect), (&mut choices as *mut Vec<Choice>) as LPARAM) == 0 {
@@ -148,7 +177,13 @@ pub(super) unsafe fn serve() -> ResultGuide {
                 if !standard(choice.pid) {
                     return Err("privilege");
                 }
-                foreground(&choice, false)?;
+                match foreground(&choice, false) {
+                    Err("paused") => {
+                        reply(json!({"paused":true}))?;
+                        continue;
+                    }
+                    result => result?,
+                }
                 reply(json!({"focused":true}))?;
             }
             Request::Observe { choice, masks } => {
@@ -185,23 +220,36 @@ pub(super) unsafe fn serve() -> ResultGuide {
                     }
                     _ => return Err("point"),
                 };
-                if action == "hover" {
-                    // The cursor worker has already animated the movement. Check the actual
-                    // foreground hit without injecting any button, key or wheel event.
-                    let mut current = POINT::default();
-                    if point.is_none()
+                let result = if action == "text" {
+                    input::type_text(&c, &f, text.as_deref().ok_or("input")?)
+                } else {
+                    input::dispatch(&c, &f, p, &action, key.as_deref())
+                };
+                if result.is_ok() && action == "hover" {
+                    let mut cursor = POINT::default();
+                    if GetCursorPos(&mut cursor) == 0
+                        || [cursor.x, cursor.y] != p
                         || !valid(&c, &f)
                         || !actions::owns(c.hwnd as HWND, p)
-                        || GetCursorPos(&mut current) == 0
-                        || [current.x, current.y] != p
                     {
                         reply(json!({"applied":false}))?;
                         continue;
                     }
-                } else if action == "text" {
-                    input::type_text(&c, &f, text.as_deref().ok_or("input")?)?;
-                } else {
-                    input::dispatch(&c, &f, p, &action, key.as_deref())?;
+                }
+                match result {
+                    Err("paused") => {
+                        reply(json!({"paused":true}))?;
+                        continue;
+                    }
+                    Err("partial-text") => {
+                        reply(json!({"partial":true}))?;
+                        continue;
+                    }
+                    Err("changed") => {
+                        reply(json!({"stale":true}))?;
+                        continue;
+                    }
+                    result => result?,
                 }
                 reply(json!({"applied":true}))?;
             }

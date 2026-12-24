@@ -24,8 +24,10 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { vaults } from '../services/vaults';
+import { memoryInventory } from '../services/memoryCategories';
 import { memoryCompressor, MemoryAtom, MemoryCategory } from '../services/memoryCompressor';
 import { useHudWindow } from './hudWindow';
+import { drawGalaxy, spiralPoint, DISC_HEIGHT } from './spiralGalaxy';
 import {
   GraphNode,
   GraphLink,
@@ -72,6 +74,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
   // Estado estático de nós e arestas + rastreamento de crescimento de novos neurônios
   const graphRef = useRef<{
+    radius: number;
     nodes: GraphNode[];
     links: GraphLink[];
     draggedNode: GraphNode | null;
@@ -82,6 +85,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     nodeGrowthStart: Map<string, number>;
     initialized: boolean;
   }>({
+    radius: 0,
     nodes: [],
     links: [],
     draggedNode: null,
@@ -100,10 +104,12 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     });
   }, []);
 
+  const vaultId = vaults.active.vault_id;
+  const {atoms, groups} = useMemo(() => memoryInventory(memoryCompressor.getAllAtoms(), vaultId), [atomsVersion, vaultId]);
+
   // Constrói layout neural estático, orgânico e sem vibração contínua
   const buildGraphData = useCallback((width: number, height: number) => {
-    const rawAtoms = memoryCompressor.store?.atoms || [];
-    const { nodes, links } = computeStaticNeuralLayout(rawAtoms, width, height, vaults.active.name);
+    const { nodes, links, radius } = computeStaticNeuralLayout(atoms, width, height, vaults.active.name);
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     if (graphRef.current.initialized) {
@@ -117,16 +123,14 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     graphRef.current.initialized = true;
     graphRef.current.nodes = nodes;
     graphRef.current.links = links;
-    // Fit a freshly opened graph and keep its center stable on zoom.
-    const left = Math.min(...nodes.map(n=>n.x))-70;
-    const top = Math.min(...nodes.map(n=>n.y))-28;
-    const w = Math.max(...nodes.map(n=>n.x))+70-left;
-    const h = Math.max(...nodes.map(n=>n.y))+35-top;
-    const scale = Math.min(1,width/w,height/h);
-    const fit = {scale,x:(width-w*scale)/2-left*scale,y:(height-h*scale)/2-top*scale};
+    graphRef.current.radius = radius;
+    graphRef.current.hoveredNode = null;
+    const rightInset = width < 600 ? 64 : 0;
+    const scale = Math.max(1,Math.min((width-rightInset)/2.24, height/(2*DISC_HEIGHT+0.19)))/radius;
+    const fit = {scale,x:width*(1-scale)/2-rightInset/2,y:height*(1-scale)/2};
     transformRef.current = fit;
     setTransform(fit);
-  }, []);
+  }, [atoms]);
 
   // Montagem do Canvas e Loop de Renderização Estática (apenas pulsos sinápticos e crescimento de novos neurônios)
   useEffect(() => {
@@ -138,13 +142,15 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     if (!ctx) return;
 
     let animId: number;
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    // O HUD pode ser um portal em outra janela do Electron.
+    const view = canvas.ownerDocument.defaultView || window;
+    const reduced = view.matchMedia('(prefers-reduced-motion: reduce)');
 
     const handleResize = () => {
       const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       const dpr = canvas.ownerDocument.defaultView?.devicePixelRatio || 1;
-      const key = [rect.width, rect.height, dpr, atomsVersion].join('/');
+      const key = [rect.width, rect.height, dpr, atomsVersion, vaultId].join('/');
       if (layoutSize.current === key) return false;
       layoutSize.current = key;
       canvas.width = rect.width * dpr;
@@ -156,7 +162,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
     let firstFrame = true;
 
-    const GROWTH_DURATION_MS = 180;
+    const GROWTH_DURATION_MS = 460;
 
     const render = () => {
       const rect = canvas.getBoundingClientRect();
@@ -167,7 +173,9 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
 
 
-      const { nodes, links, hoveredNode, nodeGrowthStart } = graphRef.current;
+      const { nodes, links, hoveredNode, nodeGrowthStart, radius:discRadius } = graphRef.current;
+      if (!nodes.length) return;
+      const core = nodes[0];
       const { scale, x: panX, y: panY } = transformRef.current;
 
       const nodeMap = new Map<string, GraphNode>();
@@ -185,22 +193,29 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
             nodeGrowthStart.delete(node.id);
           }
         }
-        const parent = node.parentId ? nodeMap.get(node.parentId) : undefined;
-        const rx = parent && growth < 1 ? parent.x + (node.x - parent.x) * growth : node.x;
-        const ry = parent && growth < 1 ? parent.y + (node.y - parent.y) * growth : node.y;
-        renderPos.set(node.id, { x: rx, y: ry, growth });
+        const orbit = node.orbit;
+        if (orbit && growth<1) {
+          const p = spiralPoint(orbit.arm, orbit.distance*(0.82+0.18*growth), orbit.offset);
+          const end = spiralPoint(orbit.arm, orbit.distance, orbit.offset);
+          renderPos.set(node.id,{x:node.x+(p.x-end.x)*discRadius,y:node.y+(p.y-end.y)*discRadius,growth});
+        } else {
+          renderPos.set(node.id, {x:node.x,y:node.y,growth});
+        }
       }
 
       // --- RENDERIZAÇÃO NEURAL ESTÁTICA ORGÂNICA ---
       ctx.clearRect(0, 0, width, height);
 
       // Fundo opaco do mapa de conexões.
-      ctx.fillStyle = '#0e0e0e';
+      ctx.fillStyle = '#050612';
       ctx.fillRect(0, 0, width, height);
 
       ctx.save();
       ctx.translate(panX, panY);
       ctx.scale(scale, scale);
+      ctx.globalAlpha = activeCategory==='all' && !searchQuery.trim() ? 1 : 0.52;
+      drawGalaxy(ctx, core.x, core.y, discRadius);
+      ctx.globalAlpha = 1;
 
       const startX = -panX / scale - 60;
       const endX = (width - panX) / scale + 60;
@@ -209,6 +224,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
       // Identifica nó ativo no momento (hovered ou selected)
       const activeNode = hoveredNode || selectedNode;
+      const overview = discRadius*scale < 510 && nodes.length > 22;
 
       // Conexões do mapa.
       for (const link of links) {
@@ -231,13 +247,16 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           source.category !== activeCategory &&
           target.category !== activeCategory;
 
+        if (isDimmed && !isConnectedToActive) continue;
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(sp.x,sp.y);
-        ctx.lineTo(tp.x,tp.y);
-        ctx.strokeStyle = isConnectedToActive ? '#c8c6c9' : isDimmed ? '#252425' : '#46464b';
-        ctx.lineWidth = Math.max(0.45 / scale, isConnectedToActive ? 1.5 : 1);
-        if(link.type==='cross') ctx.setLineDash([3,4]);
+        const bend = link.type==='tree' ? 0.18 : -0.08;
+        ctx.quadraticCurveTo((sp.x+tp.x)/2 - (tp.y-sp.y)*bend,(sp.y+tp.y)/2 + (tp.x-sp.x)*bend,tp.x,tp.y);
+        ctx.strokeStyle = isConnectedToActive ? '#e1f4ff' : target.color;
+        ctx.globalAlpha = isConnectedToActive ? 0.76 : overview ? 0.1 : 0.25;
+        ctx.lineWidth = (isConnectedToActive ? 1.25 : 0.7)/scale;
+        if(link.type==='cross') ctx.setLineDash([3/scale,4/scale]);
         ctx.stroke();
         ctx.restore();
       }
@@ -264,21 +283,36 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           (node.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
             (node.sublabel && node.sublabel.toLowerCase().includes(searchQuery.toLowerCase())));
 
-        const opacity = (isDimmed && !isMatchSearch ? 0.22 : 1) * Math.min(1, 0.25 + pos.growth * 0.75);
+        const highlight = isHovered || isSelected || isMatchSearch;
+        const muted = isDimmed || (searchQuery.trim() && !isRoot && !isMatchSearch);
+        const opacity = (muted && !highlight ? 0.18 : 1) * (0.25 + pos.growth * 0.75);
 
         ctx.save();
         ctx.globalAlpha = opacity;
 
-        const highlight = isHovered || isSelected || isMatchSearch;
+        const minSize = isRoot ? 4.5 : isCategory ? 3.4 : nodes.length>150 ? 1.35 : 2.15;
+        const radius = Math.max(minSize, Math.min(node.radius*scale, minSize*1.7)) / scale;
+        const tint = isRoot ? '#ffce91' : node.color;
+        const halo = radius*(highlight ? 6 : 4.6);
+        const glow = ctx.createRadialGradient(nxPos,nyPos,0,nxPos,nyPos,halo);
+        glow.addColorStop(0,tint);
+        glow.addColorStop(1,'transparent');
+        ctx.fillStyle = glow;
+        ctx.globalAlpha = opacity * (highlight ? 1 : 0.64);
+        ctx.fillRect(nxPos-halo,nyPos-halo,halo*2,halo*2);
+        ctx.globalAlpha = opacity;
         ctx.beginPath();
-        const radius = Math.max(node.radius, (isRoot ? 5 : isCategory ? 3 : 1.25) / scale);
         ctx.arc(nxPos, nyPos, radius, 0, Math.PI * 2);
-        ctx.fillStyle = isRoot || highlight ? '#c8c6c9' : isCategory ? '#2b2a2a' : '#201f20';
+        ctx.fillStyle = isRoot || highlight ? '#ffffff' : isCategory ? tint : '#e5eeff';
         ctx.fill();
-        ctx.strokeStyle = isRoot || highlight ? '#e5e2e1' : isCategory ? '#919095' : '#77767b';
-        ctx.lineWidth = Math.max(0.75 / scale, isRoot ? 2 : isCategory ? 1.5 : 1);
-        ctx.stroke();
-        if ((showLabels && scale >= 0.52) || highlight || isRoot || isCategory) {
+        if (isCategory || highlight) {
+          ctx.strokeStyle = highlight ? '#fff' : tint;
+          ctx.lineWidth = 1/scale;
+          ctx.beginPath();
+          ctx.arc(nxPos,nyPos,radius+(highlight ? 4 : 2)/scale,0,Math.PI*2);
+          ctx.stroke();
+        }
+        if (highlight || (showLabels && !muted && (isRoot || isCategory || !overview || activeCategory!=='all'))) {
           labels.push({
             text: node.label.length > 24 && !highlight ? node.label.slice(0,22)+'…' : node.label,
             x: nxPos * scale + panX,
@@ -296,7 +330,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 3;
-      ctx.strokeStyle = '#0e0e0e';
+      ctx.strokeStyle = '#080919';
       for (const {text, x, y, priority, opacity} of labels.sort((a,b) => b.priority - a.priority)) {
         ctx.font = (priority >= 3 ? '600 11px' : '10px') + ' "Instrument Sans Variable", sans-serif';
         const half = Math.min(width - 8, ctx.measureText(text).width) / 2;
@@ -312,28 +346,30 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       ctx.restore();
       if (firstFrame && nodes.length) { firstFrame = false; setLoading(false); }
 
-      if (!reduced.matches && [...renderPos.values()].some(pos=>pos.growth<1)) animId = requestAnimationFrame(render);
+      if (!reduced.matches && [...renderPos.values()].some(pos=>pos.growth<1)) animId = view.requestAnimationFrame(render);
     };
 
     const refresh = () => {
-      cancelAnimationFrame(animId);
-      animId = requestAnimationFrame(render);
+      view.cancelAnimationFrame(animId);
+      animId = view.requestAnimationFrame(render);
     };
     redrawStatic.current = refresh;
     // Render on the next frame even if ResizeObserver hasn't fired yet.
-    animId = requestAnimationFrame(() => { handleResize(); render(); });
-    const observer = new ResizeObserver(() => {
+    animId = view.requestAnimationFrame(() => { handleResize(); render(); });
+    const observer = new view.ResizeObserver(() => {
       if (handleResize()) {
-        cancelAnimationFrame(animId);
+        view.cancelAnimationFrame(animId);
         render();
       }
     });
     observer.observe(canvas);
+    view.addEventListener('resize', handleResize);
     reduced.addEventListener('change', refresh);
 
     return () => {
-      cancelAnimationFrame(animId);
+      view.cancelAnimationFrame(animId);
       observer.disconnect();
+      view.removeEventListener('resize', handleResize);
       reduced.removeEventListener('change', refresh);
       redrawStatic.current = null;
     };
@@ -374,7 +410,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     const world = screenToWorld(screenX, screenY);
 
     const clicked = getNodeAt(world.x, world.y);
-    if (clicked) {
+    if (clicked && clicked.type!=='root') {
       graphRef.current.draggedNode = clicked;
       setSelectedNode(clicked);
       if (clicked.type === 'atom' && clicked.originalAtom) {
@@ -456,10 +492,6 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     setSelectedNode(null);
     setIsDrawerOpen(false);
     setAtomsVersion((v) => v + 1);
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (rect) {
-      buildGraphData(rect.width, rect.height);
-    }
   };
 
   // Abertura do formulário de criação de memória
@@ -506,11 +538,6 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     setFormSuccessMessage('Memória salva no Grafo!');
     setAtomsVersion((v) => v + 1);
 
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (rect) {
-      buildGraphData(rect.width, rect.height);
-    }
-
     setTimeout(() => {
       setFormSuccessMessage('');
       setDrawerMode('inspect');
@@ -523,7 +550,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     }, 700);
   };
 
-  const totalAtoms = memoryCompressor.store.atoms.length;
+  const totalAtoms = atoms.length;
 
   return (
     <div className="memory-map flex-1 flex flex-col relative w-full h-full overflow-hidden select-none">
@@ -537,9 +564,11 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           <button type="button" className="tool-primary" onClick={handleOpenCreateDrawer}><Plus size={16}/>Nova memória</button>
         </div>
         <div className="map-filters">
-          <button aria-pressed={activeCategory==='all'} onClick={()=>setActiveCategory('all')}>Todas</button>
+          <button aria-pressed={activeCategory==='all'} onClick={()=>setActiveCategory('all')}>Todas <span>{totalAtoms}</span></button>
           {(Object.keys(CATEGORY_CONFIG) as MemoryCategory[]).map(cat=>
-            <button key={cat} aria-pressed={activeCategory===cat} onClick={()=>setActiveCategory(cat)}>{CATEGORY_CONFIG[cat].label}</button>)}
+            <button key={cat} aria-pressed={activeCategory===cat} onClick={()=>setActiveCategory(cat)}>
+              {CATEGORY_CONFIG[cat].label} <span>{groups.get(cat)?.length ?? 0}</span>
+            </button>)}
           <button aria-pressed={showLabels} onClick={()=>setShowLabels(!showLabels)}>Rótulos</button>
           <button aria-pressed={showArchInfo} title="Como funciona" onClick={()=>setShowArchInfo(!showArchInfo)}><Info size={14}/></button>
         </div>

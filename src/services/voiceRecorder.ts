@@ -14,6 +14,8 @@ export function tailBlocksToRemove(blocksAfterSpeech: number, sampleRate: number
 }
 
 export interface ContinuousSessionCallbacks {
+  streaming?: () => boolean;
+  onSpeechPcm?: (pcm:ArrayBuffer) => void;
   onVolume?: (volume: number, frequencyBands: number[]) => void;
   onSoundDetected?: (activeDb: number) => void;
   onSpeechStart?: () => void;
@@ -439,6 +441,8 @@ export class VoiceRecorder {
       };
       trace('ready');
       let previewBusy = false;
+      let streamedBlocks = 0;
+      let streamed: ArrayBuffer[] = [];
       let nextPreviewMs = 850;
       let preview = '';
       let soundPulseActive = false;
@@ -448,12 +452,14 @@ export class VoiceRecorder {
       let maxTtsOutputRmsDuringUtterance = 0;
       const MAX_SEGMENT_MS = 30000;
       const MIN_SPEECH_NORMAL_MS = 240;
-      const MIN_SPEECH_SPEAKING_BARGE_MS = 400;
+      const MIN_SPEECH_SPEAKING_BARGE_MS = 240;
       const MIN_SPEECH_THINKING_BARGE_MS = 260;
 
       let lastTickAt = performance.now();
 
       const resetUtteranceBuffers = () => {
+        streamedBlocks = 0;
+        streamed = [];
         utteranceId++;
         preview = '';
         nextPreviewMs = 850;
@@ -506,6 +512,7 @@ export class VoiceRecorder {
           ttsOutputRms: capturedTtsRms,
         });
         const segmentId = utteranceId;
+        const prefix = streamed;
         resetUtteranceBuffers();
         this.preRollBuffers = [];
 
@@ -524,6 +531,17 @@ export class VoiceRecorder {
           return;
         }
         const wavBuffer = downsampleAndEncodeWav(capturedBuffers, activeRate);
+        // The normalizer uses the peak of each batch. Keep the exact PCM sent
+        // during capture in the WAV that goes through the existing speaker check.
+        let pos = 44;
+        for (const part of prefix) {
+          if (pos + part.byteLength > wavBuffer.byteLength) {
+            callbacks.onDiscard?.();
+            return;
+          }
+          new Uint8Array(wavBuffer,pos,part.byteLength).set(new Uint8Array(part));
+          pos += part.byteLength;
+        }
         // Rejeita segmentos muito curtos (< ~0.4s WAV 16kHz = 12844 bytes)
         if (wavBuffer.byteLength < 12800) {
           trace('short_wav', { utteranceId: segmentId });
@@ -756,7 +774,18 @@ export class VoiceRecorder {
           const silenceElapsed = now - lastSpeechAt;
           const totalElapsed = now - utteranceStartAt;
           const maxSilenceForPreview = preview ? 320 : 650;
-          if (callbacks.preview && !previewBusy && totalElapsed >= nextPreviewMs && silenceElapsed < maxSilenceForPreview &&
+          if (callbacks.streaming?.()) {
+            // Include the pre-roll once. Never send the trailing silence removed at flush.
+            if (callbacks.onSpeechPcm && utteranceSpeechMs >= MIN_SPEECH_NORMAL_MS &&
+                (!startedDuringSpeaking || bargeInTriggeredForUtterance) &&
+                (speechBlock - streamedBlocks) * bufferSize >= sampleRate * 0.16 &&
+                (streamedBlocks > 0 || foreground())) {
+              const part = downsampleAndEncodeWav(this.pcmBuffers.slice(streamedBlocks,speechBlock),sampleRate).slice(44);
+              streamedBlocks = speechBlock;
+              streamed.push(part);
+              callbacks.onSpeechPcm(part);
+            }
+          } else if (callbacks.preview && !previewBusy && totalElapsed >= nextPreviewMs && silenceElapsed < maxSilenceForPreview &&
               utteranceSpeechMs >= MIN_SPEECH_NORMAL_MS && (!startedDuringSpeaking || bargeInTriggeredForUtterance)) {
             // A prévia orienta apenas o tempo de pausa desta frase.
             const windowMs = Math.min(3200, totalElapsed + 80);
@@ -771,7 +800,8 @@ export class VoiceRecorder {
               }).catch(() => { /* A confirmação usa o WAV completo. */ }).finally(() => { previewBusy = false; });
             }
           }
-          if (this.pcmBuffers.length >= maxUtteranceBuffers || silenceElapsed >= turnSilenceMs(preview, utteranceSpeechMs) || totalElapsed >= MAX_SEGMENT_MS) {
+          if (this.pcmBuffers.length >= maxUtteranceBuffers || silenceElapsed >= (startedDuringSpeaking && bargeInTriggeredForUtterance
+              ? 380 : turnSilenceMs(preview, utteranceSpeechMs)) || totalElapsed >= MAX_SEGMENT_MS) {
             flushUtterance();
           } else if (utteranceSpeechMs < MIN_SPEECH_NORMAL_MS && silenceElapsed >= 900) {
             trace('brief_noise');
@@ -876,6 +906,10 @@ export const voiceRecorder = new VoiceRecorder();
 
 export function turnSilenceMs(preview: string, utteranceSpeechMs?: number): number {
   const clean = preview.trim().toLowerCase().replace(/[.!?…]+$/, '').trim();
+  // Allow a short pause between the save cue and the dictated fact.
+  if (/\b(?:salv[ae]|guard[ae]|memorize|grave) (?:isso|isto|o seguinte|(?:isso )?na (?:sua |minha )?mem[oó]ria(?: de contexto)?)[,:;]*$/u.test(clean)) {
+    return 2400;
+  }
   if (/(?:[,]$|(?:^|\s)(?:e|ou|mas|que|se|porque|de|do|da|no|na|em|pra|para|com|um|uma|quero|preciso|então)$)/u.test(clean)) {
     return 1450;
   }

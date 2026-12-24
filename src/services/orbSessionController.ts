@@ -1,4 +1,5 @@
 import type { ChatAttachment } from './chatAttachment';
+import { vaults } from './vaults';
 import { voiceRecorder, type ContinuousSessionCallbacks } from './voiceRecorder';
 import { wakeWordService } from './wakeWordService';
 import { jarvisStreamService, type StreamCallbacks, type AgentStep } from './geminiStream';
@@ -9,6 +10,20 @@ import {
   type OrbGateStats,
   type VoiceSegmentMetrics,
 } from './orbAudioGate';
+
+// Never display the raw network error, request body or provider credentials.
+function transcriptionHint(message:string) {
+  const code=message.match(/HTTP (\d{3})/)?.[1];
+  if (code==='429') return 'STT · limite atingido (429). Tente mais tarde.';
+  if (code==='402') return 'STT · cota indisponível (402). Confira o plano.';
+  if (code==='401' || code==='403' || /chave/i.test(message))
+    return 'STT · confira a chave e o acesso no OpenRouter.';
+  if (code) return 'STT indisponível · HTTP '+code+'. Tente outro STT.';
+  if (/conexão|prazo|esgotado/i.test(message)) return 'STT sem conexão. Confira a rede.';
+  if (/perfil ou áudio/i.test(message)) return 'STT · perfil ou áudio mudou. Repita o pedido.';
+  if (/recusou/i.test(message)) return 'STT recusado. Confira o modelo e a cota.';
+  return 'Falha na transcrição. Tente outro STT em Modelos.';
+}
 
 export type OrbSessionPhase =
   | 'off'
@@ -26,6 +41,7 @@ export interface OrbSessionSnapshot {
   sessionGeneration: number;
   micVolume: number;
   transcript: string;
+  partialId?: string;
   statusHint: string | null;
   interruptionStopLatencyMs: number | null;
 }
@@ -47,6 +63,7 @@ export interface OrbSessionControllerDeps {
     readonly isTurnInFlight?: boolean;
     getCurrentQuery: () => string;
     getOutputLevel?: () => number;
+    checkOverlap?: (blob:Blob,metrics:VoiceSegmentMetrics,streamId?:string)=>Promise<string>;
     registerInterruption: () => void;
     readonly awaitingDesktopApproval?:boolean;
     stopCurrent: () => void;
@@ -62,6 +79,8 @@ export interface OrbSessionControllerDeps {
         wasBargeIn?: boolean;
         speechEnd?: number;
         metrics?: VoiceSegmentMetrics;
+        streamId?: string;
+        diagnosticId?: string;
       }
     ) => Promise<void>;
   };
@@ -106,6 +125,11 @@ export class OrbSessionController {
   private isOrbModeActive = true;
 
   private readonly recorder: NonNullable<OrbSessionControllerDeps['recorder']>;
+  private releasePreview?: () => void;
+  private streamId?: string;
+  private previewId?: string;
+  private diagnosticId?: string;
+  private speechEpoch = 0;
   private readonly wakeWord: NonNullable<OrbSessionControllerDeps['wakeWord']>;
   private readonly streamService: NonNullable<OrbSessionControllerDeps['streamService']>;
   private readonly audioGate: typeof orbAudioGate;
@@ -159,6 +183,7 @@ export class OrbSessionController {
   private updateSnapshot(patch: Partial<OrbSessionSnapshot>) {
     let changed = false;
     const next: OrbSessionSnapshot = { ...this.snapshot, ...patch };
+    if (patch.transcript !== undefined && !patch.partialId) next.partialId = undefined;
     for (const k of Object.keys(next) as Array<keyof OrbSessionSnapshot>) {
       if (next[k] !== this.snapshot[k]) {
         changed = true;
@@ -248,7 +273,31 @@ export class OrbSessionController {
     }
 
     const p = (async () => {
+      const api = typeof window === 'undefined' ? undefined : window.electronAPI;
+      let profile = vaults.active.vault_id;
+      let streamingStt = false;
+      let previewTimer: ReturnType<typeof setTimeout> | undefined;
+      const unsubscribe = vaults.subscribe(() => {
+        if (!this.isGenValid(myGen) || profile === vaults.active.vault_id) return;
+        this.speechEpoch++;
+        if (streamingStt) this.stopSession();
+        else profile = vaults.active.vault_id;
+      });
+      const unlisten = api?.onOrbSttPreview?.((id,text) => {
+        if (this.isGenValid(myGen) && id === this.previewId && profile === vaults.active.vault_id &&
+            (this.phase === 'capturing_speech' || this.phase === 'transcribing'))
+          this.updateSnapshot({transcript:text,partialId:id});
+      });
+      this.releasePreview = () => { clearTimeout(previewTimer); unsubscribe(); unlisten?.(); };
+      let first = true;
+      let overlapping=false;
       const started = await this.recorder.startContinuousSession({
+        streaming: () => !!this.streamId && this.isGenValid(myGen) && !this.streamService.awaitingDesktopApproval,
+        onSpeechPcm: pcm => {
+          if (!this.streamId || !this.isGenValid(myGen) || profile !== vaults.active.vault_id) return;
+          api?.orbSttPcm?.(this.streamId,profile,pcm,first);
+          first = false;
+        },
         onVolume: (vol) => {
           if (!this.isGenValid(myGen)) return;
           this.updateSnapshot({ micVolume: vol });
@@ -282,7 +331,25 @@ export class OrbSessionController {
         },
         onSpeechStart: () => {
           if (!this.isGenValid(myGen)) return;
+          const id = this.diagnosticId ??= crypto.randomUUID();
+          api?.orbTrace?.(id,'fala.inicio');
+          const epoch = ++this.speechEpoch;
+          if (api?.orbSttPcm && !this.streamId && !this.streamService.awaitingDesktopApproval) {
+            void api.voicePreferences?.().then(settings => {
+              if (epoch !== this.speechEpoch || !this.isGenValid(myGen)) return;
+              streamingStt = !!settings.streamingStt && !settings.live;
+              if (!streamingStt || this.streamService.awaitingDesktopApproval) return;
+              this.previewId = this.streamId = id;
+              first = true;
+              clearTimeout(previewTimer);
+              previewTimer = setTimeout(() => {
+                if (this.isGenValid(myGen) && this.streamId === id && !this.snapshot.partialId &&
+                    this.phase === 'capturing_speech') this.updateSnapshot({statusHint:'Sem prévia até agora'});
+              }, 1500);
+            }).catch(() => {});
+          }
           this.audioGate.recordDiagnostic('speech_start', { outcome: 'capturing' });
+          if (overlapping) return;
           if (
             this.snapshot.phase === 'awaiting_speech' ||
             this.snapshot.phase === 'thinking' ||
@@ -293,9 +360,8 @@ export class OrbSessionController {
         },
         onBargeInConfirmed: () => {
           if (!this.isGenValid(myGen)) return;
-          this.audioGate.recordDiagnostic('barge_in_confirmed', { outcome: 'accepted' });
-          this.audioGate.recordBargeIn(true);
-          this.interruptCurrentTurn();
+          // Acoustic evidence alone cannot cancel the playing answer.
+          overlapping=true;
         },
         onBargeInRejected: (activeDb, snrOverAmbientDb) => {
           if (!this.isGenValid(myGen)) return;
@@ -332,9 +398,15 @@ export class OrbSessionController {
           }
           return txt;
         },
-        // A prévia só auxilia a detecção do fim da frase. A legenda aguarda o filtro pós-STT.
+        // Local previews guide pause detection. Streaming captions are display-only.
         onDiscard: () => {
+          overlapping=false;
           if (this.isGenValid(myGen)) {
+            if (this.diagnosticId) api?.orbTrace?.(this.diagnosticId,'turno.cancelado');
+            this.diagnosticId = this.previewId = undefined;
+            this.speechEpoch++;
+            if (this.streamId) api?.cancelOrbStt?.();
+            this.streamId = undefined;
             this.audioGate.recordDiagnostic('vad_discard', { outcome: 'discarded' });
             if (this.phase === 'capturing_speech') {
               this.updateSnapshot({ phase: 'awaiting_speech', transcript: '' });
@@ -343,13 +415,23 @@ export class OrbSessionController {
         },
         onSegmentReady: (wavBlob, durationMs, isBargeIn, speechEnd, metrics) => {
           if (!this.isGenValid(myGen)) return;
+          overlapping=false;
           this.audioGate.recordDiagnostic('segment_ready', {
             speechMs: durationMs,
             audioMs: Math.max(0, Math.round((wavBlob.size - 44) / 32)),
             activeDb: metrics?.activeDb,
             snrOverAmbientDb: metrics?.snrOverAmbientDb,
           });
-          void this.handleCapturedVoiceSegment(wavBlob, isBargeIn, myGen, speechEnd, metrics);
+          this.speechEpoch++;
+          const streamId = first ? undefined : this.streamId;
+          const traceId = this.diagnosticId;
+          if (traceId) {
+            api?.orbTrace?.(traceId,'fala.fim',String(speechEnd ? Math.max(0,performance.now()-speechEnd) : 0));
+            if (streamingStt && !streamId) api?.orbTrace?.(traceId,'stt.sem_stream');
+          }
+          this.diagnosticId = undefined;
+          this.streamId = undefined;
+          void this.handleCapturedVoiceSegment(wavBlob, isBargeIn, myGen, speechEnd, metrics, streamId, traceId);
         },
         onError: (err) => {
           if (this.snapshot.sessionGeneration !== myGen) return;
@@ -404,6 +486,12 @@ export class OrbSessionController {
   }
 
   public stopSession(): void {
+    if (this.diagnosticId && typeof window !== 'undefined') window.electronAPI?.orbTrace?.(this.diagnosticId,'turno.cancelado');
+    this.diagnosticId = this.previewId = undefined;
+    this.releasePreview?.();
+    this.releasePreview = undefined;
+    this.speechEpoch++;
+    this.streamId = undefined;
     const nextGen = this.snapshot.sessionGeneration + 1;
     if (this.hintTimer) {
       clearTimeout(this.hintTimer);
@@ -451,6 +539,7 @@ export class OrbSessionController {
 
   public interruptCurrentTurn(): number {
     if(this.streamService.awaitingDesktopApproval)return 0;
+    this.speechEpoch++;
     const t0 = performance.now();
     if (typeof window !== 'undefined') window.electronAPI?.cancelOrbStt?.();
     const busy =
@@ -481,6 +570,7 @@ export class OrbSessionController {
   public async submitText(rawText: string, attachment?: ChatAttachment, hud?: StreamCallbacks): Promise<void> {
     const query = (rawText || '').trim();
     if (!query) return;
+    this.speechEpoch++;
 
     const myGen = this.snapshot.sessionGeneration;
     if (typeof window !== 'undefined') window.electronAPI?.cancelOrbStt?.();
@@ -600,12 +690,21 @@ export class OrbSessionController {
     myGen: number,
     speechEnd?: number,
     metrics?: VoiceSegmentMetrics,
+    streamId?: string,
+    diagnosticId?: string,
   ): Promise<void> {
     if (!this.isGenValid(myGen)) return;
+    const mark = (stage:string, value?:string) => {
+      if (diagnosticId && typeof window !== 'undefined') window.electronAPI?.orbTrace?.(diagnosticId,stage,value);
+    };
 
     // Separa detecção de som/fala de aceitação como pedido: descarta fundo/TV e eco antes de iniciar turno ou STT
     const preGate = this.audioGate.evaluatePreStt(metrics, wasBargeIn);
+    if (streamId && (!preGate.acceptForStt || this.streamService.awaitingDesktopApproval))
+      window.electronAPI?.cancelOrbStt?.();
     if (!preGate.acceptForStt) {
+      if (metrics?.startedDuringTts) mark('interrupcao.continuar','ruido');
+      mark('turno.cancelado');
       if (this.snapshot.phase === 'capturing_speech') {
         this.updateSnapshot({ phase: 'awaiting_speech', transcript: '' });
       }
@@ -615,6 +714,23 @@ export class OrbSessionController {
     if(this.streamService.awaitingDesktopApproval){
       await this.streamService.streamAudioQuery(wavBlob,{}, {text:'',manualSession:true});
       return;
+    }
+    if (wasBargeIn && metrics) {
+      const turn=this.streamService.turnNumber;
+      const decision=await this.streamService.checkOverlap?.(wavBlob,metrics,streamId)
+        .catch(()=>'sem_final') ?? 'incerta';
+      if (!this.isGenValid(myGen) || turn!==this.streamService.turnNumber || this.streamService.awaitingDesktopApproval) return;
+      const stop=['ordem','incisiva','repetida'].includes(decision);
+      mark(stop?'interrupcao.parar':'interrupcao.continuar',decision);
+      this.audioGate.recordBargeIn(stop);
+      this.audioGate.recordDiagnostic(stop?'barge_in_confirmed':'barge_in_rejected',
+        {outcome:stop?'accepted':'rejected',reason:decision});
+      if (!stop) return;
+      this.interruptCurrentTurn();
+      if (decision==='ordem') {
+        this.updateSnapshot({phase:'awaiting_speech',statusHint:null,transcript:''});
+        return;
+      }
     }
     // Caso um turno anterior ainda não tenha sido interrompido pelo pré-gatilho de barge-in, registra agora
     if (
@@ -642,6 +758,7 @@ export class OrbSessionController {
       this.isGenValid(myGen) &&
       this.streamService.turnNumber === activeTurnId;
 
+    let hasTranscript=false;
     const finalAudioMs = Math.max(0, Math.round((wavBlob.size - 44) / 32));
     const finalEnteredAt = performance.now();
     this.audioGate.recordDiagnostic('whisper_enter', { kind: 'final', audioMs: finalAudioMs });
@@ -652,6 +769,9 @@ export class OrbSessionController {
         {
           onTranscriptDetected: transcript => {
             if (!isTurnValid()) return;
+            if (this.previewId === streamId) this.previewId = undefined;
+            hasTranscript=true;
+            mark('usuario.final',transcript);
             this.audioGate.recordDiagnostic('whisper_deliver', {
               kind: 'final',
               outcome: 'decoded',
@@ -690,6 +810,7 @@ export class OrbSessionController {
           },
           onAudioStart: () => {
             if (!isTurnValid()) return;
+            mark('audio.primeira_reproducao');
             audioStarted = true;
             this.updateSnapshot({ phase: 'speaking', statusHint: null });
           },
@@ -706,6 +827,7 @@ export class OrbSessionController {
             turnCompleted = true;
             const resolvedQuery = (userQuery || this.streamService.getCurrentQuery() || '').trim();
             const trimmed = (finalText || '').trim();
+            if (trimmed) mark('jarvis.final',trimmed);
             if (this.snapshot.statusHint === 'Verificando…') {
               this.updateSnapshot({ statusHint: null });
             }
@@ -723,6 +845,7 @@ export class OrbSessionController {
           },
           onError: (err) => {
             if (!isTurnValid()) return;
+            mark('turno.erro');
             turnCompleted = true;
             const msg = typeof err === 'string' ? err : err?.message || 'Transcrição indisponível.';
             const isLocalWhisperErr = /whisper local indispon[ií]vel|nenhum [aá]udio foi enviado|timeout/i.test(msg);
@@ -732,7 +855,10 @@ export class OrbSessionController {
               audioMs: finalAudioMs,
               durationMs: Math.round(performance.now() - finalEnteredAt),
             });
-            if (isLocalWhisperErr) {
+            if (streamId && !hasTranscript) {
+              this.previewId=undefined;
+              this.setTemporaryHint(transcriptionHint(msg),10000);
+            } else if (isLocalWhisperErr) {
               this.setTemporaryHint('Whisper local indisponível — digite aqui.', 8000);
             } else if (this.snapshot.statusHint === 'Verificando…') {
               this.updateSnapshot({ statusHint: null });
@@ -746,6 +872,8 @@ export class OrbSessionController {
           manualSession: true,
           localOnly: true,
           wasBargeIn,
+          streamId,
+          diagnosticId,
           speechEnd,
           metrics,
         }

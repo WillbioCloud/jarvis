@@ -9,7 +9,9 @@ import { attachHudWindow, portalPreferences, registerHudShortcut } from './hudWi
 import { complete as engineComplete, previousChat } from './engines/completion';
 import { traceVoiceProfile } from './engines/log';
 import { registerEngines } from './engines/runtime';
+import { isInworldStt } from './engines/schema';
 import { errorText as engineError } from './engines/catalog';
+import { isInworldTts } from './engines/schema';
 import { voicePreferences, speakerChecks, sttLabels } from './voicePreferences';
 import { app, dialog, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, session, screen, Notification, powerSaveBlocker, shell, safeStorage } from 'electron';
 import path from 'path';
@@ -460,7 +462,7 @@ function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
   if (mode === 'hud') {
     if (currentMode === 'stage') applyWindowMode('orb');
     if (!mainWindow.isVisible()) mainWindow.showInactive();
-    mainWindow.setAlwaysOnTop(!getHudWindow()?.isVisible() || !!getHudWindow()?.isMinimized());
+    mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.webContents.send('set-mode', 'hud');
     return;
   }
@@ -511,7 +513,7 @@ function applyWindowMode(mode: 'hud' | 'orb' | 'stage') {
     // Conforme AGENTS.md Regra 4: manter setIgnoreMouseEvents(false) ativo no modo Orbe (sem polling)
     mainWindow.setIgnoreMouseEvents(false);
   }
-  mainWindow.setAlwaysOnTop(!getHudWindow()?.isVisible() || !!getHudWindow()?.isMinimized());
+  mainWindow.setAlwaysOnTop(true, mode === 'orb' ? 'screen-saver' : 'floating');
   mainWindow.show();
   if (mode !== 'stage') {
     mainWindow.focus();
@@ -586,6 +588,8 @@ function setupIPC() {
     const base = voice.read();
     return {...base, stt: choices.stt==='builtin' ? 'local' as const : choices.stt==='groq'||choices.stt==='cloudflare'?choices.stt as 'groq'|'cloudflare':base.stt,
       tts: choices.tts==='builtin' ? 'pocket' as const : choices.tts==='profiles'?'profiles' as const:base.tts,
+      streamingTts: isInworldTts(engines.store.selected('tts')),
+      streamingStt: isInworldStt(engines.store.selected('stt')),
       engineStt: !!engines.store.selected('stt'), live: !!engines.store.selected('realtime')};
   };
   const voice = voicePreferences(app.getPath('userData'));
@@ -1522,7 +1526,7 @@ function setupIPC() {
     const result = await localStt.transcribeBuffer(buffer, { orb: true, partial: true });
     return result.success ? result.text || '' : '';
   });
-  const transcribeTurn = async (arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active', hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean }) => {
+  const transcribeTurn = async (arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active', hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?: string }) => {
     const tTotalStart = Date.now();
     try {
       if (!arrayBuffer || arrayBuffer.byteLength < 500) {
@@ -1542,6 +1546,8 @@ function setupIPC() {
 
       const preferences = voiceSettings();
       const customStt = mode==='active' && !hints?.localOnly && engines.store.selected('stt');
+      if (hints?.streamId && (!customStt || !isInworldStt(customStt)))
+        return {success:false,error:'A seleção de transcrição mudou durante a fala.'};
       const selected = mode === 'active' ? (hints?.localOnly ? 'local' : preferences.stt) : undefined;
       const isLocalOnlySession = selected === 'local' || Boolean(hints?.localOnly);
       const { skipSpeakerAuth, passiveSpeakerCheck } = speakerChecks(preferences.requireBiometrics, hints);
@@ -1595,7 +1601,7 @@ function setupIPC() {
 
       if (customStt) {
         try {
-          const text = await engines.stt(arrayBuffer);
+          const text = await engines.stt(arrayBuffer, hints?.id, hints?.streamId);
           return {success:true,text,provider:customStt.name,latencyMs:Date.now()-tTotalStart,
             speakerVerification:formatSpeakerPayload(speakerVerification)};
         } catch (err) {return {success:false,error:engineError(err)};}
@@ -1699,7 +1705,7 @@ function setupIPC() {
     if(!auth.ownerEnrolled || !auth.verified || auth.role!=='owner')return {owner:false,text:''};
     const result=await transcribeTurn(wav,'active',{id:'owner',words:[],localOnly,skipSpeakerAuth:true});
     return {owner:true,text:result.success && 'text' in result ? result.text || '' : ''};
-  });
+  },engines.diagnostics);
 
   // Gestão Autônoma do Ciclo de Memória de 30 Dias
   ipcMain.handle('memory:get-status', () => {
@@ -1748,6 +1754,19 @@ function setupIPC() {
 
   ipcMain.handle('memory:save', (_e, data: any) => {
     return saveMemoryToDisk(data, app.getPath('userData'));
+  });
+  ipcMain.on('memory:receipt', (event, status: unknown) => {
+    if (event.senderFrame !== mainWindow?.webContents.mainFrame) return;
+    switch (status) {
+      case 'verified': console.info('[Memória] ✅ Gravação confirmada por releitura de jarvis_memory.json'); break;
+      case 'failed': console.warn('[Memória] ❌ Gravação não confirmada em jarvis_memory.json'); break;
+      case 'missing': console.warn('[Memória] ⚠️ Registro não confirmado na consulta em disco'); break;
+      case 'found': console.info('[Memória] ✅ Registro conferido em jarvis_memory.json'); break;
+      case 'clarify': console.info('[Memória] ⚠️ Gravação não iniciada. Conteúdo não identificado'); break;
+      case 'too-long': console.info('[Memória] ⚠️ Gravação não iniciada. Limite de 400 caracteres excedido'); break;
+      case 'restricted': console.info('[Memória] ⚠️ Gravação não iniciada. Dados restritos ou marca de ferramenta'); break;
+      case 'denied': console.warn('[Memória] ⚠️ Gravação não autorizada neste perfil'); break;
+    }
   });
 
   // Biometria Vocal (Etapa 5.5 / Etapa 14)

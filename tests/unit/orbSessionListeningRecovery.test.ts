@@ -113,6 +113,7 @@ async function run() {
       this.isTurnInFlight = false;
       visualizerOutputLevel = 0;
     },
+    async checkOverlap() {return 'incisiva'},
     registerInterruption() {
       interruptedCount += 1;
       this.stopCurrent();
@@ -280,9 +281,10 @@ async function run() {
     assert.equal(ctrl.phase, 'speaking');
     stationary = false;
     await advance(14, 0.14, true); // 560ms de fala de primeiro plano interrompendo TTS
-    assert.equal(interruptedCount, 1, 'Barge-in deve interromper TTS mesmo com getOutputLevel() alto');
-    assert.equal(ctrl.phase, 'capturing_speech');
+    assert.equal(interruptedCount, 0, 'O VAD sozinho não interrompe');
+    assert.equal(ctrl.phase, 'speaking');
     await advance(28, 0);
+    assert.equal(interruptedCount, 1, 'Barge-in confirmado interrompe TTS mesmo com getOutputLevel() alto');
     assert.equal(completedQueries.length, 3, 'Turno de barge-in deve ser transcrito e aceito');
     console.log('  ✅ [PASS] Interrupção de TTS (barge-in) corta áudio e transcreve turno seguinte');
 

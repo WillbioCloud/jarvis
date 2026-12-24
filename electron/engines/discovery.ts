@@ -1,6 +1,6 @@
 import { EngineCatalog, EngineError, parseConnection } from './catalog';
 import { fetchCheaperModels } from './cheaper';
-import { cheaperLive, type ConnectionDraft, type Discovery, type Cap, type Provider } from './schema';
+import { cheaperLive, isRouter, routerProtocol, type ConnectionDraft, type Discovery, type Cap, type Provider } from './schema';
 
 function label(x: unknown) {
   return typeof x === 'string'
@@ -44,6 +44,35 @@ function model(p: Provider, row: Record<string, any>): Discovery | undefined {
   };
 }
 
+function routerAudio(row: Record<string, any>, item: Discovery, source: 'all'|'stt'|'tts'|'ws') {
+  const has = (values: any, type: string) =>
+    Array.isArray(values) && values.some(v => (v?.type ?? v) === type);
+  const input = row.architecture?.input_modalities ?? row.input_modalities;
+  const output = row.architecture?.output_modalities ?? row.output_modalities;
+  const known = routerProtocol({provider:'openai',base:'https://openrouter.ai/api/v1',model:item.id});
+  const schema = Array.isArray(row.endpoints) && row.endpoints.find((e:any) =>
+    ['inworld_stt','inworld_tts'].includes(e?.event_schema))?.event_schema;
+  const protocol = known || (source === 'ws' ? schema || 'openrouter_realtime' : undefined);
+  let direction: 'stt'|'tts'|'realtime'|undefined;
+  if (protocol === 'inworld_stt') direction = 'stt';
+  else if (protocol === 'inworld_tts') direction = 'tts';
+  else if (source === 'stt' || source === 'tts') direction = source;
+  else if (has(output,'transcription')) direction = 'stt';
+  else if (has(output,'speech')) direction = 'tts';
+  else if (source === 'ws') {
+    if (has(input,'audio') && has(output,'audio')) direction = 'realtime';
+    else if (has(input,'audio') && has(output,'text')) direction = 'stt';
+    else if (has(input,'text') && has(output,'audio')) direction = 'tts';
+    else return undefined;
+  }
+  if (direction) {
+    item.caps = ['audio'];
+    item.audio = [direction];
+    item.audioProtocol = protocol;
+  }
+  return item;
+}
+
 export async function discover(store: EngineCatalog, d: ConnectionDraft, checkOnly = false): Promise<Discovery[]> {
   const p = parseConnection(d);
   const key = await store.connectionKey(d);
@@ -69,6 +98,15 @@ export async function discover(store: EngineCatalog, d: ConnectionDraft, checkOn
     const signal = AbortSignal.timeout(20000);
     const url = new URL(p.base + (p.provider === 'ollama' ? '/api/tags' : '/models'));
     const found = new Map<string, Discovery>();
+    const router = isRouter(p);
+    if (router) url.searchParams.set('output_modalities', 'all');
+    const add = (row: any, source: 'all'|'stt'|'tts'|'ws') => {
+      if (!row || typeof row !== 'object') return;
+      const m = model(p.provider, row);
+      if (!m || (key && [m.id,m.name,m.owner].some(s => s?.includes(key)))) return;
+      const item = router ? routerAudio(row, m, source) : m;
+      if (item) found.set(item.id, item);
+    };
     const pages = new Set<string>();
     if (gemini) url.searchParams.set('pageSize', checkOnly ? '1' : '100');
     while (true) {
@@ -88,17 +126,32 @@ export async function discover(store: EngineCatalog, d: ConnectionDraft, checkOn
       const rows = gemini || p.provider === 'ollama' ? body?.models : body?.data;
       if (!Array.isArray(rows))
         throw new EngineError('Formato de catálogo incompatível. Confira a URL e o protocolo.');
-      for (const row of rows) {
-        if (!row || typeof row !== 'object') continue;
-        const m = model(p.provider, row);
-        if (m && (!key || ![m.id, m.name, m.owner].some((s) => s?.includes(key)))) found.set(m.id, m);
-      }
+      for (const row of rows) add(row, 'all');
       const token = gemini && body.nextPageToken;
       if (checkOnly || !token) break;
       if (typeof token !== 'string' || pages.has(token) || pages.size >= 100)
         throw new EngineError('Paginação inválida no catálogo.');
       pages.add(token);
       url.searchParams.set('pageToken', token);
+    }
+    if (router && !checkOnly) {
+      const catalogs = [
+        ['stt', '/api/v1/audio/transcriptions/models'],
+        ['tts', '/api/v1/audio/speech/models'],
+        ['ws', '/api/alpha/realtime/models'],
+      ] as const;
+      // Alpha access varies by key. Keep the public results on partial failures.
+      const lists = await Promise.allSettled(catalogs.map(async ([,path]) => {
+        const res = await fetch(new URL(path, url).href, {method:'GET', headers, signal, redirect:'error'});
+        if (!res.ok) throw Error();
+        const data = (await res.json())?.data;
+        if (!Array.isArray(data)) throw Error();
+        return data;
+      }));
+      lists.forEach((list,i) => {
+        if (list.status === 'fulfilled') for (const row of list.value) add(row, catalogs[i][0]);
+        else console.warn('[OpenRouter] Catálogo de áudio indisponível', catalogs[i][0]);
+      });
     }
     return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
   } catch (e) {

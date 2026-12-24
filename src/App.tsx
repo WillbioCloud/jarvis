@@ -4,7 +4,7 @@ import { useHudDictation } from './components/useHudDictation';
 import { readAttachment, type ChatAttachment } from './services/chatAttachment';
 import { memoryCompressor as startupMemory } from './services/memoryCompressor';
 import { vaults } from './services/vaults';
-import { decision, routes } from './services/memoryFirst';
+import { decision, routes, startupGreeting } from './services/memoryFirst';
 import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import {
   Terminal, X, Cpu, Square, CheckCircle2,
@@ -1181,10 +1181,9 @@ export default function App() {
           return;
         }
         if (vaults.active.vault_id !== 'owner') return;
-        const key = 'lembrar_sempre_importante';
-        const rule = startupMemory.store.atoms.find(a=>a.k===key)?.v.trim();
-        if (!rule || rule === 'Saudar e resumir lembretes, compromissos e mensagens importantes já salvas durante a ausência.' ||
-            /^(off|desativado|não saudar|silêncio)$/i.test(rule)) return;
+        const profile = vaults.active;
+        const rule = startupGreeting();
+        if (!rule) return;
         let greetingExtra = '';
         try {
           const agenda = /agenda|compromisso/i.test(rule), reminders = /lembrete/i.test(rule);
@@ -1212,10 +1211,10 @@ export default function App() {
           }
         } catch {}
 
-        if (vaults.active.vault_id !== 'owner') return;
+        if (vaults.active !== profile || startupGreeting() !== rule) return;
         await handleSubmit(
           `[SISTEMA: INÍCIO DE SESSÃO] ` +
-          'Preferência de início: '+rule+'. '+
+          'Aplique a preferência de saudação do perfil apenas nesta abertura. '+
           (/agenda|compromisso|lembrete/i.test(rule) ? greetingExtra : '') +
           ' Use somente dados já fornecidos. Não execute ferramentas nem consulte serviços externos. Não invente mensagens. Seja breve.'
         );
@@ -1445,7 +1444,9 @@ export default function App() {
               inputRef={orbInputRef}
               sessionActive={orbSession.sessionActive}
               transcript={orbSession.transcript}
+              partialId={orbSession.partialId}
               opening={orbSession.phase === 'opening'}
+              capturingSpeech={orbSession.phase === 'capturing_speech'}
               operationalState={assistantState}
               statusHint={orbSession.statusHint}
               onToggleSession={() => {

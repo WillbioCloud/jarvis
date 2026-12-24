@@ -544,8 +544,8 @@ async function ipcContract() {
     child.execFile = (_file: string, _args: string[], _opts: unknown, cb: Function) =>
       cb(null, JSON.stringify([choice]));
     child.spawn = (_file: string, args: string[], opts: any) => {
-      if (args[0] === 'cursor') {
-        assert.deepEqual(args, ['cursor']);
+      if (args[0] === 'overlay') {
+        assert.deepEqual(args, ['overlay']);
         assert.equal(opts.env.NVIDIA_API_KEY, undefined);
         assert.equal(opts.env.CHEAPER_INFERENCE_API_KEY, undefined);
         const stdin = new PassThrough(), stdout = new PassThrough();

@@ -74,6 +74,7 @@ async function run() {
   const stream = {
     turnNumber: 0, getCurrentQuery: () => '',
     stopCurrent() { this.turnNumber++; },
+    async checkOverlap(){return 'incisiva'},
     registerInterruption() { interrupted++; this.stopCurrent(); },
     async streamQuery() { typed++; this.turnNumber++; },
     async streamAudioQuery(_blob: Blob | null, callbacks: StreamCallbacks) {
@@ -102,7 +103,7 @@ async function run() {
       level = volume;
       for (let i = 0; i < count; i++) {
         now += 40;
-        if (i % 2 === 0) processor.onaudioprocess({inputBuffer: {getChannelData: () => new Float32Array(4096).fill(level/128)}});
+        if (i % 2 === 0) processor.onaudioprocess({inputBuffer: {getChannelData: () => new Float32Array(4096).fill(level/(i%4 ? 128 : 256))}});
         tick();
         await Promise.resolve();
       }
@@ -121,11 +122,13 @@ async function run() {
     assert.equal(ctrl.getActivePhysicalCaptureCount(), 1);
     await frames(25, 0);
     await frames(33, 16);
-    assert.equal(ctrl.getSnapshot().transcript, 'Marque para');
+    assert.equal(previews,1);
+    assert.equal(ctrl.getSnapshot().transcript,'','A hipótese local só orienta a pausa');
     await frames(28, 0); // pausa de 1120 ms após preposição
     assert.equal(sent, 0);
-    await frames(18, 16);
-    assert.equal(ctrl.getSnapshot().transcript, 'Marque para amanhã');
+    await frames(36, 16);
+    assert.ok(previews>=2);
+    assert.equal(ctrl.getSnapshot().transcript,'');
     await frames(26, 0);
     assert.equal(sent, 1);
     assert.equal(ctrl.getSnapshot().phase, 'speaking');
@@ -134,10 +137,11 @@ async function run() {
     await frames(10, 0);
     assert.equal(interrupted, 0);
     await frames(13, 18);
-    assert.equal(interrupted, 1);
-    obsolete.onAudioEnd?.();
-    assert.equal(ctrl.getSnapshot().phase, 'capturing_speech');
+    assert.equal(interrupted,0);
+    assert.equal(ctrl.getSnapshot().phase,'speaking');
     await frames(30, 0);
+    assert.equal(interrupted,1);
+    obsolete.onAudioEnd?.();
     assert.equal(sent, 2);
     assert.equal(ctrl.getSnapshot().phase, 'awaiting_speech');
     await ctrl.submitText('Teste');
@@ -161,6 +165,7 @@ async function run() {
   let errors = 0;
   const voice = () => jarvis.streamAudioQuery(new Blob([bytes]), { onError: () => { errors++; } }, { text: '', manualSession: true });
   const pending = voice();
+  await Promise.resolve();
   const rejectOld = reject;
   const second = voice();
   rejectOld(Error('timeout'));
@@ -215,6 +220,24 @@ async function run() {
   assert.match(requests[1], /sábado à tarde/);
   assert.deepEqual(answers, ['A visita será no sábado. À tarde.']);
   assert.deepEqual(played, ['A visita será no sábado.', 'À tarde.']);
+  // The streaming engine receives the approved response once, without replaying
+  // the first sentence via OrbSpeech. No unfinished model output can be spoken.
+  const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window');
+  try {
+    globals.window={electronAPI:{voicePreferences:async()=>({streamingTts:true,requireBiometrics:true})}};
+    const before=played.length;
+    internals.getStreamResponse=async function* (...args:any[]){
+      args[7]('Uma frase aprovada. ');
+      yield {text:'Uma frase aprovada. '};
+      assert.equal(played.length,before);
+      yield {text:'Segunda frase.'};
+    };
+    await ask('Explique a programação para domingo.');
+    assert.deepEqual(played.slice(before),['Uma frase aprovada. Segunda frase.']);
+  } finally {
+    if(previousWindow) Object.defineProperty(globalThis,'window',previousWindow);
+    else delete globals.window;
+  }
   console.log('Orb: sessão, parcial, pausa, interrupção, timeout, texto e liberação das tracks OK');
 }
 run().catch(e => { console.error(e); process.exitCode = 1; });

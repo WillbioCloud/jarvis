@@ -1,4 +1,4 @@
-import { personalCategory } from './memoryCategories';
+import { behavioralPreference, personalCategory } from './memoryCategories';
 import { stemPtToken, vaults, normalizeAtoms, type Kind } from './vaults';
 import { SystemOneEngine } from '../../electron/systemOne';
 
@@ -1018,7 +1018,10 @@ export class MemoryCompressorService {
     this.pendingExplicit = this.pendingExplicit.then(async () => {
       await this.ready;
       return profile===vaults.active && this.persistExplicit(value,key,category,weight);
-    }).catch(()=>false);
+    }).catch(()=>false).then(saved => {
+      if (typeof window !== 'undefined') window.electronAPI?.memoryReceipt?.(saved ? 'verified' : 'failed');
+      return saved;
+    });
     return this.pendingExplicit;
   }
 
@@ -1030,7 +1033,10 @@ export class MemoryCompressorService {
     if(existing && (existing.c==='biometria'||existing.source==='biometric'||(existing.vault_id&&existing.vault_id!==profile.vault_id)))return false;
     if(!existing&&store.atoms.length>=MemoryCompressorService.HARD_MAX_TOTAL_ATOMS)return false;
     const key=existing?.k||requestedKey||'nota_'+crypto.randomUUID();
-    const atom:MemoryAtom={...existing,k:key,v:value,t:Date.now(),expiresAt:undefined,w:Math.min(10,Math.max(1,weight)),pinned:true,source:'explicit',title:this.generateTitle(value),tags:this.extractTags(value),c:category||this.inferCategory(value),vault_id:profile.vault_id};
+    const behavior = behavioralPreference(value);
+    const atom:MemoryAtom={...existing,k:key,v:value,t:Date.now(),expiresAt:undefined,w:Math.min(10,Math.max(1,weight)),pinned:true,source:'explicit',title:this.generateTitle(value),tags:this.extractTags(value),
+      c:category || personalCategory(key,value) || (behavior ? 'preferencias' : this.inferCategory(value)),
+      type:behavior ? 'behavioral' : existing?.type, vault_id:profile.vault_id};
     const snapshot={...store,atoms:store.atoms.map(a=>({...a}))};
     if(existing)snapshot.atoms[store.atoms.indexOf(existing)]=atom;
     else snapshot.atoms.push(atom);

@@ -1,5 +1,6 @@
-import { categories, organizeAtom } from '../services/memoryCategories';
+import { categories, categoryLabels, organizeAtom } from '../services/memoryCategories';
 import { MemoryAtom, MemoryCategory } from '../services/memoryCompressor';
+import { ARM_COUNT, spiralPoint } from './spiralGalaxy';
 
 export interface GraphNode {
   id: string;
@@ -17,6 +18,7 @@ export interface GraphNode {
   glowColor: string;
   parentId?: string;
   originalAtom?: MemoryAtom;
+  orbit?: {arm:number; distance:number; offset:number};
 }
 
 export interface GraphLink {
@@ -35,17 +37,17 @@ export const CATEGORY_CONFIG: Record<
   { label: string; color: string; glow: string; border: string; bg: string; description: string }
 > = {
   perfil: {
-    label: 'Perfil do usuário', color:'#67e8f9', glow:'rgba(103,232,249,0.5)',
+    label: categoryLabels.perfil, color:'#67e8f9', glow:'rgba(103,232,249,0.5)',
     border:'border-cyan-300/40', bg:'bg-cyan-300/10 text-cyan-200',
     description:'Identidade, localização, profissão, datas e características pessoais',
   },
   relacoes: {
-    label: 'Relações', color:'#c4b5fd', glow:'rgba(196,181,253,0.5)',
+    label: categoryLabels.relacoes, color:'#c4b5fd', glow:'rgba(196,181,253,0.5)',
     border:'border-violet-300/40', bg:'bg-violet-300/10 text-violet-200',
     description:'Familiares, amigos e outros vínculos do perfil',
   },
   preferencias: {
-    label: 'Preferências',
+    label: categoryLabels.preferencias,
     color: '#10b981',
     glow: 'rgba(16, 185, 129, 0.5)',
     border: 'border-emerald-500/40',
@@ -53,7 +55,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'Tom de voz, estilo de resposta e regras de conduta do usuário',
   },
   projetos: {
-    label: 'Projetos',
+    label: categoryLabels.projetos,
     color: '#38bdf8',
     glow: 'rgba(56, 189, 248, 0.5)',
     border: 'border-sky-500/40',
@@ -61,7 +63,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'Aplicações ativas, arquitetura de sistemas e repositórios',
   },
   decisoes: {
-    label: 'Decisões',
+    label: categoryLabels.decisoes,
     color: '#f59e0b',
     glow: 'rgba(245, 158, 11, 0.5)',
     border: 'border-amber-500/40',
@@ -69,7 +71,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'Escolhas arquiteturais, padrões técnicos e notas estratégicas',
   },
   ferramentas: {
-    label: 'Ferramentas',
+    label: categoryLabels.ferramentas,
     color: '#a855f7',
     glow: 'rgba(168, 85, 247, 0.5)',
     border: 'border-violet-500/40',
@@ -77,7 +79,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'APIs, integrações de SO, automações e utilitários',
   },
   sistema: {
-    label: 'Sistema',
+    label: categoryLabels.sistema,
     color: '#06b6d4',
     glow: 'rgba(6, 182, 212, 0.5)',
     border: 'border-cyan-500/40',
@@ -85,7 +87,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'Atalhos globais, janelas e configurações do assistente',
   },
   conhecimentos: {
-    label: 'Conhecimentos',
+    label: categoryLabels.conhecimentos,
     color: '#ec4899',
     glow: 'rgba(236, 72, 153, 0.5)',
     border: 'border-pink-500/40',
@@ -93,7 +95,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'Noções técnicas, fundamentos de artes, regras de design e frameworks',
   },
   comportamento: {
-    label: 'Comportamento',
+    label: categoryLabels.comportamento,
     color: '#f43f5e',
     glow: 'rgba(244, 63, 94, 0.5)',
     border: 'border-rose-500/40',
@@ -101,7 +103,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'Hábitos do usuário, pontos de atenção, prazos e rotinas de produtividade',
   },
   biometria: {
-    label: 'Biometria',
+    label: categoryLabels.biometria,
     color: '#14b8a6',
     glow: 'rgba(20, 184, 166, 0.5)',
     border: 'border-teal-500/40',
@@ -109,7 +111,7 @@ export const CATEGORY_CONFIG: Record<
     description: 'Rosto e voz associados ao perfil. A autenticação depende do mecanismo de reconhecimento.',
   },
   comercial: {
-    label: 'Comercial',
+    label: categoryLabels.comercial,
     color: '#eab308',
     glow: 'rgba(234, 179, 8, 0.5)',
     border: 'border-yellow-500/40',
@@ -138,19 +140,60 @@ function deterministicHash(str: string): number {
   return (h >>> 0) / 4294967295;
 }
 
-/**
- * Calcula layout neural estático, determinístico e livre de sobreposição em camadas dendríticas:
- * - NÚCLEO JARVIS fixo ao centro
- * - Cada categoria recebe um setor angular dedicado proporcional à quantidade de memórias
- * - Resolução anti-colisão síncrona em 150 iterações levando em conta raio + largura estimada de rótulo
- * - Coordenadas congeladas (vx = 0, vy = 0) para zero vibração no canvas
- */
+// Categorias ocupam a parte interna. Cada nova memória prolonga o braço seguinte.
+// Ordenar pela criação mantém a sequência mesmo quando a importância de um fato muda.
+function placeSpiral(nodes: GraphNode[], centerX: number, centerY: number, radius: number) {
+  const hubs = nodes.filter(n=>n.type==='category');
+  const stars = nodes.filter(n=>n.type==='branch' || n.type==='atom').sort((a,b)=>{
+    const created = (n: GraphNode) => n.originalAtom?.created_at ?? n.originalAtom?.t ?? 0;
+    return created(a) - created(b) || a.id.localeCompare(b.id);
+  });
+  function place(node: GraphNode, index: number, r: number, spread: number) {
+    const arm = index % ARM_COUNT;
+    const offset = spread * (deterministicHash('arm:'+node.id+':dust') - 0.5);
+    const point = spiralPoint(arm, r, offset);
+    node.x = centerX + point.x * radius;
+    node.y = centerY + point.y * radius;
+    node.orbit = {arm, distance:r, offset};
+  }
+  hubs.forEach((n,i)=>place(n,i,0.17 + Math.floor(i / ARM_COUNT)*0.054,0));
+  const start = 0.24 + Math.floor((hubs.length-1) / ARM_COUNT)*0.054;
+  const rows = Math.ceil(stars.length/ARM_COUNT);
+  stars.forEach((n,i)=>{
+    const row = Math.floor(i/ARM_COUNT);
+    const r = Math.sqrt(start*start + (1-start*start)*(row+0.5)/rows);
+    place(n,i,r,Math.min(0.18,0.05 + rows*0.002));
+  });
+
+  // Separam-se apenas os pontos. A visibilidade dos rótulos depende do zoom no canvas.
+  const gap = Math.max(19, radius * 0.039);
+  for (let pass=0; pass<12; pass++) {
+    let moved = false;
+    for (let i=1; i<nodes.length; i++) {
+      const a = nodes[i];
+      for (let j=i+1; j<nodes.length; j++) {
+        const b = nodes[j];
+        const dx = b.x-a.x, dy = b.y-a.y;
+        if (Math.abs(dx)>=gap || Math.abs(dy)>=gap) continue;
+        const distance = Math.hypot(dx,dy);
+        if (distance>=gap-0.01) continue;
+        const shift = (gap-distance)*0.5 / (distance || 1);
+        a.x -= dx*shift; a.y -= dy*shift;
+        b.x += dx*shift; b.y += dy*shift;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+}
+
 export function computeStaticNeuralLayout(
   rawAtoms: MemoryAtom[],
   width: number,
   height: number,
   profileName?: string
-): { nodes: GraphNode[]; links: GraphLink[] } {
+): { nodes: GraphNode[]; links: GraphLink[]; radius:number } {
+  const radius = Math.max(340, Math.sqrt(rawAtoms.length)*47);
   const centerX = width / 2;
   const centerY = height / 2;
   const nodes: GraphNode[] = [];
@@ -176,31 +219,14 @@ export function computeStaticNeuralLayout(
   rawAtoms = rawAtoms.map(a=>organizeAtom({...a}));
   const activeCats = categories.filter(cat=>rawAtoms.some(a=>a.c===cat || (cat==='perfil' && (a.c==='biometria'||a.c==='relacoes'))));
   if (activeCats.length === 0) {
-    return { nodes, links };
+    return { nodes, links, radius };
   }
 
-  // Distribui setores angulares proporcionais ao peso de cada categoria (com piso mínimo para leitura)
-  const sectorWeights = activeCats.map((cat) => {
-    const count = rawAtoms.filter((a) => (a.c || 'sistema') === cat).length;
-    return Math.max(1.5, Math.sqrt(count) + count * 0.25);
-  });
-  const totalSectorWeight = sectorWeights.reduce((acc, w) => acc + w, 0) || 1;
   const branchMap = new Map<string, GraphNode>();
-
-  let currentSectorStart = -Math.PI / 2;
-  const baseRadiusScale = Math.max(0.85, Math.min(1.4, Math.min(width, height) / 680));
-
   activeCats.forEach((cat, cIdx) => {
     const config = CATEGORY_CONFIG[cat];
-    const sectorSpan = (sectorWeights[cIdx] / totalSectorWeight) * Math.PI * 2;
-    const sectorCenterAngle = currentSectorStart + sectorSpan / 2;
-    currentSectorStart += sectorSpan;
-
     const personal = cat==='biometria' || cat==='relacoes';
     const parentId = personal ? 'cat_perfil' : 'root';
-    const catDist = 145 * baseRadiusScale;
-    const catX = centerX + Math.cos(sectorCenterAngle) * catDist;
-    const catY = centerY + Math.sin(sectorCenterAngle) * catDist;
     const catId = `cat_${cat}`;
 
     const catAtoms = rawAtoms
@@ -214,8 +240,8 @@ export function computeStaticNeuralLayout(
       type: 'category',
       category: cat,
       weight: 8,
-      x: catX,
-      y: catY,
+      x: centerX,
+      y: centerY,
       vx: 0,
       vy: 0,
       radius: 9,
@@ -229,30 +255,21 @@ export function computeStaticNeuralLayout(
       sourceId: parentId,
       targetId: catId,
       type: 'tree',
-      length: catDist,
+      length: 0,
       strength: 0,
       color: hexToRgba(config.color, 0.34),
       curvature: (cIdx % 2 === 0 ? 1 : -1) * 18,
     });
 
-    const usableSpan = Math.max(0.28, sectorSpan * 0.84);
-
     catAtoms.forEach((atom, aIdx) => {
-      const ratio = catAtoms.length === 1 ? 0 : (aIdx / (catAtoms.length - 1)) - 0.5;
-      const atomAngle = sectorCenterAngle + ratio * usableSpan;
       let parentNodeId = catId;
-      let currentDist = catDist;
 
       if (atom.hierarchyPath && atom.hierarchyPath.length > 2) {
         const branchSegments = atom.hierarchyPath.slice(2, atom.hierarchyPath.length - 1);
         branchSegments.forEach((segment, sIdx) => {
           const branchKey = `branch_${cat}_${branchSegments.slice(0, sIdx + 1).join('_')}`;
-          currentDist += 58 * baseRadiusScale;
           let branchNode = branchMap.get(branchKey);
           if (!branchNode) {
-            const bAngle = sectorCenterAngle + ratio * usableSpan * 0.72;
-            const bX = centerX + Math.cos(bAngle) * currentDist;
-            const bY = centerY + Math.sin(bAngle) * currentDist;
             branchNode = {
               id: branchKey,
               label: segment.toUpperCase(),
@@ -260,8 +277,8 @@ export function computeStaticNeuralLayout(
               type: 'branch',
               category: cat,
               weight: 6,
-              x: bX,
-              y: bY,
+              x: centerX,
+              y: centerY,
               vx: 0,
               vy: 0,
               radius: 6.5,
@@ -276,7 +293,7 @@ export function computeStaticNeuralLayout(
               sourceId: parentNodeId,
               targetId: branchKey,
               type: 'tree',
-              length: 58 * baseRadiusScale,
+              length: 0,
               strength: 0,
               color: hexToRgba(config.color, 0.28),
               curvature: (sIdx % 2 === 0 ? 1 : -1) * 14,
@@ -286,12 +303,6 @@ export function computeStaticNeuralLayout(
         });
       }
 
-      const ringLayer = Math.floor(aIdx / 4);
-      const jitterOffset = (deterministicHash(atom.k) - 0.5) * 18;
-      const atomDist =
-        currentDist + (92 + (aIdx % 2) * 44 + ringLayer * 38) * baseRadiusScale + jitterOffset;
-      const atomX = centerX + Math.cos(atomAngle) * atomDist;
-      const atomY = centerY + Math.sin(atomAngle) * atomDist;
       const atomId = `atom_${atom.k}`;
       const nodeRadius = 4.5 + (Math.max(1, Math.min(10, atom.w)) / 10) * 2.5;
 
@@ -302,8 +313,8 @@ export function computeStaticNeuralLayout(
         type: 'atom',
         category: cat,
         weight: atom.w,
-        x: atomX,
-        y: atomY,
+        x: centerX,
+        y: centerY,
         vx: 0,
         vy: 0,
         radius: nodeRadius,
@@ -318,7 +329,7 @@ export function computeStaticNeuralLayout(
         sourceId: parentNodeId,
         targetId: atomId,
         type: 'tree',
-        length: Math.hypot(atomX - centerX, atomY - centerY),
+        length: 0,
         strength: 0,
         color: hexToRgba(config.color, 0.22),
         curvature: ((aIdx % 3) - 1) * 16 + (deterministicHash(atom.k + '_c') - 0.5) * 10,
@@ -372,83 +383,12 @@ export function computeStaticNeuralLayout(
     }
   }
 
-  // Resolução anti-colisão síncrona única (150 iterações) considerando raio + largura da pílula de rótulo
-  const pillHalfWidth = (n: GraphNode) => {
-    const chars = Math.min(22, (n.label || '').length);
-    return Math.max(n.radius + 14, chars * 3.0 + 12);
-  };
-  const pillHalfHeight = (n: GraphNode) => n.radius + 20;
-
-  const nodeMap = new Map<string, GraphNode>();
-  nodes.forEach((n) => nodeMap.set(n.id, n));
-
-  // Reuse constant bounds and reject disjoint labels before computing distances.
-  const halfWidths = nodes.map(pillHalfWidth);
-  const halfHeights = nodes.map(pillHalfHeight);
-  const iterations = Math.min(150, Math.max(36, Math.ceil(16000 / nodes.length)));
-  for (let iter = 0; iter < iterations; iter++) {
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const n1 = nodes[i];
-        const n2 = nodes[j];
-
-        const dx = n2.x - n1.x;
-        const minReqX = (halfWidths[i] + halfWidths[j]) * 0.72 + 10;
-        if (Math.abs(dx) >= minReqX) continue;
-        const dy = n2.y - n1.y;
-        const minReqY = halfHeights[i] + halfHeights[j] + 8;
-        if (Math.abs(dy) >= minReqY) continue;
-
-        const normDist = Math.hypot(dx / minReqX, dy / minReqY);
-        if (normDist < 1.0) {
-          const safeDx = Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01 ? (j % 2 === 0 ? 1 : -1) : dx;
-          const safeDy = Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01 ? (i % 2 === 0 ? 1 : -1) : dy;
-          const len = Math.hypot(safeDx, safeDy) || 1;
-          const overlap = (1.0 - normDist) * 16;
-
-          const ux = (safeDx / len) * overlap;
-          const uy = (safeDy / len) * overlap;
-
-          if (n1.type === 'root') {
-            n2.x += ux * 1.1;
-            n2.y += uy * 1.1;
-          } else if (n2.type === 'root') {
-            n1.x -= ux * 1.1;
-            n1.y -= uy * 1.1;
-          } else {
-            const w1 = n1.type === 'category' ? 0.25 : 0.5;
-            const w2 = n2.type === 'category' ? 0.25 : 0.5;
-            n1.x -= ux * w1;
-            n1.y -= uy * w1;
-            n2.x += ux * w2;
-            n2.y += uy * w2;
-          }
-        }
-      }
-    }
-
-    // Mantém nós filhos levemente ancorados ao ângulo de seu nó pai para preservar forma dendrítica
-    for (const node of nodes) {
-      if (node.type === 'root' || !node.parentId) continue;
-      const parent = nodeMap.get(node.parentId);
-      if (!parent) continue;
-      const distFromParent = Math.hypot(node.x - parent.x, node.y - parent.y);
-      const minParentGap = node.type === 'category' ? 120 * baseRadiusScale : 54;
-      if (distFromParent < minParentGap) {
-        const dx = node.x - parent.x || 1;
-        const dy = node.y - parent.y || 1;
-        const l = Math.hypot(dx, dy) || 1;
-        node.x += (dx / l) * ((minParentGap - distFromParent) * 0.35);
-        node.y += (dy / l) * ((minParentGap - distFromParent) * 0.35);
-      }
-    }
+  placeSpiral(nodes,centerX,centerY,radius);
+  const byId = new Map(nodes.map(n=>[n.id,n]));
+  for (const link of links) {
+    const source = byId.get(link.sourceId)!, target = byId.get(link.targetId)!;
+    link.length = Math.hypot(target.x-source.x,target.y-source.y);
   }
 
-  // Congela velocidades após convergência
-  for (const n of nodes) {
-    n.vx = 0;
-    n.vy = 0;
-  }
-
-  return { nodes, links };
+  return { nodes, links, radius };
 }

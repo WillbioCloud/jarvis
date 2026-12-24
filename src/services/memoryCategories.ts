@@ -5,7 +5,35 @@ export const categories = [
   'sistema','conhecimentos','comportamento','comercial',
 ] as const satisfies readonly MemoryCategory[];
 
+export const categoryLabels: Record<MemoryCategory,string> = {
+  perfil:'Perfil do usuário', relacoes:'Relações', preferencias:'Preferências', projetos:'Projetos',
+  decisoes:'Decisões', ferramentas:'Ferramentas', sistema:'Sistema', conhecimentos:'Conhecimentos',
+  comportamento:'Comportamento', biometria:'Biometria', comercial:'Comercial',
+};
+
+// O grafo e as contagens usam o mesmo recorte, sem alterar os registros originais.
+export function memoryInventory(source: MemoryAtom[], vaultId: string, now = Date.now()) {
+  const atoms = source.filter(a => (!a.vault_id || a.vault_id === vaultId) && (!a.expiresAt || a.expiresAt > now))
+    .map(a => organizeAtom({...a}));
+  const groups = new Map<MemoryCategory, MemoryAtom[]>(categories.map(c => [c, []]));
+  for (const atom of atoms) groups.get(atom.c!)!.push(atom);
+  return {atoms, groups};
+}
+
 const fold = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[_-]/g,' ').trim();
+
+export function greetingPreference(value: string) {
+  const text = fold(value.replace(/saúde/gi,''));
+  return /\b(?:saudacao|saudacoes|saudar|saude|sauda|cumpriment[ae]|cumprimentar|boas vindas)\b/.test(text) ||
+    (/\b(?:abrir|iniciar|inicio|ligar|primeiro contato|primeira mensagem)\b/.test(text) &&
+      /\b(?:diga|dizer|fale|ola|bom dia|boa tarde|boa noite)\b/.test(text));
+}
+
+export function behavioralPreference(value: string) {
+  return greetingPreference(value) ||
+    (/\b(?:jervis|jorvis)\b/i.test(value) && /\bjarvis\b/i.test(value)) ||
+    /\b(?:respond[ae]r?|respostas?|me chame|me trate|fale comigo|tom de voz|linguagem|formalidade|estilo de escrita|em portugues|seja (?:direto|breve|formal|informal)|use (?:sempre )?(?:listas|topicos|frases|exemplos))\b/.test(fold(value));
+}
 
 export function personalCategory(key:string, value='', title=''): MemoryCategory | undefined {
   const id = fold(key), text = fold(value), label = fold(title);

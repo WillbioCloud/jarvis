@@ -86,6 +86,8 @@ export function isConversationFact(a: MemoryAtom) {
 }
 
 export function normalizeAtoms(v: Vault, atoms: MemoryAtom[]) {
+  // A stale or mixed snapshot must never reassign another profile's records.
+  atoms = atoms.filter(a => !a.vault_id || a.vault_id === v.vault_id);
   for (const a of atoms) {
     organizeAtom(a);
     a.id = a.k;
