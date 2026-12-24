@@ -3,10 +3,10 @@ import { createNote } from './notes';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { app, ipcMain, screen, type BrowserWindow } from 'electron';
-import { createHands } from './agentHands';
+import { createHands, eligibleWindow } from './agentHands';
 import { protectHudForTask } from './hudWindow';
 import { automaticCapture, Display, html } from './uiTask';
-import { decideWith, route, runAgent, type TaskContext } from './desktopAgent';
+import { ModelFailure, decideWith, route, runAgent, type TaskContext } from './desktopAgent';
 import { executable } from './windowGuide';
 import type { EngineCatalog } from './engines/catalog';
 import { chooseNext } from './engines/decision';
@@ -76,13 +76,13 @@ export function reason(error: unknown, progress?: DesktopProgress) {
   if (['escape', 'stop', 'stopped', 'Tarefa interrompida, senhor.'].includes(code))
     return 'Tarefa interrompida, senhor.';
   if (progress?.dispatched && ['send', 'delete', 'publish', 'buy', 'push'].includes(progress.dispatched))
-    return 'Fiz a ação, mas não consegui confirmar, senhor.';
+    return 'Fiz a ação, mas não consegui confirmar, senhor.' + (error instanceof ModelFailure ? ' '+error.message : '');
   if (progress?.approved) {
-    const detail=messages[code] || 'não consegui validar o alvo';
+    const detail=error instanceof ModelFailure ? error.message : messages[code] || 'não consegui validar o alvo';
     return 'Não concluí, senhor. Recebi a aprovação, mas não confirmei o disparo da ação. '+
       detail[0].toUpperCase()+detail.slice(1)+'.';
   }
-  const cause = messages[code] || 'o modelo ou o controle local falhou';
+  const cause = error instanceof ModelFailure ? error.message : messages[code] || 'o modelo ou o controle local falhou';
   if (progress || code === 'unverified') {
     const step = progress?.lastStep ? 'Por último, ' + progress.lastStep : 'Nenhum passo foi executado';
     return 'Não concluí, senhor. ' + step + '. ' + cause[0].toUpperCase() + cause.slice(1) + '.';
@@ -174,9 +174,11 @@ export function registerAgent(
     const capable = (m: Engine | undefined): m is Engine =>
       !!m && m.caps.includes('tools') && m.caps.includes('vision') && m.caps.includes('text');
     // A desktop turn must not load another local model or switch providers by itself.
-    const model = [store.selected('vision'), store.selected('planner')].find(capable);
+    const vision = store.selected('vision');
+    const model = capable(vision) ? vision : store.selected('planner');
+    const classifier = capable(vision) ? vision : store.selected('fast') ?? vision;
     const advisory = !voice && classify === true && !!store.selected('decision');
-    if (!model && !advisory) return { unavailable: true };
+    if (!capable(model) && !advisory) return { unavailable: true };
     stop();
     const controller = (active = new AbortController());
     const timer = setTimeout(() => controller.abort(Error('timeout')), 178000);
@@ -191,13 +193,14 @@ export function registerAgent(
       controller.signal.throwIfAborted();
       if (next === 'fast' || next === 'planner' || next === 'heavy')
         return { answerRole: next };
-      if (!model) return { unavailable: true };
+      if (!capable(model)) return { unavailable: true };
+      if (!classifier) return { unavailable: true };
       // Both screen inspection and execution require the normal desktop intent
       // check. A recommendation never supplies a tool, effect or permission.
       const exe = executable();
       const hands = createHands(exe, controller);
       const { windows, active: foreground } = await hands.list();
-      const other = windows.filter((w) => w.choice.pid !== process.pid);
+      const other = windows.filter((w) => eligibleWindow(w) && w.choice.pid !== process.pid);
       const previous = recent.find((r) =>
         other.some(({ choice: c }) => c.hwnd === r.hwnd && c.pid === r.pid && c.tid === r.tid),
       );
@@ -207,14 +210,21 @@ export function registerAgent(
         other[0]?.choice.hwnd;
       const local = (m: Engine) =>
         isLocal(m) && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(m.base).hostname);
-      console.info('[Desktop] modelo', model.provider, model.model);
-      const predict = decideWith(model, await store.key(model));
-      const decide: typeof predict = (q, signal) => {
-        if (!local(model) && q.messages.some((m) => Array.isArray(m.content)) && !automaticCapture())
+      // Resolve the desktop model key only once a desktop operation is requested.
+      const chooseModel = async (m: Engine) => decideWith(m, await store.key(m), q => {
+        if (!local(m) && q.messages.some(msg => Array.isArray(msg.content)) && !automaticCapture())
           throw Error('captureOff');
-        if (!voice || !traceId || !diagnostics?.enabled) return predict(q, signal);
+      });
+      const classifyRequest = await chooseModel(classifier);
+      let predict = classifier === model ? classifyRequest : undefined;
+      const decide: typeof classifyRequest = async (q, signal) => {
+        const routing = q.agentTools?.some(t=>t.name==='desktop');
+        const call = routing ? classifyRequest : (predict ??= await chooseModel(model));
+        const selected = routing ? classifier : model;
+        console.info('[Desktop] modelo', selected.provider, selected.model);
+        if (!voice || !traceId || !diagnostics?.enabled) return call(q, signal);
         diagnostics.mark(traceId, 'llm.agente.inicio');
-        return predict(q, signal).finally(() => diagnostics.mark(traceId, 'llm.agente.fim'));
+        return call(q, signal).finally(() => diagnostics.mark(traceId, 'llm.agente.fim'));
       };
       appName = other.find((w) => w.choice.hwnd === initial)?.app || '';
       const context: TaskContext = { app: appName, recent: recentTasks.slice(-3) };
@@ -222,7 +232,8 @@ export function registerAgent(
       let intent: string | null;
       try {
         intent = await route(goal, decide, controller.signal, context, suggestion);
-      } catch {
+      } catch (error) {
+        if (error instanceof ModelFailure) throw error;
         controller.signal.throwIfAborted();
         intent = await route(goal, decide, controller.signal, context);
       }
@@ -241,7 +252,7 @@ export function registerAgent(
         return { message };
       }
       console.info('[Desktop] rota', intent ? 'agent' : 'chat');
-      if (!intent) return null;
+      if (!intent) return context.conversation ? {answerRole:'fast' as const} : null;
       started = true;
       restoreHud = protectHudForTask();
       if (!local(model) && !automaticCapture()) throw Error('captureOff');
@@ -338,7 +349,8 @@ export function registerAgent(
       console.info('[Desktop] tarefa conferida');
       return { message: 'Concluído e conferido na tela, senhor.' };
     } catch (e) {
-      const failure = controller.signal.reason ?? e;
+      const failure = e instanceof ModelFailure && controller.signal.reason?.message==='timeout'
+        ? e : controller.signal.reason ?? e;
       const interrupted = ['escape', 'stop', 'stopped', 'Tarefa interrompida, senhor.'].includes(
         failure?.message,
       );

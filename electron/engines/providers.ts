@@ -10,6 +10,28 @@ export type Chat = {
   directAnswer?: boolean;
 };
 export const endpoint = (m: Engine, path: string) => m.base + (m.provider === 'ollama' ? '/v1' : '') + path;
+// Only canonical provider codes may cross into logs. Bodies can echo prompts or credentials.
+export class ModelFailure extends EngineError {
+  constructor(message:string, readonly status:number, readonly retryAfter=0) { super(message); }
+}
+export function retryDelay(value:string|null,now=Date.now()) {
+  if (!value) return 0;
+  const delay=/^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value)*1000 : Date.parse(value)-now;
+  return Number.isNaN(delay) ? 0 : Math.max(0,Math.ceil(delay));
+}
+async function providerCode(r:Response) {
+  const known=new Set(['rate_limit_exceeded','insufficient_quota','invalid_api_key','invalid_request_error',
+    'invalid_model','model_not_found','context_length_exceeded','unsupported_parameter','server_error',
+    'resource_exhausted','overloaded_error','permission_denied','unavailable','unauthenticated',
+    'invalid_argument','bad_request','too_many_requests','content_filter','service_unavailable']);
+  try {
+    const error=(await r.json() as any)?.error;
+    for(const field of [error?.code,error?.type,error?.status]) {
+      if(typeof field==='string' && known.has(field.toLowerCase())) return ' · '+field.toLowerCase();
+    }
+  } catch { /* Do not expose arbitrary error pages. */ }
+  return '';
+}
 export async function request(
   m: Engine,
   key: string,
@@ -42,9 +64,14 @@ export async function request(
       413: 'O pedido excede o tamanho permitido.',
       422: 'O provedor recusou os parâmetros.',
       429: 'Limite de solicitações ou cota atingido.',
+      500: 'Erro interno no serviço do modelo.',
+      502: 'O gateway recebeu uma resposta inválida do serviço do modelo.',
       503: 'Serviço temporariamente indisponível.',
+      504: 'O serviço do modelo não respondeu ao gateway a tempo.',
     };
-    throw new EngineError('HTTP ' + r.status + ' · ' + (reasons[r.status] || 'Falha no serviço do modelo.'));
+    const code = await providerCode(r);
+    throw new ModelFailure('HTTP '+r.status+code+' · '+(reasons[r.status] || 'Falha no serviço do modelo.'),
+      r.status,retryDelay(r.headers?.get('retry-after') ?? null));
   }
   if (binary) {
     const bytes = Buffer.from(await r.arrayBuffer());

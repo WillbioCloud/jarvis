@@ -4,6 +4,92 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+fn overlay(style: u32) -> bool {
+    style & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT) != 0
+}
+
+unsafe fn eligible(h: HWND) -> bool {
+    !overlay(GetWindowLongW(h, GWL_EXSTYLE) as u32)
+}
+
+// A menu is a temporary surface of the authorized owner, never a focus candidate.
+unsafe fn popup(owner: &Choice) -> Option<Choice> {
+    let h = owner.hwnd as HWND;
+    let mut p = GetForegroundWindow();
+    if p == h {
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(owner.tid, &mut gui) == 0
+            || gui.hwndMenuOwner.is_null()
+            || GetAncestor(gui.hwndMenuOwner, GA_ROOT) != h
+        {
+            return None;
+        }
+        let class: Vec<u16> = "#32768\0".encode_utf16().collect();
+        p = null_mut();
+        loop {
+            p = FindWindowExW(null_mut(), p, class.as_ptr(), std::ptr::null());
+            if p.is_null() {
+                return None;
+            }
+            if GetWindowThreadProcessId(p, null_mut()) == owner.tid && IsWindowVisible(p) != 0 {
+                break;
+            }
+        }
+    } else if p.is_null() || GetAncestor(p, GA_ROOTOWNER) != h {
+        return None;
+    }
+    let mut pid = 0;
+    let tid = GetWindowThreadProcessId(p, &mut pid);
+    if pid != owner.pid
+        || tid == 0
+        || IsWindowVisible(p) == 0
+        || IsIconic(p) != 0
+        || GetWindowLongW(p, GWL_STYLE) as u32 & WS_POPUP == 0
+        || GetWindowLongW(p, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0
+    {
+        return None;
+    }
+    Some(Choice {
+        hwnd: p as usize,
+        pid,
+        tid,
+        title: window_title(p).unwrap_or_default(),
+    })
+}
+
+thread_local! {
+    static OWNER: RefCell<Option<Choice>> = const { RefCell::new(None) };
+}
+
+// Revalidate the same owner and the same surface on capture and immediately before input.
+pub(super) unsafe fn valid(c: &Choice, f: &Frame) -> bool {
+    pump();
+    OWNER.with_borrow(|bound| {
+        let Some(owner) = bound else {
+            return false;
+        };
+        let h = owner.hwnd as HWND;
+        if !eligible(h) || identify(h).as_ref() != Some(owner) {
+            return false;
+        }
+        match popup(owner) {
+            Some(p) => p == *c && geometry(c.hwnd as HWND) == Some(*f) && DIRTY.get().is_none(),
+            None => owner == c && super::valid(c, f),
+        }
+    })
+}
+
+#[test]
+fn ignores_overlay_styles() {
+    assert!(!overlay(WS_EX_APPWINDOW));
+    for style in [WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT] {
+        assert!(overlay(style | WS_EX_LAYERED));
+    }
+}
+
 unsafe fn blit(dc: HDC, f: &Frame) -> i32 {
     let screen = GetDC(null_mut());
     if screen.is_null() {
@@ -35,7 +121,7 @@ unsafe extern "system" fn remember(
     _: u32,
     _: u32,
 ) {
-    if !h.is_null() && IsWindowVisible(h) != 0 && IsIconic(h) == 0 {
+    if !h.is_null() && eligible(h) && IsWindowVisible(h) != 0 && IsIconic(h) == 0 {
         let mut pid = 0;
         let tid = GetWindowThreadProcessId(h, &mut pid);
         if tid != 0 && pid != 0 {
@@ -84,6 +170,7 @@ enum Request {
     },
     Observe {
         choice: Choice,
+        surface: Option<Choice>,
         masks: Vec<[i32; 4]>,
     },
     Act {
@@ -169,13 +256,21 @@ pub(super) unsafe fn serve() -> ResultGuide {
                 }
                 let windows: Vec<_> = choices
                     .iter()
-                    .map(|c| json!({"choice":c,"app":app(c.pid)}))
+                    .filter(|c| eligible(c.hwnd as HWND))
+                    .map(|c| json!({"choice":c,"app":app(c.pid),"exStyle":GetWindowLongW(c.hwnd as HWND,GWL_EXSTYLE) as u32}))
                     .collect();
                 reply(json!({"windows":windows,"active":GetForegroundWindow() as usize}))?;
             }
             Request::Focus { choice } => {
                 if !standard(choice.pid) {
                     return Err("privilege");
+                }
+                if !eligible(choice.hwnd as HWND) {
+                    return Err("focus");
+                }
+                if let Some(surface) = popup(&choice) {
+                    reply(json!({"focused":true,"surface":surface}))?;
+                    continue;
                 }
                 match foreground(&choice, false) {
                     Err("paused") => {
@@ -186,12 +281,21 @@ pub(super) unsafe fn serve() -> ResultGuide {
                 }
                 reply(json!({"focused":true}))?;
             }
-            Request::Observe { choice, masks } => {
+            Request::Observe {
+                choice,
+                surface,
+                masks,
+            } => {
                 if !standard(choice.pid) {
                     return Err("privilege");
                 }
+                OWNER.with_borrow_mut(|o| *o = Some(choice.clone()));
+                let choice = surface.unwrap_or(choice);
                 let h = choice.hwnd as HWND;
-                let f = geometry(h).ok_or("changed")?;
+                let Some(f) = geometry(h) else {
+                    reply(json!({"stale":true}))?;
+                    continue;
+                };
                 if !valid(&choice, &f) {
                     reply(json!({"stale":true}))?;
                     continue;

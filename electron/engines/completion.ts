@@ -30,7 +30,7 @@ export function previousChat(env: NodeJS.ProcessEnv) {
 export async function complete(store: EngineCatalog, q: Query, signal?: AbortSignal, env = process.env) {
   const route = store.route(q.role, q.route !== 'chat');
   const legacy =
-    !route.managed && q.route === 'chat' && q.verify && !q.desktopTools ? previousChat(env) : undefined;
+    !route.managed && q.route === 'chat' && (q.verify || q.role==='fast') && !q.desktopTools ? previousChat(env) : undefined;
   if (!route.managed && !legacy) return;
   const model = route.model || legacy?.model;
   const role =

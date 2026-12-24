@@ -3,7 +3,11 @@ import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import type { Choice } from './windowGuide';
 
-export type WindowRef = { choice: Choice; app: string };
+export type WindowRef = { choice: Choice; app: string; exStyle?: number };
+// WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT. Native code enforces this again.
+export function eligibleWindow(w:WindowRef) {
+  return !!w.choice.title.trim() && ((w.exStyle ?? 0) & (0x8 | 0x80 | 0x20)) === 0;
+}
 export type Point = [number, number];
 export type Control = {
   name: string;
@@ -15,6 +19,7 @@ export type Control = {
   point: Point;
 };
 export type Frame = {
+  surface?: Choice;
   choice: Choice;
   frame: { x: number; y: number; width: number; height: number; dpi: number };
   png: string;
@@ -195,8 +200,9 @@ export function createHands(exe: string, controller: AbortController) {
     list: () => rust<{ active: number; windows: WindowRef[] }>({ op: 'list' }),
     focus: (choice: Choice) => rust({ op: 'focus', choice }),
     async observe(choice: Choice): Promise<Frame> {
-      await rust({ op: 'focus', choice });
-      const snapshot=()=>readControls(()=>query(choice.hwnd),()=>mask(choice.hwnd),controller.signal);
+      const {surface}=await rust<{surface?:Choice}>({ op: 'focus', choice });
+      const hwnd=surface?.hwnd ?? choice.hwnd;
+      const snapshot=()=>readControls(()=>query(hwnd),()=>mask(hwnd),controller.signal);
       let tree=await snapshot();
       if (!tree.visualOnly && tree.items.length<8) {
         await new Promise(resolve=>setTimeout(resolve,300));
@@ -204,7 +210,7 @@ export function createHands(exe: string, controller: AbortController) {
       }
       const { items, masks, password: secret } = tree;
       password = secret;
-      const result = await rust<Frame | { stale: true }>({ op: 'observe', choice, masks });
+      const result = await rust<Frame | { stale: true }>({ op: 'observe', choice, surface, masks });
       if ('stale' in result) throw Error('stale-frame');
       const { frame, png } = result;
       const controls: Control[] = [];
@@ -229,7 +235,7 @@ export function createHands(exe: string, controller: AbortController) {
           box: [l - frame.x, t - frame.y, r - frame.x, b - frame.y],
         });
       }
-      return { choice, frame, png, controls, password, visualOnly:tree.visualOnly };
+      return { choice, surface, frame, png, controls, password, visualOnly:tree.visualOnly };
     },
     hover: async (point:Point) => {
       const result = await rust<{applied:boolean}>({ op:'act',action:'hover',point });

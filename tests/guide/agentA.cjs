@@ -419,6 +419,142 @@ app
       await f.run();
       assert.equal(f.calls.length, 3);
     });
+    const snapshot=q=>JSON.parse(q.messages[1].content[0].text.split('\nDATA: ')[1]);
+    const click=target=>tool('control',{target,action:'click',effect:'ordinary'});
+    await test('same executable: skip topmost, tool and transparent windows, rank titles by sound',async()=>{
+      const f=fixture([done,yes],[{...control('Inbox'),role:'TabItem'},{...control('Claude',20),role:'TabItem'}]);
+      const windows=[8,128,32,0,0].map((exStyle,i)=>({exStyle,app:'Client.exe',
+        choice:{...choice,hwnd:i+1,title:i===4?'Claude - Chat':'Other '+i}}));
+      f.ctx.hands.list=async()=>({active:1,windows});
+      const obs=f.ctx.hands.observe;
+      f.ctx.hands.observe=async c=>{assert.equal(c.hwnd,4);return {...await obs(),choice:c}};
+      await f.run('Abra Cloud');
+      const data=snapshot(f.calls[0]);
+      assert.deepEqual(data.windows,[[1,'Client.exe','Claude - Chat'],[0,'Client.exe','Other 3']]);
+      assert.equal(data.controls[0][2],'Claude');
+    });
+    await test('window focus requires matching index and title',async()=>{
+      const f=fixture([tool('focus',{window:1,title:'Other'}),tool('focus',{window:1,title:'Claude'}),done,yes]);
+      const target={...choice,hwnd:2,title:'Claude'};
+      const focused=[];
+      f.ctx.hands.list=async()=>({active:1,windows:[choice,target].map(c=>({choice:c,app:'Client.exe'}))});
+      const obs=f.ctx.hands.observe;
+      f.ctx.hands.observe=async c=>({...await obs(),choice:c});
+      f.ctx.hands.focus=async c=>focused.push(c);
+      await f.run('Abra Cloud');
+      assert.deepEqual(focused,[target]);
+    });
+    await test('icon without tab title is not clicked',async()=>{
+      const f=fixture([click('0 TabItem'),done,yes],[{...control(''),role:'TabItem'}]);
+      await f.run('Abra Cloud');
+      assert.equal(f.acts.length,0);
+      assert.match(snapshot(f.calls[1]).feedback,/title/);
+    });
+    await test('owned popup, no refocus, disappearance before click, alternate tab search',async()=>{
+      const f=fixture([click('0 Button'),click('0 TabItem'),click('0 Button'),key('Ctrl+Shift+A'),done,yes]);
+      const obs=f.ctx.hands.observe;
+      let n=0;
+      f.ctx.hands.focus=async()=>assert.fail('focus stolen');
+      f.ctx.hands.observe=async()=>{
+        const frame=await obs();
+        if (++n===3 || f.acts.length===2) return {...frame,surface:{...choice,hwnd:9,title:''},
+          controls:[{...control('Claude'),role:'TabItem'}]};
+        return frame;
+      };
+      await f.run('Procure a guia Cloud');
+      assert(snapshot(f.calls[1]).popup);
+      assert(!f.calls[1].agentTools.some(t=>t.name==='focus'));
+      assert.match(snapshot(f.calls[2]).feedback,/Ctrl\+Shift\+A/);
+      assert.deepEqual(f.acts.map(a=>a.key||a.action),['click','Ctrl+Shift+A']);
+    });
+    await test('ordinary chat selects the fast response',async()=>{
+      const context={app:'',recent:[]};
+      const action=await agent.route('boa noite',async()=>tool('chat',{category:'conversation'}),new AbortController().signal,context);
+      assert.equal(action,null);
+      assert.equal(context.conversation,true);
+    });
+    await test('text-only fast model can classify conversation but cannot supply screen actions',async()=>{
+      const chat=providers.chat;
+      try {
+        let answer=tool('chat',{category:'conversation'});
+        providers.chat=async(m,k,q)=>{
+          assert.equal(q.agentTools,undefined);
+          return {text:JSON.stringify(answer)};
+        };
+        const decide=agent.decideWith({provider:'openai',caps:['text'],model:'fast'},'');
+        const context={recent:[],app:''};
+        const run=()=>agent.route('Como vai?',decide,new AbortController().signal,context);
+        assert.equal(await run(),null);
+        assert(context.conversation);
+        answer=key('Enter','send');
+        await assert.rejects(run(),/decision/);
+      } finally {providers.chat=chat}
+    });
+    async function fakeModel(queue,run) {
+      const requests=[],warnings=[];
+      const server=require('node:http').createServer(async(req,res)=>{
+        let body='';
+        for await (const b of req) body+=b;
+        requests.push({body,time:Date.now()});
+        const reply=queue.shift();
+        if(reply==='reset') return req.socket.destroy();
+        res.setHeader('Content-Type','application/json');
+        if(typeof reply==='number') {
+          if(reply===429) res.setHeader('Retry-After','1');
+          res.writeHead(reply);
+          res.end(JSON.stringify({error:{code:reply===429?'rate_limit_exceeded':'secret-provider-code',message:'secret-body'}}));
+        } else res.end(JSON.stringify({choices:[{message:{tool_calls:[{function:{
+          name:reply?.name,arguments:JSON.stringify(reply?.args||{})}}]}}]}));
+      });
+      await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+      const warn=console.warn;
+      try {
+        console.warn=(...a)=>warnings.push(a.join(' '));
+        const decide=agent.decideWith({provider:'openai',base:'http://127.0.0.1:'+server.address().port+'/v1',
+          model:'fake',caps:['text','tools','vision']},'secret-key');
+        await run(decide,requests,warnings);
+        assert.doesNotMatch(warnings.join(' '),/secret/);
+      } finally {
+        console.warn=warn;
+        server.closeAllConnections();
+        await new Promise(resolve=>server.close(resolve));
+      }
+    }
+    await test('429 then 503 retry only inference, preserve history and dispatch once',()=>
+      fakeModel([key('Enter','send'),429,503,done,yes],async(decide,requests,warnings)=>{
+        const f=fixture([]);
+        f.ctx.decide=decide;
+        await f.run('Enviar secret-goal','send');
+        assert.equal(f.acts.length,1);
+        assert.equal(f.asks.length,1);
+        assert.equal(requests.length,5);
+        assert.match(requests[1].body,/key Enter/);
+        assert.match(requests[1].body,/secret-goal/);
+        assert.equal(requests[1].body,requests[2].body);
+        assert.equal(requests[2].body,requests[3].body);
+        assert(requests[2].time-requests[1].time>=990);
+        assert.match(warnings.join(' '),/HTTP 429 · rate_limit_exceeded/);
+        assert.match(warnings.join(' '),/HTTP 503/);
+        assert.equal(providers.retryDelay('Wed, 01 Jan 2025 00:00:02 GMT',Date.UTC(2025,0,1)),2000);
+      }));
+    await test('cancel during Retry-After does not retry',()=>fakeModel([429],async(decide,requests)=>{
+      const f=fixture([]);
+      f.ctx.decide=decide;
+      const timer=setInterval(()=>{if(requests.length) f.ctx.controller.abort(Error('stop'))},50);
+      try {
+        await assert.rejects(f.run(),/stop/);
+        assert.equal(requests.length,1);
+      } finally {clearInterval(timer)}
+    }));
+    for(const [failure,count,reason] of [[401,1,/HTTP 401/],[502,3,/HTTP 502/],['reset',3,/rede/]]) {
+      await test('bounded model failures '+failure,()=>fakeModel(Array(count).fill(failure),async(decide,requests)=>{
+        const f=fixture([]);
+        f.ctx.decide=decide;
+        await assert.rejects(f.run(),e=>e instanceof agent.ModelFailure && reason.test(runtime.reason(e,{})));
+        assert.equal(requests.length,count);
+        assert.equal(f.acts.length,0);
+      }));
+    }
     console.log('Failures:', results.length);
     app.exit(results.length ? 1 : 0);
   })

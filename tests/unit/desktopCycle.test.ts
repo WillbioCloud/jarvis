@@ -572,6 +572,25 @@ test('IPC do uiTask vincula a janela, distingue nomes e só despacha depois da a
   }
 });
 
+test('conversa comum por voz e HUD usa resposta rápida sem planejador nem verificador',async()=>{
+  for (const voice of [false,true]) {
+    const f=fixture();
+    const requests:any[]=[];
+    Object.assign(f.service,{loadKeys:async()=>{},hasNvidia:true,hasOpenRouterChat:true,authorizedOwner:()=>true});
+    Object.assign(window.electronAPI!,{
+      getConfig:async()=>({hasOpenRouterChat:true}),
+      desktopAgent:async()=>({answerRole:'fast'}),
+      completeModel:async(q:any)=>{requests.push(q);return {text:'Boa noite, senhor.',managed:true}},
+    });
+    const errors:string[]=[];
+    const cb={onError:(e:string|Error)=>errors.push(String(e))};
+    if(voice) await f.service.streamAudioQuery(null,cb,{text:'Boa noite, como vai?',manualSession:true});
+    else await f.service.streamQuery('Boa noite, como vai?',cb,undefined,'hud');
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(requests.filter(q=>q.role!=='consolidator').map(q=>[q.role,q.verify]),[['fast',false]]);
+  }
+});
+
 test('voz aguarda a tag tardia e não confirma sem recibo',async()=>{
   const f=fixture();
   const events:string[]=[];

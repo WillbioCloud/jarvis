@@ -280,7 +280,7 @@ pub unsafe fn type_text(c: &Choice, f: &Frame, text: &str) -> ResultGuide {
         .chunks(16)
         .enumerate()
     {
-        if !valid(c, f) {
+        if !agent::valid(c, f) {
             return Err(if index == 0 {
                 "changed"
             } else {
@@ -314,8 +314,11 @@ pub unsafe fn dispatch(
 ) -> ResultGuide {
     let h = choice.hwnd as HWND;
     let guard = || -> ResultGuide {
-        if !valid(choice, frame)
-            || (!(AGENT.get() && action == "key") && !super::actions::owns(h, point))
+        if !(if AGENT.get() {
+            agent::valid(choice, frame)
+        } else {
+            valid(choice, frame)
+        }) || (!(AGENT.get() && action == "key") && !super::actions::owns(h, point))
         {
             return Err("changed");
         }
@@ -326,6 +329,7 @@ pub unsafe fn dispatch(
         let name = key_name.ok_or("input")?;
         let extra: Option<&[u16]> = if AGENT.get() {
             match name {
+                "Ctrl+Shift+A" => Some(&[VK_CONTROL, VK_SHIFT, VK_A]),
                 "Ctrl+A" => Some(&[VK_CONTROL, VK_A]),
                 "Ctrl+F" => Some(&[VK_CONTROL, VK_F]),
                 "Ctrl+Z" => Some(&[VK_CONTROL, VK_Z]),

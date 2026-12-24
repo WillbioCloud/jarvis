@@ -4280,7 +4280,7 @@ export class JarvisStreamService {
       const requestVault = vaults.active.vault_id;
       let partial = '';
       const result = await api.completeModel({ route: hasImage ? 'vision' : 'chat', messages: system ? [{role:'system',content:system}, ...messages] : messages, maxTokens,
-        verify: !hasImage, model: routing?.model, role: routing?.answerRole ?? (routing?.route === 'FAST_MEMORY' ? 'fast' : 'heavy'), voiceId },
+        verify: !hasImage && routing?.answerRole!=='fast' && routing?.route!=='FAST_MEMORY', model: routing?.model, role: routing?.answerRole ?? (routing?.route === 'FAST_MEMORY' ? 'fast' : 'heavy'), voiceId },
         voiceId ? token => {
           if (voiceId === this.voiceRequestId) voiceProgress?.(partial += token);
         } : undefined);
@@ -7281,7 +7281,7 @@ export class JarvisStreamService {
       return;
     }
 
-    let localTool = voiceAgentMode==='chat' || audioChatBridgeOutcome === 'read_context_injected'
+    let localTool = voiceAgentMode==='fast' || voiceAgentMode==='chat' || audioChatBridgeOutcome === 'read_context_injected'
       ? null
       : await this.detectLocalToolIntent(merged);
     if (!isCurrent()) return;
@@ -7293,6 +7293,7 @@ export class JarvisStreamService {
       isCurrent,
       {
         consultation,
+        answerRole:voiceAgentMode==='fast' ? 'fast' : undefined,
         recentDecisionsBlock: recentDecisionsAudio,
         sessionTurnsCount: sessionHistoryAudio.length,
         channel: 'orb',
