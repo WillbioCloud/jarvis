@@ -558,6 +558,15 @@ export class AudioStreamPlayer {
     this.resolvePlaybackWaiters();
   }
 
+  public dispose() {
+    this.stopAll();
+    this.analyser?.disconnect();
+    this.analyser=null;
+    void this.ctx?.close().catch(()=>{});
+    this.ctx=null;
+    this.onEndCallback=undefined;
+  }
+
   public getVisualizerData(): Uint8Array {
     if (!this.analyser) return new Uint8Array(0);
     const dataArray = new Uint8Array(this.analyser.frequencyBinCount);

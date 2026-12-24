@@ -15,6 +15,7 @@ export function tailBlocksToRemove(blocksAfterSpeech: number, sampleRate: number
 
 export interface ContinuousSessionCallbacks {
   streaming?: () => boolean;
+  onContinuousPcm?: (pcm:ArrayBuffer)=>void;
   onSpeechPcm?: (pcm:ArrayBuffer) => void;
   onVolume?: (volume: number, frequencyBands: number[]) => void;
   onSoundDetected?: (activeDb: number) => void;
@@ -399,6 +400,7 @@ export class VoiceRecorder {
       this.scriptNode.onaudioprocess = (e) => {
         if (!this.isContinuousMode || myEpoch !== this.continuousEpoch) return;
         const copy = new Float32Array(e.inputBuffer.getChannelData(0));
+        callbacks.onContinuousPcm?.(downsampleAndEncodeWav([copy],sampleRate,false).slice(44));
         receivedBlocks++;
         lastPcmAt = performance.now();
         if (inUtterance) {
@@ -925,7 +927,7 @@ export function turnSilenceMs(preview: string, utteranceSpeechMs?: number): numb
 }
 
 /** Downsampling linear e codificação WAV PCM 16kHz mono. */
-export function downsampleAndEncodeWav(buffers: Float32Array[], inputSampleRate: number): ArrayBuffer {
+export function downsampleAndEncodeWav(buffers: Float32Array[], inputSampleRate: number, applyGain=true): ArrayBuffer {
   let totalLength = 0;
   for (let i = 0; i < buffers.length; i++) totalLength += buffers[i].length;
   if (totalLength === 0) return new ArrayBuffer(0);
@@ -940,7 +942,7 @@ export function downsampleAndEncodeWav(buffers: Float32Array[], inputSampleRate:
   let peak = 0;
   for (let i = 0; i < merged.length; i++) { const a = Math.abs(merged[i]); if (a > peak) peak = a; }
   // Limita o ganho a 3.5x e apenas para sinais >= 0.016 (-36 dBFS) para não inflar áudio distante de TV ao nível da fala próxima.
-  if (peak >= 0.016 && peak < 0.7) {
+  if (applyGain && peak >= 0.016 && peak < 0.7) {
     const g = Math.min(3.5, 0.9 / peak);
     for (let i = 0; i < merged.length; i++) merged[i] *= g;
   }

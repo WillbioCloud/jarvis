@@ -215,7 +215,7 @@ export function wav(pcm: Buffer, rate: number) {
   h.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([h, pcm]);
 }
-export async function transcribe(m: Engine, key: string, bytes: Buffer) {
+export async function transcribe(m: Engine, key: string, bytes: Buffer, vocabulary?: import('./vocabulary').Vocabulary) {
   let text: string;
   if (m.provider === 'gemini') {
     const r = await request(m, key, geminiUrl(m, 'generateContent'), {
@@ -234,6 +234,10 @@ export async function transcribe(m: Engine, key: string, bytes: Buffer) {
     form.append('file', new Blob([new Uint8Array(bytes)], { type: 'audio/wav' }), 'fala.wav');
     form.append('model', m.model);
     form.append('language', 'pt');
+    if (vocabulary && /whisper/i.test(m.model)) {
+      const names=await vocabulary(false);
+      if(names) form.append('prompt','Vocabulário de nomes próprios em português: '+names);
+    }
     text = (await request(m, key, endpoint(m, '/audio/transcriptions'), form)).text;
   }
   if (typeof text !== 'string') throw new EngineError('Transcrição inválida.');

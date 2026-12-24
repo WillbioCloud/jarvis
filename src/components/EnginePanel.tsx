@@ -815,7 +815,7 @@ export function EnginePanel({
             {choices.verifier && <p>O verificador recebe o pedido e a resposta. Se pedir revisão, o Jarvis tenta corrigir e verificar uma vez. Isso pode gerar duas chamadas extras.</p>}
             {live && (
               <p className="text-cyan-200">
-                {liveModel?.provider==='cheaper' ? 'GPT Live usa uma sessão paga por fala. O áudio gravado vai à CheaperInference e a transcrição segue ao agente configurado. A sessão fecha ao ficar ociosa ou ao parar.' : <>Tempo real substitui STT e TTS nas conversas manuais. Após a gravação, o áudio vai direto à API. O
+                {liveModel?.provider==='gemini' ? 'Gemini Live no orbe envia áudio contínuo ao Google e pode gerar cobrança. Com captura automática ligada, os nomes de aplicativos e títulos de janelas também serão enviados ao Google como vocabulário. O agente usa as permissões de captura próprias. A sessão de voz recebe apenas o resultado resumido das ações. Clique no microfone do orbe para encerrar.' : liveModel?.provider==='cheaper' ? 'GPT Live usa uma sessão paga por fala. O áudio gravado vai à CheaperInference e a transcrição segue ao agente configurado. A sessão fecha ao ficar ociosa ou ao parar.' : <>Tempo real substitui STT e TTS nas conversas manuais. Após a gravação, o áudio vai direto à API. O
                 modo oferece conversa sem ferramentas.</>}
               </p>
             )}

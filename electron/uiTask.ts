@@ -469,7 +469,7 @@ class Task {
   }
 }
 
-export function registerUiTasks(main:()=>BrowserWindow|null) {
+export function registerUiTasks(main:()=>BrowserWindow|null, onPermissionChange?:()=>void) {
   let active:Task|undefined,previous:Display|undefined;
   const trusted=(e:Electron.IpcMainEvent|Electron.IpcMainInvokeEvent)=>!!main()&&e.senderFrame===main()?.webContents.mainFrame;
   function finish(task:Task,error?:unknown,receipt?:UiResult){
@@ -483,7 +483,10 @@ export function registerUiTasks(main:()=>BrowserWindow|null) {
   }
   ipcMain.handle('ui:capture-setting',(e,enabled)=>{
     if(!trusted(e))return false;
-    if(typeof enabled==='boolean')fs.writeFileSync(preferencePath(),JSON.stringify({enabled}));
+    if(typeof enabled==='boolean' && enabled!==automaticCapture()){
+      fs.writeFileSync(preferencePath(),JSON.stringify({enabled}));
+      onPermissionChange?.();
+    }
     return automaticCapture();
   });
   ipcMain.on('ui:decision',(e,id,decision)=>{

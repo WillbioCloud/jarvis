@@ -7,7 +7,7 @@ import { DEFAULT_GUIDE } from '../../electron/guideCore';
 import { destination, shortcut, validatePlan, literalPlan } from '../../electron/uiPlan';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { JarvisStreamService } from '../../src/services/geminiStream';
+import { AudioStreamPlayer, JarvisStreamService } from '../../src/services/geminiStream';
 import { OrbSessionController } from '../../src/services/orbSessionController';
 import { vaults } from '../../src/services/vaults';
 import type { ContinuousSessionCallbacks } from '../../src/services/voiceRecorder';
@@ -41,6 +41,60 @@ function fixture(fail = '') {
     ask:(s:string)=>service.streamQuery(s,cb,undefined,'hud'),
     voice:(text:string,manualSession:boolean)=>service.streamAudioQuery(null,cb,{text,manualSession})};
 }
+
+test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e cartão isolado',async t=>{
+  const f=fixture();
+  let rec!:ContinuousSessionCallbacks, receive!:(id:string,event:any)=>void;
+  let active='', stopped=0, opened=0, approvals=0;
+  const sent:string[]=[],player:string[]=[];
+  t.mock.method(AudioStreamPlayer.prototype,'beginStream',()=>player.push('begin'));
+  t.mock.method(AudioStreamPlayer.prototype,'playPcmChunk',async(data:string)=>{player.push(data);return true});
+  t.mock.method(AudioStreamPlayer.prototype,'stopAll',()=>player.push('stop'));
+  Object.assign(window.electronAPI!,{
+    voicePreferences:async()=>({live:true,geminiLive:true}),
+    onGeminiEvent:(cb:typeof receive)=>{receive=cb;return ()=>{}},
+    openGeminiConversation:async(id:string)=>{opened++;active=id;return true},
+    geminiInput:(id:string,op:string)=>{assert.equal(id,active);sent.push(op)},
+  });
+  const voice=Object.assign(f.service,{streamAudioQuery:async()=>{approvals++}});
+  const controller=new OrbSessionController({
+    recorder:{startContinuousSession:async cb=>{rec=cb;return true},stopContinuousSession(){stopped++},cancel(){}},
+    wakeWord:{setManualSessionActive(){},setOrbModeSuspended(){}},streamService:voice,
+  });
+  try {
+    assert(await controller.startSession());
+    receive(active,{type:'ready'});
+    rec.onContinuousPcm!(new ArrayBuffer(1600));
+    rec.onSpeechStart!();
+    await rec.onSegmentReady(new Blob([new ArrayBuffer(16044)]),500,false);
+    receive(active,{type:'audio',data:'AAAA'});
+    rec.onContinuousPcm!(new ArrayBuffer(1600));
+    receive(active,{type:'interrupted'});
+    assert.deepEqual(player,['begin','AAAA','stop']);
+    assert.deepEqual(sent,['pcm','begin','end','pcm']);
+    assert.equal(approvals,0);
+    Object.defineProperty(voice,'awaitingDesktopApproval',{value:true});
+    rec.onContinuousPcm!(new ArrayBuffer(1600));
+    await rec.onSegmentReady(new Blob([new ArrayBuffer(16044)]),500,false);
+    assert.equal(approvals,1);
+    controller.stopSession();
+    receive(active,{type:'audio',data:'late'});
+    assert(!player.includes('late'));
+    assert.deepEqual(sent,['pcm','begin','end','pcm','stop']);
+    assert.equal(stopped,1);
+    assert.equal(opened,1);
+    const previous=vaults.active;
+    try {
+      assert(await controller.startSession());
+      receive(active,{type:'ready'});
+      vaults.active=vaults.guest;
+      vaults.notify();
+      assert(!controller.sessionActive);
+      assert.equal(stopped,2);
+      assert.equal(sent.at(-1),'stop');
+    } finally {vaults.active=previous;vaults.notify()}
+  } finally {controller.dispose()}
+});
 
 test('Orb STT · previews are display-only, final uses speaker path and profile switch cancels',async()=>{
   const f=fixture();

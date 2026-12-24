@@ -67,6 +67,13 @@ const electronAPI = {
     ipcRenderer.on('engines:changed',listener);
     return () => {ipcRenderer.removeListener('engines:changed',listener);};
   },
+  openGeminiConversation:(id:string,profile:string)=>ipcRenderer.invoke('gemini:open',id,profile),
+  geminiInput:(id:string,op:string,buffer?:ArrayBuffer)=>ipcRenderer.send('gemini:input',id,op,buffer),
+  onGeminiEvent:(cb:(id:string,event:import('./engines/geminiConversation').LiveNotice)=>void)=>{
+    const listener=(_:Electron.IpcRendererEvent,id:string,event:import('./engines/geminiConversation').LiveNotice)=>cb(id,event);
+    ipcRenderer.on('gemini:event',listener);
+    return ()=>{ipcRenderer.removeListener('gemini:event',listener)};
+  },
   cancelEngineLive: () => ipcRenderer.send('engines:cancel'),
   engineLive: async (audio:ArrayBuffer,onPcm:(data:string)=>void) => {
     const id=crypto.randomUUID();

@@ -141,6 +141,9 @@ export interface ElectronAPI {
   cancelOrbTts?: (id:string)=>void;
   orbTrace?: (id:string,stage:string,value?:string)=>void;
   orbSttPcm?: (id:string, profile:string, pcm:ArrayBuffer, first:boolean)=>void;
+  openGeminiConversation?:(id:string,profile:string)=>Promise<boolean>;
+  geminiInput?:(id:string,op:'begin'|'pcm'|'end'|'stop',buffer?:ArrayBuffer)=>void;
+  onGeminiEvent?:(cb:(id:string,event:import('../../electron/engines/geminiConversation').LiveNotice)=>void)=>()=>void;
   onOrbSttPreview?: (cb:(id:string,text:string)=>void)=>()=>void;
   transcribeAudio: (
     buffer: ArrayBuffer,
@@ -231,7 +234,7 @@ export interface ElectronAPI {
     clusters: any[];
   }>;
   approveVoiceLocal?: (request: string) => Promise<boolean>;
-  voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings & {engineStt?:boolean;live?:boolean;streamingTts?:boolean;streamingStt?:boolean}>;
+  voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings & {engineStt?:boolean;live?:boolean;geminiLive?:boolean;streamingTts?:boolean;streamingStt?:boolean}>;
   saveVoicePreferences?: (patch: Partial<import('../../electron/voicePreferences').VoicePreferences>) =>
     Promise<import('../../electron/voicePreferences').VoiceSettings>;
   voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;

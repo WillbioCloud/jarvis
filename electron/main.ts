@@ -1,7 +1,9 @@
 import {recoverCursor} from './nativeCursor';
-import { registerWindowGuide, executable as guideExecutable } from './windowGuide';
+import { registerWindowGuide, openWindowTitles, executable as guideExecutable } from './windowGuide';
 import {registerAgent} from './agentRuntime';
-import { registerUiTasks } from './uiTask';
+import { registerUiTasks, automaticCapture } from './uiTask';
+import { catalog as installedApps } from './windowsApps';
+import { vocabularySource } from './engines/vocabulary';
 import { SUPER_VL } from './guideCore';
 import { registerLocalDesktop } from './localDesktop';
 import { uiTools } from './uiTools';
@@ -581,7 +583,8 @@ let cloudflareSttCooldownUntil = 0;
 let lastAmbientSttResult: AmbientSttState = createInitialAmbientSttState();
 
 function setupIPC() {
-  const engines = registerEngines(() => mainWindow,()=>voice.read());
+  const vocabulary = vocabularySource(automaticCapture, installedApps, openWindowTitles);
+  const engines = registerEngines(() => mainWindow,()=>voice.read(),vocabulary);
 
   const voiceSettings = () => {
     const choices = engines.store.view().choices;
@@ -590,6 +593,7 @@ function setupIPC() {
       tts: choices.tts==='builtin' ? 'pocket' as const : choices.tts==='profiles'?'profiles' as const:base.tts,
       streamingTts: isInworldTts(engines.store.selected('tts')),
       streamingStt: isInworldStt(engines.store.selected('stt')),
+      geminiLive: engines.store.selected('realtime')?.provider==='gemini',
       engineStt: !!engines.store.selected('stt'), live: !!engines.store.selected('realtime')};
   };
   const voice = voicePreferences(app.getPath('userData'));
@@ -1700,12 +1704,18 @@ function setupIPC() {
     }
   };
   ipcMain.handle('cloudflare:transcribe', (_event,...args:Parameters<typeof transcribeTurn>)=>transcribeTurn(...args));
-  registerAgent(()=>mainWindow,engines.store,async (wav,localOnly)=>{
+  const delegate = registerAgent(()=>mainWindow,engines.store,async (wav,localOnly)=>{
     const auth=await speakerAuth.verifySpeaker(wav,{skipClusterRegistration:true});
     if(!auth.ownerEnrolled || !auth.verified || auth.role!=='owner')return {owner:false,text:''};
     const result=await transcribeTurn(wav,'active',{id:'owner',words:[],localOnly,skipSpeakerAuth:true});
     return {owner:true,text:result.success && 'text' in result ? result.text || '' : ''};
   },engines.diagnostics);
+  registerUiTasks(() => mainWindow,engines.closeConversation);
+  engines.enableConversation(delegate,async wav=>{
+    if (!speakerAuth.getVoiceStatus().ownerEnrolled) return !voice.read().requireBiometrics;
+    const who=await speakerAuth.verifySpeaker(wav,{skipClusterRegistration:true});
+    return !!who.verified && who.role==='owner';
+  });
 
   // Gestão Autônoma do Ciclo de Memória de 30 Dias
   ipcMain.handle('memory:get-status', () => {
@@ -2270,7 +2280,7 @@ app.whenReady().then(() => {
   try{recoverCursor(guideExecutable())}catch{console.error('[Desktop] Falha ao restaurar o cursor.');}
   setupIPC();
   registerWindowGuide(() => mainWindow);
-  registerUiTasks(() => mainWindow);
+
 
 
   // Wake word 24/7: evita que o sistema suspenda o renderer em background

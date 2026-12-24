@@ -10,7 +10,7 @@ import { catalog, lastChromeDirectory, readChromeProfiles, startCatalogApp } fro
 type Tool = { name: string; args: Record<string, unknown> };
 export type Decide = (request: Chat, signal: AbortSignal) => Promise<Tool>;
 export { ModelFailure };
-async function predict(model:Engine,key:string,query:Chat,signal:AbortSignal,check?:(query:Chat)=>void) {
+async function predict(model:Engine,key:string,query:Chat,signal:AbortSignal,check?:(query:Chat)=>void,waiting?:()=>void) {
   // Retry only inference. Neither observation nor dispatch is inside this loop.
   for (let attempt=1;;attempt++) {
     signal.throwIfAborted();
@@ -36,6 +36,7 @@ async function predict(model:Engine,key:string,query:Chat,signal:AbortSignal,che
       console.warn('[Desktop] modelo · tentativa',attempt,failure.message,
         retry ? '· espera '+delay+' ms' : '· encerrado');
       if (!retry) throw failure;
+      if (failure.status===429) waiting?.();
       try { await sleep(delay,undefined,{signal}); }
       catch {
         if (signal.reason?.message==='timeout') throw failure;
@@ -45,7 +46,7 @@ async function predict(model:Engine,key:string,query:Chat,signal:AbortSignal,che
   }
 }
 export const decideWith =
-  (model: Engine, key: string, check?: (query:Chat)=>void): Decide =>
+  (model: Engine, key: string, check?: (query:Chat)=>void, waiting?:()=>void): Decide =>
   async (request, signal) => {
     // Remote reasoning models may spend the output budget before emitting the tool call.
     const local = model.provider === 'ollama' || model.provider === 'local';
@@ -58,7 +59,7 @@ export const decideWith =
         ' Represente a chamada apenas com JSON {"name":"nome","args":{...}} seguindo uma destas funções: '+JSON.stringify(query.agentTools)} : m),
     } : query;
     const start = performance.now();
-    const reply = await predict(model, key, input, signal, check).finally(() =>
+    const reply = await predict(model, key, input, signal, check, waiting).finally(() =>
       console.info(
         '[Desktop] modelo',
         model.model,

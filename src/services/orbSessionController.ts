@@ -2,7 +2,7 @@ import type { ChatAttachment } from './chatAttachment';
 import { vaults } from './vaults';
 import { voiceRecorder, type ContinuousSessionCallbacks } from './voiceRecorder';
 import { wakeWordService } from './wakeWordService';
-import { jarvisStreamService, type StreamCallbacks, type AgentStep } from './geminiStream';
+import { AudioStreamPlayer, jarvisStreamService, type StreamCallbacks, type AgentStep } from './geminiStream';
 import {
   orbAudioGate,
   type OrbDiagnosticSessionSummary,
@@ -162,6 +162,7 @@ export class OrbSessionController {
   }
 
   public dispose(): void {
+    if (this.liveStop) this.stopSession();
     this.gateUnsubscribe?.();
     this.gateUnsubscribe = undefined;
   }
@@ -252,6 +253,117 @@ export class OrbSessionController {
     return count;
   }
 
+  private liveStop?:()=>void;
+
+  private async startGemini(gen:number, profile:string) {
+    const api=window.electronAPI!;
+    const id=crypto.randomUUID();
+    const player=new AudioStreamPlayer();
+    const current=()=>this.isGenValid(gen) && profile===vaults.active.vault_id;
+    let connected=false, playing=false, segment=0;
+    const stopAudio=()=>{
+      playing=false;
+      player.stopAll();
+    };
+    const finish=(hint:string)=>{
+      if(!this.isGenValid(gen)) return;
+      this.stopSession();
+      this.setTemporaryHint(hint,5000);
+    };
+    const profileOff=vaults.subscribe(()=>{
+      if(!current()) finish('Perfil alterado. Gemini Live encerrado.');
+    });
+    const listen=()=>this.updateSnapshot({phase:'awaiting_speech',statusHint:'Gemini Live · ouvindo'});
+    player.setOnEnd(()=>{
+      playing=false;
+      if(current() && connected && this.phase==='speaking') listen();
+    });
+    const off=api.onGeminiEvent!((session,event)=>{
+      if(session!==id || !current()) return;
+      switch(event.type) {
+        case 'ready': connected=true; listen(); break;
+        case 'reconnecting':
+          connected=false; stopAudio(); segment++;
+          this.updateSnapshot({phase:'opening',transcript:'',statusHint:'Reconectando ao Gemini Live…'});
+          break;
+        case 'closed': finish('Gemini Live encerrado.'); break;
+        case 'error': finish('Gemini Live indisponível. Confira o acesso e a conexão.'); break;
+        case 'limit': this.updateSnapshot({transcript:'',statusHint:'Agente aguardando limite da API…'}); break;
+        case 'caption':
+          this.updateSnapshot({transcript:(this.snapshot.transcript+event.data).slice(-300)});
+          break;
+        case 'interrupted':
+          stopAudio();
+          this.updateSnapshot({phase:'capturing_speech',statusHint:'Ouvindo…'});
+          break;
+        case 'finished': player.markStreamFinished(); if (!playing) listen(); break;
+        case 'audio':
+          if(!connected || this.streamService.awaitingDesktopApproval) return;
+          if(!playing) {
+            playing=true;
+            try { player.beginStream(); } catch { finish('Saída de áudio indisponível.'); return; }
+            this.updateSnapshot({phase:'speaking',statusHint:null});
+          }
+          void player.playPcmChunk(event.data).then(ok=>{if(!ok) finish('Falha ao reproduzir áudio do Gemini.');});
+          break;
+      }
+    });
+    const approvalOff=api.onDesktopApproval?.(card=>{
+      if(!current() || !card) return;
+      stopAudio();
+      this.updateSnapshot({phase:'awaiting_speech',transcript:'',statusHint:'Aguardando sua confirmação…'});
+    });
+    this.liveStop=()=>{
+      connected=false;
+      off(); profileOff(); approvalOff?.();
+      player.dispose();
+      api.geminiInput?.(id,'stop');
+    };
+    this.updateSnapshot({statusHint:'Conectando ao Gemini Live…'});
+    const started=await this.recorder.startContinuousSession({
+      getAssistantOutputLevel:()=>{
+        const levels=player.getVisualizerData();
+        return levels.length ? Math.sqrt(levels.reduce((s,n)=>s+(n/255)**2,0)/levels.length) : 0;
+      },
+      onContinuousPcm:pcm=>{
+        if(current() && connected && !this.streamService.awaitingDesktopApproval)
+          api.geminiInput!(id,'pcm',pcm);
+      },
+      onVolume:micVolume=>{if(current()) this.updateSnapshot({micVolume});},
+      onSpeechStart:()=>{
+        if(!current() || !connected) return;
+        segment++;
+        this.updateSnapshot({phase:'capturing_speech',transcript:''});
+        if(!this.streamService.awaitingDesktopApproval) api.geminiInput!(id,'begin');
+      },
+      onDiscard:()=>{
+        if(!current() || !connected) return;
+        api.geminiInput!(id,'end');
+        if(!playing) listen();
+      },
+      onSegmentReady:async(blob,_duration,_barge,_end,metrics)=>{
+        if(!current() || !connected) return;
+        if(!playing) listen();
+        if(this.streamService.awaitingDesktopApproval) {
+          await this.streamService.streamAudioQuery(blob,{}, {text:'',manualSession:true,metrics});
+          return;
+        }
+        const turn=segment;
+        const wav=await blob.arrayBuffer();
+        if(current() && connected && turn===segment) api.geminiInput!(id,'end',wav);
+      },
+      onCaptureStopped:()=>finish('Microfone desconectado.'),
+      onError:()=>finish('Microfone indisponível.'),
+      isAssistantBusy:()=>({thinking:false,speaking:playing}),
+    });
+    if(!current()) return false;
+    if(!started || !await api.openGeminiConversation!(id,profile)) {
+      finish('Não foi possível iniciar o Gemini Live.');
+      return false;
+    }
+    return current();
+  }
+
   public async startSession(): Promise<boolean> {
     if (this.snapshot.sessionActive) return true;
     if (this.startInFlightPromise) return this.startInFlightPromise;
@@ -276,6 +388,14 @@ export class OrbSessionController {
     const p = (async () => {
       const api = typeof window === 'undefined' ? undefined : window.electronAPI;
       let profile = vaults.active.vault_id;
+      if(api?.openGeminiConversation && api.onGeminiEvent && api.geminiInput) {
+        const settings=await api.voicePreferences?.();
+        if(!this.isGenValid(myGen) || profile!==vaults.active.vault_id) {
+          if(this.isGenValid(myGen)) this.stopSession();
+          return false;
+        }
+        if(settings?.geminiLive) return this.startGemini(myGen,profile);
+      }
       let streamingStt = false;
       let previewTimer: ReturnType<typeof setTimeout> | undefined;
       const unsubscribe = vaults.subscribe(() => {
@@ -487,6 +607,8 @@ export class OrbSessionController {
   }
 
   public stopSession(): void {
+    this.liveStop?.();
+    this.liveStop=undefined;
     if (this.diagnosticId && typeof window !== 'undefined') window.electronAPI?.orbTrace?.(this.diagnosticId,'turno.cancelado');
     this.diagnosticId = this.previewId = undefined;
     this.releasePreview?.();

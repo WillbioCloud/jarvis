@@ -159,11 +159,14 @@ export function registerAgent(
   ipcMain.on('ui:stop', (e) => {
     if (e.senderFrame === main()?.webContents.mainFrame) stop();
   });
-  ipcMain.handle('desktop:agent', async (e, goal: unknown, voice = false, classify = false, traceId?:string) => {
-    const owner = main();
+  ipcMain.handle('desktop:agent', (e, goal: unknown, voice = false, classify = false, traceId?:string) => {
+    const owner=main();
+    if (!owner || e.senderFrame !== owner.webContents.mainFrame) return null;
+    return execute(owner,goal,voice,classify,traceId);
+  });
+  async function execute(owner:BrowserWindow, goal:unknown, voice:boolean, classify:boolean, traceId?:string,
+    live?:{signal:AbortSignal; waiting:()=>void}) {
     if (
-      !owner ||
-      e.senderFrame !== owner.webContents.mainFrame ||
       process.platform !== 'win32' ||
       typeof goal !== 'string' ||
       !goal.trim() ||
@@ -181,6 +184,8 @@ export function registerAgent(
     if (!capable(model) && !advisory) return { unavailable: true };
     stop();
     const controller = (active = new AbortController());
+    const cancel=()=>controller.abort(Error('stop'));
+    live?.signal.addEventListener('abort',cancel,{once:true});
     const timer = setTimeout(() => controller.abort(Error('timeout')), 178000);
     let view: Display | undefined;
     let restoreHud: (() => void) | undefined;
@@ -214,7 +219,7 @@ export function registerAgent(
       const chooseModel = async (m: Engine) => decideWith(m, await store.key(m), q => {
         if (!local(m) && q.messages.some(msg => Array.isArray(msg.content)) && !automaticCapture())
           throw Error('captureOff');
-      });
+      },live?.waiting);
       const classifyRequest = await chooseModel(classifier);
       let predict = classifier === model ? classifyRequest : undefined;
       const decide: typeof classifyRequest = async (q, signal) => {
@@ -237,6 +242,7 @@ export function registerAgent(
         controller.signal.throwIfAborted();
         intent = await route(goal, decide, controller.signal, context);
       }
+      if (live && (context.project || !intent)) return { result:'denied' as const };
       if (context.project) {
         console.info('[Desktop] rota project', context.project);
         const message = await diagnoseProject(app.getAppPath(), goal, decide, controller.signal);
@@ -345,8 +351,10 @@ export function registerAgent(
           return [point.x, point.y];
         },
       });
+      controller.signal.throwIfAborted();
       outcome = 'verified';
       console.info('[Desktop] tarefa conferida');
+      if (live) return {result:'verified' as const};
       return { message: 'Concluído e conferido na tela, senhor.' };
     } catch (e) {
       const failure = e instanceof ModelFailure && controller.signal.reason?.message==='timeout'
@@ -355,6 +363,12 @@ export function registerAgent(
         failure?.message,
       );
       outcome = interrupted ? 'cancelled' : execution.dispatched ? 'unverified' : 'failed';
+      if (live) {
+        if (interrupted) return {result:'cancelled' as const};
+        if (execution.dispatched) return {result:'unverified' as const};
+        if (failure instanceof ModelFailure && failure.status===429) return {result:'limited' as const};
+        return {result:'failed' as const};
+      }
       return { message: reason(failure, started ? execution : undefined) };
     } finally {
       try {
@@ -369,7 +383,16 @@ export function registerAgent(
       clearTimeout(timer);
       controller.abort();
       if (view && !view.win.isDestroyed()) view.win.destroy();
+      live?.signal.removeEventListener('abort',cancel);
       if (active === controller) active = undefined;
     }
-  });
+  }
+  const delegate:import('./engines/geminiConversation').Delegate = async(goal,signal,waiting)=>{
+    const owner=main();
+    if (!owner || owner.isDestroyed() || signal.aborted) return 'cancelled';
+    if (active || pending) return 'busy';
+    const reply=await execute(owner,goal,true,false,undefined,{signal,waiting});
+    return reply?.result ?? 'failed';
+  };
+  return delegate;
 }

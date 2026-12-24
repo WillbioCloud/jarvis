@@ -31,6 +31,16 @@ function options() {
   return { windowsHide: true, env: { SystemRoot: process.env.SystemRoot } };
 }
 
+export function openWindowTitles(): Promise<string[]> {
+  return new Promise(resolve=>{
+    execFile(executable(), ['list'], {...options(), timeout:1500, encoding:'utf8'}, (err,out)=>{
+      try {
+        resolve(err ? [] : (JSON.parse(out) as Choice[]).filter(c=>c.pid!==process.pid).map(c=>c.title));
+      } catch { resolve([]); }
+    });
+  });
+}
+
 type Trace = {
   model: GuideModel;
   httpStatus: number | null;

@@ -1,3 +1,5 @@
+import { GeminiConversation, type Delegate } from './geminiConversation';
+import { spawn } from 'node:child_process';
 import { gptLive } from './gptLive';
 import { inworldTts } from './inworldTts';
 import { isInworldTts } from './schema';
@@ -25,6 +27,7 @@ import { cheaperModels, cheaperDraft, cheaperSession, fetchCheaperModels } from 
 export function registerEngines(
   main: () => BrowserWindow | null,
   voice?: () => { stt: string; tts: string },
+  vocabulary?: import('./vocabulary').Vocabulary,
 ) {
   const store = new EngineCatalog(app.getPath('userData'), safeStorage, process.env);
   const index = new MemoryIndex();
@@ -111,6 +114,62 @@ export function registerEngines(
     if (speech?.id === id && speech.profile === profile) speech.append(Buffer.from(chunk));
   });
   let realtime: AbortController | undefined;
+  let live: {id:string; session?:GeminiConversation; close:()=>void} | undefined;
+  const closeConversation=()=>live?.close();
+  app.once('before-quit',closeConversation);
+  function enableConversation(execute:Delegate,verify:(wav:ArrayBuffer)=>Promise<boolean>) {
+    ipcMain.handle('gemini:open',async(e,id:string,profile:string)=>{
+      const model=store.selected('realtime');
+      if(!trusted(e) || !model || model.provider!=='gemini' || !supports(model,'realtime') ||
+        realtime || live || typeof profile!=='string' || typeof id!=='string' || !/^[a-f0-9-]{36}$/.test(id)) return false;
+      const sender=e.sender;
+      let notice:ReturnType<typeof spawn>|undefined;
+      const close=()=>{
+        if(live?.close!==close) return;
+        const current=live;
+        live=undefined;
+        sender.off('destroyed',close);
+        sender.off('did-start-navigation',close);
+        sender.off('render-process-gone',close);
+        current.session?.stop();
+        if(notice?.exitCode===null) notice.kill();
+        if(!sender.isDestroyed()) sender.send('gemini:event',id,{type:'closed'});
+      };
+      live={id,close};
+      sender.once('destroyed',close);
+      sender.once('did-start-navigation',close);
+      sender.once('render-process-gone',close);
+      try {
+        const key=await store.key(model);
+        if(live?.close!==close || !key) {close();return false;}
+        const session=live.session=new GeminiConversation({
+          key,execute,verify:async wav=>profile==='owner' && await verify(wav),
+          vocabulary:async()=>vocabulary ? vocabulary(true) : '',
+          emit:event=>{
+            if(live?.close!==close || sender.isDestroyed()) return;
+            if(event.type==='limit' && notice?.exitCode!==null) {
+              // Fixed local announcement. No request text or second remote synthesis.
+              notice=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+                "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('Senhor, aguardo a liberação do limite da API para tentar novamente.')"],
+                {windowsHide:true,stdio:'ignore',env:{SystemRoot:process.env.SystemRoot}});
+              notice.on('error',()=>console.warn('[Live] Aviso de limite por voz indisponível.'));
+            }
+            if(event.type!=='closed') sender.send('gemini:event',id,event);
+            if(event.type==='error'||event.type==='closed') close();
+          },
+        });
+        void session.start();
+        return true;
+      } catch {close();return false;}
+    });
+    ipcMain.on('gemini:input',(e,id,op,buffer)=>{
+      if(!trusted(e) || !live || live.id!==id) return;
+      if(op==='stop') return closeConversation();
+      if(op==='begin') live.session?.beginSpeech();
+      if(op==='end') live.session?.endSpeech(buffer instanceof ArrayBuffer?buffer:undefined);
+      if(op==='pcm' && buffer instanceof ArrayBuffer) live.session?.pcm(buffer);
+    });
+  }
   let liveClosed: Promise<void> | undefined;
   app.once('before-quit', () => realtime?.abort());
   let activeTest = false;
@@ -150,6 +209,7 @@ export function registerEngines(
       const state = store.view();
       if (prev.revision !== state.revision) {
         stopSpeech();
+        closeConversation();
         realtime?.abort();
         const before = resolve(prev, 'embedding'),
           after = store.selected('embedding');
@@ -176,6 +236,7 @@ export function registerEngines(
         )
           throw new EngineError('Capacidade indisponível.');
         const start = Date.now();
+        if (cap==='realtime' && live) throw new EngineError('Encerre a sessão Gemini antes de testar.');
         if (ci) {
           if (realtime) throw new EngineError('Outra sessão está ativa.');
           ciController = realtime = new AbortController();
@@ -226,11 +287,12 @@ export function registerEngines(
     }
   });
   ipcMain.on('engines:cancel', (e) => {
-    if (trusted(e)) realtime?.abort();
+    if (trusted(e)) { realtime?.abort(); closeConversation(); }
   });
   ipcMain.handle('engines:live', async (event, id: string, audio: ArrayBuffer) => {
     const m = store.selected('realtime');
     if (!trusted(event) || !m || !supports(m, 'realtime')) return { active: false };
+    if (live) return {active:true,error:'O Gemini Live já está ativo no orbe.'};
     const endBy = performance.now() + 20000;
     const previous = liveClosed;
     realtime?.abort();
@@ -282,6 +344,8 @@ export function registerEngines(
   return {
     store,
     diagnostics,
+    enableConversation,
+    closeConversation,
     async stt(bytes: ArrayBuffer, profile = '', streamId?: string) {
       const m = store.selected('stt')!;
       if (streamId || isInworldStt(m)) {
@@ -305,7 +369,7 @@ export function registerEngines(
       }
       const done = traceEngine('STT', m);
       try {
-        const text = await transcribe(m, await store.key(m), Buffer.from(bytes));
+        const text = await transcribe(m, await store.key(m), Buffer.from(bytes), vocabulary);
         done();
         return text;
       } catch (e) {

@@ -510,9 +510,10 @@ app
       const warn=console.warn;
       try {
         console.warn=(...a)=>warnings.push(a.join(' '));
+        const waits=[];
         const decide=agent.decideWith({provider:'openai',base:'http://127.0.0.1:'+server.address().port+'/v1',
-          model:'fake',caps:['text','tools','vision']},'secret-key');
-        await run(decide,requests,warnings);
+          model:'fake',caps:['text','tools','vision']},'secret-key',undefined,()=>waits.push('limit'));
+        await run(decide,requests,warnings,waits);
         assert.doesNotMatch(warnings.join(' '),/secret/);
       } finally {
         console.warn=warn;
@@ -521,13 +522,14 @@ app
       }
     }
     await test('429 then 503 retry only inference, preserve history and dispatch once',()=>
-      fakeModel([key('Enter','send'),429,503,done,yes],async(decide,requests,warnings)=>{
+      fakeModel([key('Enter','send'),429,503,done,yes],async(decide,requests,warnings,waits)=>{
         const f=fixture([]);
         f.ctx.decide=decide;
         await f.run('Enviar secret-goal','send');
         assert.equal(f.acts.length,1);
         assert.equal(f.asks.length,1);
         assert.equal(requests.length,5);
+        assert.deepEqual(waits,['limit']);
         assert.match(requests[1].body,/key Enter/);
         assert.match(requests[1].body,/secret-goal/);
         assert.equal(requests[1].body,requests[2].body);
@@ -555,6 +557,48 @@ app
         assert.equal(f.acts.length,0);
       }));
     }
+    await test('Live IPC: isolated sender, one session, capture permission revocation, cleanup',async()=>{
+      const {ipcMain}=require('electron');
+      const {EventEmitter}=require('node:events');
+      const {registerEngines}=require(path.join(out,'engines/runtime'));
+      const {registerUiTasks}=require(path.join(out,'uiTask'));
+      const {GeminiConversation}=require(path.join(out,'engines/geminiConversation'));
+      const {initial}=require(path.join(out,'engines/schema'));
+      const original=GeminiConversation.prototype.start, handle=ipcMain.handle;
+      const handlers=new Map(),sent=[];
+      const sender=Object.assign(new EventEmitter(),{
+        mainFrame:{},isDestroyed:()=>false,send:(...args)=>sent.push(args),
+      });
+      const event={sender,senderFrame:sender.mainFrame};
+      const main=()=>({webContents:sender});
+      let starts=0;
+      try {
+        ipcMain.handle=(name,fn)=>handlers.set(name,fn);
+        GeminiConversation.prototype.start=async function(){starts++};
+        const engines=registerEngines(main);
+        engines.store.selected=()=>initial.find(m=>m.model==='gemini-3.8-live');
+        engines.store.key=async()=> 'private-test-key';
+        engines.enableConversation(async()=> 'failed',async()=>false);
+        registerUiTasks(main,engines.closeConversation);
+        const open=handlers.get('gemini:open'), permission=handlers.get('ui:capture-setting');
+        const id='11111111-2222-3333-4444-555555555555';
+        permission(event,true);
+        assert.equal(await open({...event,senderFrame:{}},id,'owner'),false);
+        assert.equal(await open(event,id,'owner'),true);
+        assert.equal(await open(event,id,'owner'),false);
+        assert.equal(starts,1);
+        permission(event,false);
+        assert.deepEqual(sent,[['gemini:event',id,{type:'closed'}]]);
+        assert.equal(sender.listenerCount('destroyed'),0);
+        assert.equal(await open(event,id,'owner'),true);
+        sender.emit('render-process-gone');
+        assert.equal(sent.length,2);
+        assert.equal(sender.listenerCount('did-start-navigation'),0);
+      } finally {
+        ipcMain.handle=handle;
+        GeminiConversation.prototype.start=original;
+      }
+    });
     console.log('Failures:', results.length);
     app.exit(results.length ? 1 : 0);
   })

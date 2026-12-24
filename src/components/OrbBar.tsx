@@ -131,7 +131,7 @@ export const OrbBar: React.FC<OrbBarProps> = ({
 
   const signal = capturingSpeech && sessionActive ? 'user' : visualState === 'speaking' ? 'jarvis' : undefined;
   const caption = opening
-    ? 'Abrindo microfone…'
+    ? statusHint || 'Abrindo microfone…'
     : statusHint?.startsWith('STT') || statusHint?.startsWith('Falha na transcrição') ? statusHint
     : partialId && transcript ? transcript
     : visualState === 'thinking' ? labels.thinking

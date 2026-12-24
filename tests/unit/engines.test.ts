@@ -1,4 +1,5 @@
 import test from 'node:test';
+import './geminiConversation.test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,6 +17,31 @@ import { chat, probe, transcribe, synthesize } from '../../electron/engines/prov
 import { MemoryIndex, benchmark, compatibility, download } from '../../electron/engines/semantic';
 import { liveSession } from '../../electron/engines/realtime';
 import { hybridMemory } from '../../src/services/hybridMemory';
+
+import { vocabularySource } from '../../electron/engines/vocabulary';
+
+test('Whisper vocabulary is dynamic, bounded and respects consent at dispatch',async t=>{
+  let allowed=false, scans=0;
+  const names=vocabularySource(()=>allowed,async()=>Array.from({length:80},(_,i)=>({name:'Aplicativo '+i})),
+    async()=>{scans++;return ['Claude - Meu navegador','secret token=abc','<command>','login@empresa.com']});
+  let prompt='';
+  t.mock.method(globalThis,'fetch',async(_:string,options:RequestInit)=>{
+    prompt=String((options.body as FormData).get('prompt'));
+    return json({text:'oi'});
+  });
+  const whisper={...gemma,provider:'openai' as const,model:'whisper-large-v3'};
+  await transcribe(whisper,'',Buffer.alloc(100),names);
+  assert.match(prompt,/Aplicativo 0/);
+  assert.equal(scans,0);
+  assert.equal(await names(true),'');
+  allowed=true;
+  await transcribe(whisper,'',Buffer.alloc(100),names);
+  assert.match(prompt,/Claude/);
+  assert.doesNotMatch(prompt,/secret|command|empresa/);
+  assert.ok(prompt.length<=410);
+  const revoked=vocabularySource(()=>allowed,async()=>[{name:'App'}],async()=>{allowed=false;return ['Privado']});
+  assert.equal(await revoked(true),'');
+});
 
 const [gemma, nemo, free, gemini, gpt] = initial;
 const fakeStorage = {
