@@ -27,7 +27,8 @@ export function previousChat(env: NodeJS.ProcessEnv) {
     };
 }
 
-export async function complete(store: EngineCatalog, q: Query, signal?: AbortSignal, env = process.env) {
+export async function complete(store: EngineCatalog, q: Query, signal?: AbortSignal, env = process.env,
+  observe?: (model:import('./schema').Engine,key:string)=>void) {
   const route = store.route(q.role, q.route !== 'chat');
   const legacy =
     !route.managed && q.route === 'chat' && (q.verify || q.role==='fast') && !q.desktopTools ? previousChat(env) : undefined;
@@ -50,6 +51,7 @@ export async function complete(store: EngineCatalog, q: Query, signal?: AbortSig
     const verifier = q.verify && q.route === 'chat' && !q.desktopTools && store.selected('verifier');
     const directAnswer = role !== 'heavy' && role !== 'vision';
     const key = legacy?.key || (await store.key(model));
+    if (key) observe?.(model,key);
     const result = await chat(model, key, { ...q, directAnswer }, signal);
     done(
       undefined,

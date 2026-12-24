@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import {
   capabilities,
   classifyAudio,
+  geminiProtocol,
   connections,
   connectionId,
   type Connection,
@@ -99,7 +100,7 @@ function parseDraft(d: Draft, id: string): Engine {
   if (d.provider === 'ollama' && d.caps.some((c) => c === 'audio'))
     throw new EngineError('Use o servidor local compatível com OpenAI para áudio.');
   if (
-    d.caps.includes('audio') &&
+    d.caps.includes('audio') && !geminiProtocol(d) &&
     (!d.audio?.length || !d.audio.every((t) => ['stt', 'tts', 'realtime'].includes(t)))
   )
     throw new EngineError('Indique a direção do áudio.');
@@ -153,6 +154,14 @@ export class EngineCatalog {
   }
   selected(role: Role) {
     return resolve(this.data.catalog, role);
+  }
+  // Keys don't disclose the Google project. An explicit project ID groups
+  // multiple credentials. Otherwise isolate each configured credential.
+  geminiProject(m: Engine) {
+    const project = this.env.JARVIS_GEMINI_PROJECT_ID?.trim();
+    const scope = project || this.data.encrypted[m.id] || this.data.encrypted[connectionId(m)] ||
+      this.env.GEMINI_API_KEY?.trim() || 'unconfigured';
+    return createHash('sha256').update(scope).digest('hex');
   }
   private environmentKey(p: Connection) {
     const env = this.env;

@@ -1,10 +1,11 @@
 import { GeminiConversation, type Delegate } from './geminiConversation';
 import { spawn } from 'node:child_process';
+import { OrbUsage } from './orbUsage';
 import { gptLive } from './gptLive';
 import { inworldTts } from './inworldTts';
 import { isInworldTts } from './schema';
 import { InworldTurn } from './inworldStt';
-import { OrbDiagnostics } from './orbDiagnostics';
+import { OrbDiagnostics, safeVoiceText } from './orbDiagnostics';
 import { traceCommand, traceEngine } from './log';
 import { discover } from './discovery';
 import { app, ipcMain, safeStorage, type BrowserWindow } from 'electron';
@@ -22,7 +23,7 @@ import { probe, synthesize, transcribe } from './providers';
 import { MemoryIndex, download, benchmark, compatibility } from './semantic';
 import { liveSession } from './realtime';
 
-import { cheaperLive, routerProtocol } from './schema';
+import { cheaperLive, routerProtocol, geminiProtocol } from './schema';
 import { cheaperModels, cheaperDraft, cheaperSession, fetchCheaperModels } from './cheaper';
 export function registerEngines(
   main: () => BrowserWindow | null,
@@ -33,6 +34,18 @@ export function registerEngines(
   const index = new MemoryIndex();
   const trusted = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
     !!main() && event.senderFrame === main()?.webContents.mainFrame;
+  const usage = new OrbUsage(app.getPath('userData'), () => store.view(), () => store.selected('realtime'), value => {
+    const win = main();
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      try { win.webContents.send('orb:usage',value); } catch { /* Renderer closed during delivery. */ }
+    }
+  },undefined,m=>store.geminiProject(m));
+  ipcMain.handle('orb:usage',event=>trusted(event) ? usage.selection() : null);
+  const observedKey = async (m:import('./schema').Engine) => {
+    const key=await store.key(m);
+    if (key) usage.engine(m,key);
+    return key;
+  };
   let synthesis: {id:string; controller:AbortController} | undefined;
   const stopTts=()=>synthesis?.controller.abort();
   app.once('before-quit',stopTts);
@@ -53,7 +66,7 @@ export function registerEngines(
     sender.once('did-start-navigation',cancel);
     sender.once('render-process-gone',cancel);
     try {
-      await inworldTts(m,store.key(m),id,text,controller.signal,
+      await inworldTts(m,observedKey(m),id,text,controller.signal,
         pcm=>sender.send('orb:tts-pcm',id,pcm),
         stage=>{if (traceId) diagnostics.mark(traceId,stage)});
       return {model:m.model,voice:m.voice};
@@ -68,13 +81,23 @@ export function registerEngines(
   });
   let speech: InworldTurn | undefined;
   const diagnostics = new OrbDiagnostics();
+  ipcMain.handle('orb:live-transcript',(event,enabled?:boolean)=>{
+    if(!trusted(event)) return false;
+    if(typeof enabled==='boolean') diagnostics.liveOutput=enabled;
+    return diagnostics.liveOutput;
+  });
   ipcMain.handle('orb:diagnostics', (event, enabled?:boolean) => {
     if (!trusted(event)) return false;
     if (typeof enabled === 'boolean') diagnostics.set(enabled);
     return diagnostics.enabled;
   });
   ipcMain.on('orb:diagnostic-event', (event, id:string, stage:string, value?:string) => {
-    if (!trusted(event) || !diagnostics.enabled) return;
+    if (!trusted(event)) return;
+    if(live?.id===id && typeof stage==='string') {
+      live.session?.renderer(stage);
+      return;
+    }
+    if(!diagnostics.enabled)return;
     if (stage === 'fala.inicio') {
       const stt = store.selected('realtime') || store.selected('stt');
       value = stt?.model || store.view().choices.stt || voice?.().stt || 'local';
@@ -107,7 +130,7 @@ export function registerEngines(
         wc.off('render-process-gone',stopSpeech);
         wc.off('did-start-navigation',stopSpeech);
       };
-      speech = new InworldTurn(id,profile,m,store.key(m), text => {
+      speech = new InworldTurn(id,profile,m,observedKey(m), text => {
         if (speech?.id === id && !wc.isDestroyed()) wc.send('orb:stt-preview',id,text);
       }, undefined, undefined, stage => diagnostics.mark(id, stage));
     }
@@ -117,8 +140,9 @@ export function registerEngines(
   let live: {id:string; session?:GeminiConversation; close:()=>void} | undefined;
   const closeConversation=()=>live?.close();
   app.once('before-quit',closeConversation);
-  function enableConversation(execute:Delegate,verify:(wav:ArrayBuffer)=>Promise<boolean>) {
-    ipcMain.handle('gemini:open',async(e,id:string,profile:string)=>{
+  function enableConversation(execute:Delegate,verify:(wav:ArrayBuffer)=>Promise<boolean>,
+    capabilities?:()=>{desktop:boolean;screen:boolean}) {
+    ipcMain.handle('gemini:open',async(e,id:string,profile:string,hasMemory=false)=>{
       const model=store.selected('realtime');
       if(!trusted(e) || !model || model.provider!=='gemini' || !supports(model,'realtime') ||
         realtime || live || typeof profile!=='string' || typeof id!=='string' || !/^[a-f0-9-]{36}$/.test(id)) return false;
@@ -143,6 +167,30 @@ export function registerEngines(
         const key=await store.key(model);
         if(live?.close!==close || !key) {close();return false;}
         const session=live.session=new GeminiConversation({
+          model:model.model,
+          observe:usage.observe(model),
+          sessionId:id,diagnostics,
+          canDesktop:()=>profile==='owner' && !!capabilities?.().desktop,
+          canObserve:()=>profile==='owner' && !!capabilities?.().screen,
+          memory:profile==='owner' && hasMemory===true ? (goal,signal)=>new Promise(resolve=>{
+            const request=crypto.randomUUID();
+            const finish=(values?:string[])=>{
+              clearTimeout(timer);
+              signal.removeEventListener('abort',abort);
+              ipcMain.off('gemini:memory-result',receive);
+              resolve(values);
+            };
+            const abort=()=>finish();
+            const receive=(event:Electron.IpcMainEvent,token:string,values:unknown)=>{
+              if(!trusted(event)||token!==request||live?.close!==close)return;
+              finish(Array.isArray(values)&&values.length<=2&&values.every(v=>typeof v==='string'&&v.length<=1000)?values:undefined);
+            };
+            const timer=setTimeout(abort,3000);
+            signal.addEventListener('abort',abort,{once:true});
+            ipcMain.on('gemini:memory-result',receive);
+            if(signal.aborted || live?.close!==close || sender.isDestroyed())return abort();
+            sender.send('gemini:memory',id,request,goal);
+          }):undefined,
           key,execute,verify:async wav=>profile==='owner' && await verify(wav),
           vocabulary:async()=>vocabulary ? vocabulary(true) : '',
           emit:event=>{
@@ -215,6 +263,7 @@ export function registerEngines(
           after = store.selected('embedding');
         if ((before && identity(before)) !== (after && identity(after))) index.reset();
         main()?.webContents.send('engines:changed', state);
+        usage.reset();
         message = 'Alterações aplicadas.';
       }
       if (['compare', 'compatibility', 'pull', 'test'].includes(command.op)) {
@@ -227,6 +276,8 @@ export function registerEngines(
         if (isInworldStt(m)) throw new EngineError('STT por streaming disponível apenas durante a escuta.');
         if (routerProtocol(m)) throw new EngineError('WebSocket OpenRouter · integração pendente.');
         const cap = command.cap;
+        if (geminiProtocol(m) && (cap!=='realtime' || !supports(m,'realtime')))
+          throw new EngineError('Integração Gemini Live indisponível para esta modalidade.');
         const ci = cap === 'realtime' && m.provider === 'cheaper' && m.audio?.includes('realtime');
         if (
           !cap ||
@@ -321,14 +372,22 @@ export function registerEngines(
         done();
         return { active: true, ...turn };
       }
+      const outputTranscript=m.provider==='gemini' && diagnostics.enabled && diagnostics.liveOutput;
       const text = await liveSession(
         m,
         await store.key(m),
         Buffer.from(audio),
         stream,
         controller.signal,
+        undefined,
+        m.provider==='gemini' ? usage.observe(m) : undefined,outputTranscript,
       );
       done();
+      if(m.provider==='gemini') {
+        if(outputTranscript && diagnostics.liveOutput && text)
+          diagnostics.live(crypto.randomUUID(),1,'',performance.now()-endBy+20000,'resposta falada',safeVoiceText(text));
+        return {active:true,text:''};
+      }
       return { active: true, text };
     } catch (e) {
       done(errorText(e));
@@ -345,6 +404,7 @@ export function registerEngines(
     store,
     diagnostics,
     enableConversation,
+    usage,
     closeConversation,
     async stt(bytes: ArrayBuffer, profile = '', streamId?: string) {
       const m = store.selected('stt')!;
@@ -361,7 +421,7 @@ export function registerEngines(
         }
         if (!streamId) {
           stopSpeech();
-          speech = new InworldTurn('', profile, m, store.key(m), () => {});
+          speech = new InworldTurn('', profile, m, observedKey(m), () => {});
         }
         const turn = speech!;
         try { return await turn.finish(profile,wav.subarray(44)); }
@@ -369,7 +429,7 @@ export function registerEngines(
       }
       const done = traceEngine('STT', m);
       try {
-        const text = await transcribe(m, await store.key(m), Buffer.from(bytes), vocabulary);
+        const text = await transcribe(m, await observedKey(m), Buffer.from(bytes), vocabulary);
         done();
         return text;
       } catch (e) {
@@ -382,7 +442,7 @@ export function registerEngines(
       if (isInworldTts(m)) throw new EngineError('Use o player de streaming da Inworld.');
       const done = traceEngine('TTS', m);
       try {
-        const result = await synthesize(m, await store.key(m), text);
+        const result = await synthesize(m, await observedKey(m), text);
         done();
         return {
           ...result,

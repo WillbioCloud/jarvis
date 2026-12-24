@@ -503,7 +503,8 @@ app
           if(reply===429) res.setHeader('Retry-After','1');
           res.writeHead(reply);
           res.end(JSON.stringify({error:{code:reply===429?'rate_limit_exceeded':'secret-provider-code',message:'secret-body'}}));
-        } else res.end(JSON.stringify({choices:[{message:{tool_calls:[{function:{
+        } else if(reply?.message) res.end(JSON.stringify({choices:[reply]}));
+        else res.end(JSON.stringify({choices:[{message:{tool_calls:[{function:{
           name:reply?.name,arguments:JSON.stringify(reply?.args||{})}}]}}]}));
       });
       await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -557,6 +558,85 @@ app
         assert.equal(f.acts.length,0);
       }));
     }
+    await test('Live read-only visual observation never focuses, clicks or types',async()=>{
+      const f=fixture([tool('descrever',{resumo:'Painel de tarefas aberto'})]);
+      const hands=f.ctx.hands,observe=hands.observe;
+      hands.begin=async()=>({idle:true});
+      hands.check=async()=>{};
+      hands.observe=async(c,passive)=>{assert.equal(passive,true);return observe(c)};
+      hands.focus=()=>assert.fail('unexpected focus');
+      const result=await agent.describeScreen('Descreva o painel',{app:'Demo',choice},hands,f.ctx.decide,f.ctx.controller.signal);
+      assert.equal(result,'Painel de tarefas aberto');
+      assert.equal(f.acts.length,0);
+      assert.deepEqual(f.calls[0].agentTools.map(t=>t.name),['descrever']);
+      assert(f.calls[0].messages[1].content.some(p=>p.type==='image_url'));
+    });
+    await test('Live passive text or descrever reaches Gemini once, invalid results never verify',async()=>{
+      const {GeminiConversation}=require(path.join(out,'engines/geminiConversation'));
+      const text=(content,finish_reason='stop')=>({message:{content},finish_reason});
+      const cases=[text('  Calendário aberto.  '),tool('descrever',{resumo:'Lista aberta.'}),
+        text(' '),text('Lista cortada','length'),text('[[ACTION:click]]'),text('senha: exemplo'),
+        tool('descrever',{resumo:'  '}),tool('descrever',{resumo:'Lista',extra:true}),tool('click')];
+      await fakeModel([...cases,text('Clicar'),text('Confirmado')],async(decide,requests)=>{
+        const f=fixture([]),frames=[];
+        const hands={...f.ctx.hands,begin:async()=>({idle:true}),check:async()=>{},
+          focus:()=>assert.fail('focus'),observe:(c,passive)=>{assert.equal(passive,true);return f.ctx.hands.observe(c)}};
+        const socket=Object.assign(new (require('node:events').EventEmitter)(),{
+          readyState:1,send:(data,cb)=>{frames.push(JSON.parse(data));cb?.()},close:()=>socket.emit('close',1000)});
+        const session=new GeminiConversation({open:()=>socket,key:'fixture',vocabulary:async()=>'',
+          canObserve:()=>true,emit:()=>{},verify:async()=>true,execute:async(goal,signal,wait,ctx)=>{
+            assert.equal(ctx.mode,'read');
+            ctx.event('evidência',await agent.describeScreen(goal,{app:'Demo',choice},hands,decide,signal));
+            return 'verified';
+          }});
+        const emit=data=>socket.emit('message',JSON.stringify(data));
+        try {
+          await session.start();socket.emit('open');emit({setupComplete:{}});
+          for(let i=0;i<cases.length;i++){
+            const id='read-'+i,pedido='Descreva a tela';
+            session.beginSpeech();emit({serverContent:{inputTranscription:{text:pedido}}});
+            session.endSpeech(new ArrayBuffer(16044));
+            emit({toolCall:{functionCalls:[{id,name:'observar_tela',args:{pedido}}]}});
+            const results=()=>frames.flatMap(x=>x.toolResponse?.functionResponses??[]).filter(x=>x.id===id&&!x.willContinue);
+            for(let n=0;n<200&&!results().length;n++) await new Promise(r=>setTimeout(r,10));
+            assert.equal(results().length,1);
+            const receipt=results()[0].response;
+            assert.equal(receipt.verificado,i<2,id);
+            if(i<2) assert.equal(receipt.evidencia,['Calendário aberto.','Lista aberta.'][i]);
+            assert.equal(receipt.disparos,0);
+            emit({serverContent:{turnComplete:true}});
+          }
+          assert.equal(f.acts.length,0);
+          for(const name of ['click','verify']) await assert.rejects(decide({
+            messages:[{role:'user',content:'teste'}],agentTools:[{name,parameters:{}}]
+          },f.ctx.controller.signal),/decision/);
+          assert.equal(requests.length,cases.length+2);
+        } finally {session.stop()}
+      });
+    });
+    await test('Live two stale attempts: do not toggle twice or resend the same image',async()=>{
+      const f=fixture([click('0 Button'),click('0 Button')]);
+      const events=[];
+      f.ctx.live={mode:'action',checkpoint:async()=>{},event:(k,v)=>events.push(k)};
+      await assert.rejects(f.run(),/stalled/);
+      assert.equal(f.acts.length,1);
+      assert.equal(f.calls.flatMap(q=>q.messages[1].content).filter(p=>p.type==='image_url').length,1);
+      assert(events.filter(k=>k==='sem avanço').length>=2);
+    });
+    await test('Live approval denied or allowed separates planned operation and dispatch',async()=>{
+      for (const allowed of [false,true]) {
+        const f=fixture([key('Enter','send'),done,yes]);
+        const events=[];
+        f.ctx.live={mode:'action',checkpoint:async()=>{},event:(k,v)=>events.push(k)};
+        f.ctx.approve=async()=>{events.push('approval');if(!allowed)throw Error('stop')};
+        f.ctx.onAction=()=>events.push('disparo');
+        if(allowed) await f.run('Envie','send'); else await assert.rejects(f.run('Envie','send'),/stop/);
+        assert(events.includes('pedido'));
+        assert(events.includes('approval'));
+        assert.equal(events.includes('disparo'),allowed);
+        assert.equal(events.includes('evidência'),allowed);
+      }
+    });
     await test('Live IPC: isolated sender, one session, capture permission revocation, cleanup',async()=>{
       const {ipcMain}=require('electron');
       const {EventEmitter}=require('node:events');

@@ -1,4 +1,6 @@
 import type { ChatAttachment } from './chatAttachment';
+import { liveMemory } from './memoryFirst';
+import { memoryCompressor } from './memoryCompressor';
 import { vaults } from './vaults';
 import { voiceRecorder, type ContinuousSessionCallbacks } from './voiceRecorder';
 import { wakeWordService } from './wakeWordService';
@@ -270,11 +272,16 @@ export class OrbSessionController {
       this.stopSession();
       this.setTemporaryHint(hint,5000);
     };
+    const trace=(stage:string)=>api.orbTrace?.(id,stage);
     const profileOff=vaults.subscribe(()=>{
-      if(!current()) finish('Perfil alterado. Gemini Live encerrado.');
+      if(!current()) {
+        trace('perfil.alterado');
+        finish('Perfil alterado. Gemini Live encerrado.');
+      }
     });
     const listen=()=>this.updateSnapshot({phase:'awaiting_speech',statusHint:'Gemini Live · ouvindo'});
     player.setOnEnd(()=>{
+      if(playing && current()) trace('áudio.fim');
       playing=false;
       if(current() && connected && this.phase==='speaking') listen();
     });
@@ -291,6 +298,7 @@ export class OrbSessionController {
         case 'limit': this.updateSnapshot({transcript:'',statusHint:'Agente aguardando limite da API…'}); break;
         case 'caption':
           this.updateSnapshot({transcript:(this.snapshot.transcript+event.data).slice(-300)});
+          trace('legenda.atualizada');
           break;
         case 'interrupted':
           stopAudio();
@@ -299,15 +307,22 @@ export class OrbSessionController {
         case 'finished': player.markStreamFinished(); if (!playing) listen(); break;
         case 'audio':
           if(!connected || this.streamService.awaitingDesktopApproval) return;
-          if(!playing) {
+          const firstAudio=!playing;
+          if(firstAudio) {
             playing=true;
-            try { player.beginStream(); } catch { finish('Saída de áudio indisponível.'); return; }
+            try { player.beginStream(); } catch { trace('áudio.falha'); finish('Saída de áudio indisponível.'); return; }
             this.updateSnapshot({phase:'speaking',statusHint:null});
           }
-          void player.playPcmChunk(event.data).then(ok=>{if(!ok) finish('Falha ao reproduzir áudio do Gemini.');});
+          void player.playPcmChunk(event.data).then(ok=>{
+            if(!current()) return;
+            if(!ok){trace('áudio.falha');finish('Falha ao reproduzir áudio do Gemini.');}
+            else if(firstAudio) trace('áudio.agendado');
+          });
           break;
       }
     });
+    const memoryOff=api.onLiveMemory?.((session,goal)=>
+      session===id && current() && connected ? liveMemory(profile,goal) : undefined);
     const approvalOff=api.onDesktopApproval?.(card=>{
       if(!current() || !card) return;
       stopAudio();
@@ -315,7 +330,7 @@ export class OrbSessionController {
     });
     this.liveStop=()=>{
       connected=false;
-      off(); profileOff(); approvalOff?.();
+      off(); profileOff(); approvalOff?.(); memoryOff?.();
       player.dispose();
       api.geminiInput?.(id,'stop');
     };
@@ -338,6 +353,7 @@ export class OrbSessionController {
       },
       onDiscard:()=>{
         if(!current() || !connected) return;
+        trace('fala.descartada');
         api.geminiInput!(id,'end');
         if(!playing) listen();
       },
@@ -352,12 +368,12 @@ export class OrbSessionController {
         const wav=await blob.arrayBuffer();
         if(current() && connected && turn===segment) api.geminiInput!(id,'end',wav);
       },
-      onCaptureStopped:()=>finish('Microfone desconectado.'),
-      onError:()=>finish('Microfone indisponível.'),
+      onCaptureStopped:()=>{trace('microfone.falha');finish('Microfone desconectado.')},
+      onError:()=>{trace('microfone.falha');finish('Microfone indisponível.')},
       isAssistantBusy:()=>({thinking:false,speaking:playing}),
     });
     if(!current()) return false;
-    if(!started || !await api.openGeminiConversation!(id,profile)) {
+    if(!started || !await api.openGeminiConversation!(id,profile,!!memoryOff && memoryCompressor.isLoaded)) {
       finish('Não foi possível iniciar o Gemini Live.');
       return false;
     }

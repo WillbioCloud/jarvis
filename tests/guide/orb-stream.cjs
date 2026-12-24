@@ -34,6 +34,7 @@ app.whenReady().then(async()=>{
   lines.length=0;
   for(const s of ['minha senha é teste','Bearer xyz','sk-or-v1-fake','CPF 12345678910','dados restritos','foo@bar.test'])
     assert.equal(safeVoiceText(s),'[oculto]');
+  ipcMain.handle('orb:usage',()=>null);
   ipcMain.handle('orb:diagnostics',(_,v)=>{debug.set(v);return v});
   ipcMain.on('orb:diagnostic-event',(_,id,stage,text)=>debug.mark(id,stage,text));
   ipcMain.handle('orb:preview',()=> ''); // custom STT disables local preview

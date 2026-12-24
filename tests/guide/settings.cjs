@@ -196,7 +196,7 @@ app
         console.log('PASS Orb speech feedback, working status and topmost with HUD focused');
       }
       await owner("document.querySelector('.orb-pill button').click()");
-      await wait(250);
+      await owner("new Promise(resolve=>requestAnimationFrame(()=>Promise.all(document.querySelector('.orb-pill').getAnimations().map(a=>a.finished)).then(()=>resolve(true))))");
     }
     win.setSize(780, 530);
     await screenshot('providers');

@@ -680,12 +680,47 @@ test('only explicit pull downloads, synthetic benchmark and vector divergence', 
   await assert.rejects(download(free));
 });
 
-for (const m of [gpt, gemini])
+test('Gemini · catálogo e ID manual distinguem conversa, transcrição e tradução',async t=>{
+  const {c}=setup(t);
+  c.assign({realtime:gemini.id,stt:'builtin',tts:'profiles'});
+  const original=c.view().choices;
+  const rows=[
+    {name:'models/gemini-4-live',supportedGenerationMethods:['bidiGenerateContent']},
+    {name:'models/gemini-transcribe-live-1',supportedGenerationMethods:['bidiGenerateContent']},
+    {name:'models/gemini-4-live-translate',supportedGenerationMethods:['bidiGenerateContent']},
+    {name:'models/gemini-3.8-live-extended-thinking'},
+    {name:'models/gemini-live-unknown'},
+    {name:'models/test-stream',supportedActions:['bidiGenerateContent'],inputModalities:['AUDIO'],outputModalities:['TEXT']},
+  ];
+  t.mock.method(globalThis,'fetch',async()=>json({models:rows}));
+  const list=await discover(c,{provider:'gemini',name:'Gemini',base:defaults.gemini,key:'mock'});
+  const expected=['gemini_live','gemini_transcribe','gemini_translate','gemini_bidi_pending','gemini_pending','gemini_transcribe'];
+  for(const [i,row] of rows.entries()){
+    const found=list.find(item=>'models/'+item.id===row.name)!;
+    assert.equal(found.audioProtocol,expected[i]);
+    assert.deepEqual(found.caps,['audio']);
+    await c.save({...gemini,id:'',model:row.name,caps:[],audio:undefined,
+      audioProtocol:found.id==='test-stream'?found.audioProtocol:undefined});
+    const saved=c.view().models.at(-1)!;
+    assert.equal(saved.model,found.id);
+    assert.equal(saved.audioProtocol,found.audioProtocol);
+    assert.deepEqual(saved.audio,found.audio);
+    assert.equal(supports(saved,'realtime'),i===0);
+    for(const role of ['stt','tts','planner','fast'] as const) assert.equal(supports(saved,role),false);
+    if(i>0) assert.throws(()=>c.assign({realtime:saved.id}));
+  }
+  assert.deepEqual(c.view().choices,original);
+  const four=c.view().models.find(m=>m.model==='gemini-4-live')!;
+  c.assign({...original,realtime:four.id});
+  assert.equal(c.selected('realtime')?.model,'gemini-4-live');
+  assert.equal(c.view().choices.tts,'profiles');
+});
+for (const m of [gpt, gemini, {...gemini,name:'Gemini 4 Live',model:'gemini-4-live'}])
   test('WebSocket input, output, transcript and cancellation · ' + m.name, async () => {
     const sent: any[] = [],
       chunks: string[] = [];
     const controller = new AbortController();
-    const google = m === gemini;
+    const google = m.provider==='gemini';
     const socket = Object.assign(new EventEmitter(), {
       send: (x: string) => sent.push(JSON.parse(x)),
       close: () => {},
@@ -699,6 +734,7 @@ for (const m of [gpt, gemini])
     socket.emit('open');
     if (google) {
       assert.equal(sent[0].setup.model, 'models/' + m.model);
+      assert.equal(sent[0].setup.outputAudioTranscription,undefined);
       emit({ setupComplete: {} });
       assert.equal(sent[2].realtimeInput.audio.mimeType, 'audio/pcm;rate=16000');
       assert.ok(sent[3].realtimeInput.activityEnd);
@@ -718,7 +754,7 @@ for (const m of [gpt, gemini])
       emit({ type: 'response.output_audio_transcript.done', transcript: 'Olá' });
       emit({ type: 'response.done', response: { status: 'completed' } });
     }
-    assert.equal(await result, 'Olá');
+    assert.equal(await result, google ? '' : 'Olá');
     assert.deepEqual(chunks, ['YWE=']);
     const pending = run();
     controller.abort();

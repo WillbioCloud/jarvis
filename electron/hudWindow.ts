@@ -134,15 +134,52 @@ function revealOrb(win: BrowserWindow) {
 
 export function attachHudWindow(win: BrowserWindow) {
   let hudWindow: BrowserWindow | null = null;
+  let usage: BrowserWindow | null = null;
+  win.on('show',()=>win.webContents.send('orb:reopened'));
   // Portal React vazio. Apenas o Orb inicializa App e os serviços de voz.
   win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+    if (url==='about:blank' && frameName==='jarvis-usage' && !usage) return {
+      action:'allow', overrideBrowserWindowOptions:{
+        parent:win, width:332, height:64, frame:false, transparent:true, show:false,
+        focusable:false, skipTaskbar:true, resizable:false, hasShadow:false,
+        webPreferences:{...portalPreferences},
+      },
+    };
     if (url !== 'about:blank' || frameName !== 'jarvis-hud' || hudWindow) return { action: 'deny' };
     return { action: 'allow', overrideBrowserWindowOptions: {
       frame: false, transparent: true, show: false, alwaysOnTop: false, resizable: true,
       webPreferences: { ...portalPreferences },
     } };
   });
-  win.webContents.on('did-create-window', child => {
+  win.webContents.on('did-create-window', (child,details) => {
+    if (details?.frameName==='jarvis-usage') {
+      usage=child;
+      child.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+      child.webContents.on('will-navigate',event=>event.preventDefault());
+      child.setContentProtection(true);
+      child.setIgnoreMouseEvents(true);
+      child.setAlwaysOnTop(true,'screen-saver');
+      const place=()=>{
+        if (child.isDestroyed() || win.isDestroyed()) return;
+        const b=win.getBounds();
+        child.setPosition(b.x+b.width-332,b.y+32);
+      };
+      const hide=()=>child.hide();
+      const show=()=>{ place(); if (win.isVisible()) child.showInactive(); };
+      win.on('move',place);
+      win.on('resize',place);
+      win.on('hide',hide);
+      win.on('show',show);
+      child.once('closed',()=>{
+        win.off('move',place);
+        win.off('resize',place);
+        win.off('hide',hide);
+        win.off('show',show);
+        usage=null;
+      });
+      show();
+      return;
+    }
     hudWindow = child;
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     child.webContents.on('will-navigate', event => event.preventDefault());
@@ -153,7 +190,10 @@ export function attachHudWindow(win: BrowserWindow) {
     // A solicitação de exibição vem do renderer após obter o documento do portal.
   });
   win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
-    if (mainFrame && !inPlace) hudWindow?.destroy();
+    if (mainFrame && !inPlace) {
+      usage?.destroy();
+      hudWindow?.destroy();
+    }
   });
 
   return () => hudWindow;

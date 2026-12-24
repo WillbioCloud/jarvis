@@ -4,6 +4,7 @@ import {
   capabilities,
   audioLabels,
   classifyAudio,
+  geminiProtocol, geminiTransport,
   routerProtocol,
   routerSocket,
   isRouter,
@@ -187,6 +188,7 @@ export function EnginePanel({
   const update = (patch: Partial<Draft>) => setDraft({ ...draft!, ...patch });
   const ci = draft?.provider === 'cheaper';
   const protocol = draft && routerProtocol(draft);
+  const googleLive = draft && geminiProtocol(draft);
   const saved = models.find((m) => m.id === draft?.id);
   const connection = catalog.connections?.find((p) => draft && connectionId(p) === connectionId(draft));
   const live = !!choices.realtime;
@@ -223,13 +225,14 @@ export function EnginePanel({
   }
   const filtered = models.filter((m) =>
     [m.name, m.model, providerName(catalog, m), ...m.caps.map((k) => capabilities[k]),
-      ...(m.audio || []).map(k => audioLabels[k]), routerProtocol(m) && 'WebSocket streaming']
+      ...(m.audio || []).map(k => audioLabels[k]), (routerProtocol(m) || geminiProtocol(m)) && 'WebSocket streaming']
       .join(' ')
       .toLowerCase()
       .includes(search.trim().toLowerCase()),
   );
   const renderModel = (m: Engine) => {
     const pending = routerProtocol(m);
+    const google = geminiProtocol(m);
     const provider = catalog.connections?.find((p) => connectionId(p) === connectionId(m));
     const kinds = pending ? [] : [
       ...m.caps.filter((k) => k !== 'audio' && k !== 'decision'),
@@ -286,6 +289,7 @@ export function EnginePanel({
             {(m.model.endsWith(':free') || (m.provider==='cheaper' && supports(m,'realtime'))) ? warning(m) : 'API sujeita a cobrança e limites.'}
           </p>
         )}
+        {google && <p className="text-cyan-200">{geminiTransport(google)}</p>}
         {pending && <p className="text-amber-200">
           {classifyAudio(m).audio?.map(k => audioLabels[k]).join(' · ')} · WebSocket · streaming · {paidInworld(m) ? warning(m) : isInworldStt(m)
             ? 'Disponível para STT · oferta gratuita anunciada até 31/12/2026, sujeita a acesso e limites.'
@@ -480,7 +484,7 @@ export function EnginePanel({
                 ...draft, model: e.target.value.trim(), audioProtocol: undefined,
                 ...((routerProtocol({...draft,model:e.target.value.trim(),audioProtocol:undefined})==='inworld_tts') !==
                   (protocol==='inworld_tts') ? {voice:undefined} : {}),
-                ...(protocol ? {caps: ['text'] as Cap[], audio: undefined} : {}),
+                ...(protocol || googleLive ? {caps: ['text'] as Cap[], audio: undefined} : {}),
               }))}
             />
           </label>
@@ -536,7 +540,7 @@ export function EnginePanel({
               </label>
             )}
           </details>
-          {!protocol && <p>Para o planejador, marque Texto e Ferramentas. Para APIs de decisão estruturada, marque apenas Decisão.</p>}
+          {!protocol && !googleLive && <p>Para o planejador, marque Texto e Ferramentas. Para APIs de decisão estruturada, marque apenas Decisão.</p>}
           {!draft.caps.length && (
             <p className="text-amber-200">Selecione pelo menos uma capacidade para salvar.</p>
           )}
@@ -545,7 +549,7 @@ export function EnginePanel({
               <label key={k}>
                 <input
                   type="checkbox"
-                  disabled={ci || (k !== 'decision' && draft.caps.includes('decision'))}
+                  disabled={ci || !!googleLive || (k !== 'decision' && draft.caps.includes('decision'))}
                   checked={draft.caps.includes(k)}
                   onChange={(e) =>
                     update({ caps: k === 'decision' && e.target.checked ? [k] : toggle(draft.caps, k) })
@@ -558,7 +562,15 @@ export function EnginePanel({
           {draft.caps.includes('audio') && (
             <>
               <p className="font-semibold text-white">Modalidade de áudio</p>
-              {protocol ? <p className="text-cyan-200">{draft.audio?.map(k => audioLabels[k]).join(' · ')}</p> :
+              {googleLive ? (
+                <div className="space-y-1">
+                  <p className="text-cyan-200">{geminiTransport(googleLive)}</p>
+                  {googleLive==='gemini_live' && <div className="flex gap-4">
+                    <label><input type="checkbox" checked disabled /> Tempo real</label>
+                    <label><input type="checkbox" checked disabled /> Streaming</label>
+                  </div>}
+                </div>
+              ) : protocol ? <p className="text-cyan-200">{draft.audio?.map(k => audioLabels[k]).join(' · ')}</p> :
               <div className="grid gap-2">
                 {(['stt', 'tts', 'realtime'] as const).map((k) => (
                   <label key={k}>
@@ -815,7 +827,7 @@ export function EnginePanel({
             {choices.verifier && <p>O verificador recebe o pedido e a resposta. Se pedir revisão, o Jarvis tenta corrigir e verificar uma vez. Isso pode gerar duas chamadas extras.</p>}
             {live && (
               <p className="text-cyan-200">
-                {liveModel?.provider==='gemini' ? 'Gemini Live no orbe envia áudio contínuo ao Google e pode gerar cobrança. Com captura automática ligada, os nomes de aplicativos e títulos de janelas também serão enviados ao Google como vocabulário. O agente usa as permissões de captura próprias. A sessão de voz recebe apenas o resultado resumido das ações. Clique no microfone do orbe para encerrar.' : liveModel?.provider==='cheaper' ? 'GPT Live usa uma sessão paga por fala. O áudio gravado vai à CheaperInference e a transcrição segue ao agente configurado. A sessão fecha ao ficar ociosa ou ao parar.' : <>Tempo real substitui STT e TTS nas conversas manuais. Após a gravação, o áudio vai direto à API. O
+                {liveModel?.provider==='gemini' ? 'Gemini Live no orbe envia áudio contínuo ao Google e pode gerar cobrança. Com captura automática ligada, os nomes de aplicativos e títulos de janelas também serão enviados ao Google como vocabulário. O agente usa as permissões de captura próprias. A sessão de voz pode receber resumos das ações, observações e consultas solicitadas ao perfil ou ao projeto. As imagens não são encaminhadas à sessão de voz. Clique no microfone do orbe para encerrar.' : liveModel?.provider==='cheaper' ? 'GPT Live usa uma sessão paga por fala. O áudio gravado vai à CheaperInference e a transcrição segue ao agente configurado. A sessão fecha ao ficar ociosa ou ao parar.' : <>Tempo real substitui STT e TTS nas conversas manuais. Após a gravação, o áudio vai direto à API. O
                 modo oferece conversa sem ferramentas.</>}
               </p>
             )}

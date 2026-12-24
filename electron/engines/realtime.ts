@@ -30,6 +30,8 @@ export async function liveSession(
   onChunk: (data: string) => void,
   signal: AbortSignal,
   open = connect,
+  observe?: (event:unknown)=>void,
+  outputTranscript=false,
 ) {
   if (m.provider==='cheaper'||!supports(m, 'realtime')) throw new EngineError('Tempo real indisponível para este ID e protocolo.');
   if (!key) throw new EngineError('Informe a chave do serviço de tempo real.');
@@ -66,7 +68,10 @@ export async function liveSession(
     const timer = setTimeout(() => finish('Tempo de resposta esgotado.'), audio ? 90000 : 15000);
     const send = (message: unknown) => socket.send(JSON.stringify(message));
     signal.addEventListener('abort', abort, { once: true });
-    socket.on('error', () => finish('Falha na conexão de voz. Confira a chave e o acesso ao modelo.'));
+    socket.on('error', err => {
+      if (google && !done) observe?.({error:err?.message});
+      finish('Falha na conexão de voz. Confira a chave e o acesso ao modelo.');
+    });
     socket.on('close', () => finish('Sessão encerrada antes de concluir a resposta.'));
     socket.on('open', () => {
       if (done) return;
@@ -76,7 +81,7 @@ export async function liveSession(
             model: 'models/' + m.model,
             generationConfig: { responseModalities: ['AUDIO'] },
             systemInstruction: { parts: [{ text: instructions }] },
-            outputAudioTranscription: {},
+            ...(outputTranscript ? {outputAudioTranscription:{}} : {}),
             realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
           },
         });
@@ -121,6 +126,7 @@ export async function liveSession(
       if (done) return;
       try {
         const event = JSON.parse(raw.toString());
+        if (google) observe?.(event);
         if (event.error || event.type === 'error')
           return finish('A API recusou a sessão ou o áudio. Confira o acesso e os limites.');
         if (google) {
@@ -130,7 +136,7 @@ export async function liveSession(
           for (const part of content?.modelTurn?.parts || []) {
             if (part.inlineData?.mimeType?.startsWith('audio/pcm')) chunk(part.inlineData.data);
           }
-          transcript += content?.outputTranscription?.text || '';
+          if(outputTranscript) transcript=(transcript+(content?.outputTranscription?.text || '')).slice(0,3001);
           if (content?.turnComplete) finish();
         } else {
           switch (event.type) {

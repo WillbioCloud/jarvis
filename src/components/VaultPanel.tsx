@@ -265,8 +265,10 @@ export function VaultPanel({
   },[]);
   const [guideModel, setGuideModel] = useState<{ provider: string; model: string } | null>(null);
   const [diagnosis, setDiagnosis] = useState('');
+  const [liveTranscript,setLiveTranscript] = useState(false);
   const [voiceDebug,setVoiceDebug] = useState(false);
   useEffect(()=>{
+    window.electronAPI?.liveTranscript?.().then(setLiveTranscript).catch(()=>setLiveTranscript(false));
     window.electronAPI?.orbDiagnostics?.().then(setVoiceDebug).catch(()=>setVoiceDebug(false));
   },[]);
   const [msg, setMsg] = useState('');
@@ -749,6 +751,16 @@ export function VaultPanel({
               <small className="block text-slate-400">Inclui tempos, frase final e resposta. Dados sensíveis detectados são ocultados. Revise antes de compartilhar. Desliga ao reiniciar.</small>
             </span>
           </label>
+          {window.electronAPI.liveTranscript && <label className="mt-3 flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" className="mt-1 accent-cyan-400" checked={liveTranscript}
+              disabled={!voiceDebug && !liveTranscript} onChange={async e=>{
+                try { setLiveTranscript(await window.electronAPI?.liveTranscript?.(e.target.checked) ?? false); }
+                catch { setDiagnosis('Não foi possível alterar a transcrição do Gemini Live.'); }
+              }}/>
+            <span>Transcrever respostas do Gemini Live no terminal
+              <small className="block text-slate-400">Requer diagnóstico. Vale a partir da próxima sessão e pode gerar consumo adicional. Revise o texto antes de compartilhar. Desliga ao reiniciar.</small>
+            </span>
+          </label>}
         </section>}
           <section className={`${card} space-y-2`}>
             <h3 className="text-sm font-semibold text-white">Diagnóstico de voz local</h3>

@@ -931,7 +931,7 @@ export class JarvisTtsService {
   private async synthesizeSingleProfile(
     rawProfile: TtsProfile,
     text: string,
-    options?: { personaStyle?: string; transientApiKey?: string }
+    options?: { personaStyle?: string; transientApiKey?: string; observe?: (name:string,model:string,key?:string)=>void }
   ): Promise<Omit<TtsSpeakResponse, 'fallbackUsed' | 'fallbackFrom' | 'isTest'>> {
     const profile = sanitizeProfileFields(rawProfile);
     const providerLabel = TTS_PROVIDER_LABELS[profile.provider];
@@ -1208,6 +1208,8 @@ export class JarvisTtsService {
     const doFetch = this.fetchImpl || fetch;
 
     try {
+      options?.observe?.(providerLabel,profile.model,
+        profile.provider==='openrouter' && endpoint===DEFAULT_OPENROUTER_ENDPOINT ? apiKey : undefined);
       const response = await doFetch(endpoint, {
         method: 'POST',
         signal: controller.signal,
@@ -1357,13 +1359,15 @@ export class JarvisTtsService {
    * Se falhar e fallback estiver desligado, retorna o erro sem sondar outros provedores.
    * Se fallback estiver ligado com perfil alternativo configurado, faz no máximo 1 tentativa nele.
    */
-  public async speak(text: string, options?: { personaStyle?: string }): Promise<TtsSpeakResponse> {
+  public async speak(text: string, options?: { personaStyle?: string },
+    observe?: (name:string,model:string,key?:string)=>void): Promise<TtsSpeakResponse> {
     this.ensureLoaded();
     const primary =
       this.settings.profiles.find((p) => p.id === this.settings.primaryProfileId) ||
       this.settings.profiles[0];
 
     const primaryRes = await this.synthesizeSingleProfile(primary, text, {
+      observe,
       personaStyle: options?.personaStyle,
     });
 
@@ -1410,6 +1414,7 @@ export class JarvisTtsService {
     };
 
     const fallbackRes = await this.synthesizeSingleProfile(fallbackProfile, text, {
+      observe,
       personaStyle: options?.personaStyle,
     });
 

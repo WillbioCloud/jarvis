@@ -199,8 +199,9 @@ export function createHands(exe: string, controller: AbortController) {
     check: () => rust({op:'check'}),
     list: () => rust<{ active: number; windows: WindowRef[] }>({ op: 'list' }),
     focus: (choice: Choice) => rust({ op: 'focus', choice }),
-    async observe(choice: Choice): Promise<Frame> {
-      const {surface}=await rust<{surface?:Choice}>({ op: 'focus', choice });
+    async observe(choice: Choice, passive=false): Promise<Frame> {
+      // Passive descriptions never send a native focus request. Rust checks foreground at capture.
+      const {surface}=passive ? {surface:undefined} : await rust<{surface?:Choice}>({ op: 'focus', choice });
       const hwnd=surface?.hwnd ?? choice.hwnd;
       const snapshot=()=>readControls(()=>query(hwnd),()=>mask(hwnd),controller.signal);
       let tree=await snapshot();

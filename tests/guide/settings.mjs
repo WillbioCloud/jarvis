@@ -1,7 +1,8 @@
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-const stream = process.argv.includes('--orb-stream');
+const fixture = process.argv.includes('--orb-usage') ? 'orb-usage'
+  : process.argv.includes('--orb-stream') ? 'orb-stream' : 'settings';
 await build({
   configFile: false,
   envDir: false,
@@ -11,11 +12,11 @@ await build({
     outDir: 'node_modules/.cache/jarvis-engines',
     emptyOutDir: false,
     lib: {
-      entry: stream ? 'tests/guide/orb-stream.jsx' : 'tests/guide/settings.jsx',
+      entry: 'tests/guide/'+fixture+'.jsx',
       formats: ['iife'],
       name: 'SettingsTest',
-      fileName: () => stream ? 'orb-stream.js' : 'settings.js',
-      cssFileName: stream ? 'orb-stream' : 'settings',
+      fileName: () => fixture+'.js',
+      cssFileName: fixture,
     },
   },
 });

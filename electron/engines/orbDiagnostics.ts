@@ -22,6 +22,13 @@ export function safeVoiceText(value: string) {
 
 export class OrbDiagnostics {
   enabled = false;
+  liveOutput = false;
+  live(session:string,turn:number,task:string,ms:number,stage:string,detail?:unknown,summary=false) {
+    if(!this.enabled && !summary) return;
+    const label='[Live '+session+' turno '+turn+(task?' tarefa '+task:'')+'] +'+Math.round(ms)+'ms ';
+    try { this.write(label+stage+(this.enabled && detail!==undefined?' '+JSON.stringify(detail):'')); }
+    catch {this.enabled=false}
+  }
   private turns = new Map<string,{start:number; seen:Set<string>; restricted:boolean}>();
   constructor(private write: (line:string) => void = line => process.stdout.write(line + '\n')) {}
   set(enabled:boolean) {

@@ -51,6 +51,9 @@ export interface ToolResult<T = unknown> {
 import type {AnswerRole,Catalog,EngineCommand,EngineResult,MemoryRequest,LiveResult} from '../../electron/engines/schema';
 export interface ElectronAPI {
   engineDefaults?:()=>Promise<Record<string,string> & {available:Record<string,boolean>}>;
+  onOrbReopened?:(cb:()=>void)=>()=>void;
+  orbUsage?:()=>Promise<import('../../electron/engines/orbUsage').Reading|null>;
+  onOrbUsage?:(callback:(value:import('../../electron/engines/orbUsage').Reading|null)=>void)=>()=>void;
   engineCommand?: (command:EngineCommand)=>Promise<EngineResult>;
   engineSearch?: (data:MemoryRequest)=>Promise<{id:string;score:number}[]>;
   onEnginesChanged?: (cb:(catalog:Catalog)=>void)=>()=>void;
@@ -135,13 +138,15 @@ export interface ElectronAPI {
   ) => () => void;
   previewOrbSpeech?: (buffer: ArrayBuffer) => Promise<string>;
   cancelOrbStt?: () => void;
+  liveTranscript?:(enabled?:boolean)=>Promise<boolean>;
+  onLiveMemory?:(cb:(id:string,goal:string)=>string[]|undefined)=>()=>void;
   orbDiagnostics?: (enabled?:boolean)=>Promise<boolean>;
   streamOrbTts?: (id:string,text:string,onChunk:(pcm:string)=>void,traceId?:string)=>
     Promise<{model?:string;voice?:string;error?:string}|null>;
   cancelOrbTts?: (id:string)=>void;
   orbTrace?: (id:string,stage:string,value?:string)=>void;
   orbSttPcm?: (id:string, profile:string, pcm:ArrayBuffer, first:boolean)=>void;
-  openGeminiConversation?:(id:string,profile:string)=>Promise<boolean>;
+  openGeminiConversation?:(id:string,profile:string,hasMemory:boolean)=>Promise<boolean>;
   geminiInput?:(id:string,op:'begin'|'pcm'|'end'|'stop',buffer?:ArrayBuffer)=>void;
   onGeminiEvent?:(cb:(id:string,event:import('../../electron/engines/geminiConversation').LiveNotice)=>void)=>()=>void;
   onOrbSttPreview?: (cb:(id:string,text:string)=>void)=>()=>void;

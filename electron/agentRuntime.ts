@@ -6,7 +6,7 @@ import { app, ipcMain, screen, type BrowserWindow } from 'electron';
 import { createHands, eligibleWindow } from './agentHands';
 import { protectHudForTask } from './hudWindow';
 import { automaticCapture, Display, html } from './uiTask';
-import { ModelFailure, decideWith, route, runAgent, type TaskContext } from './desktopAgent';
+import { ModelFailure, decideWith, describeScreen, route, runAgent, type TaskContext } from './desktopAgent';
 import { executable } from './windowGuide';
 import type { EngineCatalog } from './engines/catalog';
 import { chooseNext } from './engines/decision';
@@ -165,7 +165,7 @@ export function registerAgent(
     return execute(owner,goal,voice,classify,traceId);
   });
   async function execute(owner:BrowserWindow, goal:unknown, voice:boolean, classify:boolean, traceId?:string,
-    live?:{signal:AbortSignal; waiting:()=>void}) {
+    live?:{signal:AbortSignal; waiting:()=>void; task:import('./engines/liveCoordinator').TaskContext}) {
     if (
       process.platform !== 'win32' ||
       typeof goal !== 'string' ||
@@ -190,6 +190,7 @@ export function registerAgent(
     let view: Display | undefined;
     let restoreHud: (() => void) | undefined;
     const execution: DesktopProgress = {};
+    let awaitingApproval=false;
     let started = false,
       appName = '';
     let outcome = 'failed';
@@ -226,23 +227,60 @@ export function registerAgent(
         const routing = q.agentTools?.some(t=>t.name==='desktop');
         const call = routing ? classifyRequest : (predict ??= await chooseModel(model));
         const selected = routing ? classifier : model;
+        const start=performance.now();
+        if(live){
+          live.task.event('modelo',selected.provider+' · '+selected.model);
+          try {
+            const selection=await call(q,signal);
+            const allowed=q.agentTools?.find(t=>t.name===selection.name);
+            live.task.event('decisão',allowed?.name??'operação não oferecida');
+            return selection;
+          }
+          finally {live.task.event('latência',Math.round(performance.now()-start)+' ms')}
+        }
         console.info('[Desktop] modelo', selected.provider, selected.model);
         if (!voice || !traceId || !diagnostics?.enabled) return call(q, signal);
         diagnostics.mark(traceId, 'llm.agente.inicio');
         return call(q, signal).finally(() => diagnostics.mark(traceId, 'llm.agente.fim'));
       };
       appName = other.find((w) => w.choice.hwnd === initial)?.app || '';
-      const context: TaskContext = { app: appName, recent: recentTasks.slice(-3) };
+      if(live?.task.mode==='read'){
+        live.task.event('rota','Observação passiva da janela em foco');
+        if(!automaticCapture()) throw Error('captureOff');
+        const window=other.find(w=>w.choice.hwnd===foreground);
+        if(!window) throw Error('focus');
+        restoreHud=protectHudForTask();
+        const description=await describeScreen(goal,window,hands,decide,controller.signal);
+        live.task.event('evidência',description);
+        return {result:'verified' as const};
+      }
+      const context: TaskContext = { app: appName, recent: live ? [] : recentTasks.slice(-3) };
       const suggestion = next === 'vision' && model !== store.selected('vision') ? undefined : next;
       let intent: string | null;
       try {
         intent = await route(goal, decide, controller.signal, context, suggestion);
       } catch (error) {
         if (error instanceof ModelFailure) throw error;
+        live?.task.event('recaptura','Classificação inválida. Nova tentativa sem sugestão.');
         controller.signal.throwIfAborted();
         intent = await route(goal, decide, controller.signal, context);
       }
-      if (live && (context.project || !intent)) return { result:'denied' as const };
+      live?.task.event('rota',intent?'desktop · '+intent:context.project?'projeto':'conversa');
+      if(live?.task.mode==='project'){
+        if(context.project!=='chat') {
+          live.task.event('motivo','Leitura do projeto não autorizada pelo classificador.');
+          return {result:'denied' as const};
+        }
+        const result=await diagnoseProject(app.getAppPath(),goal+'\nResuma em uma frase de até 200 caracteres, sem transcrever código, caminhos ou dados privados.',decide,controller.signal);
+        controller.signal.throwIfAborted();
+        if(!result || /[{}`]|=>|<\/?\w+>|[A-Z]:\\/.test(result))return {result:'unavailable' as const};
+        live.task.event('evidência',result);
+        return {result:'verified' as const};
+      }
+      if (live && (context.project || !intent)) {
+        live.task.event('motivo','O classificador não autorizou ação de desktop para esse pedido.');
+        return { result:'denied' as const };
+      }
       if (context.project) {
         console.info('[Desktop] rota project', context.project);
         const message = await diagnoseProject(app.getAppPath(), goal, decide, controller.signal);
@@ -268,10 +306,12 @@ export function registerAgent(
       const progress = (step: number) =>
         view!.show('Executando', 'Etapa ' + step + ' de 18 · Esc duas vezes para parar');
       await runAgent(goal, intent, {
+        live:live?.task,
         exe,
         initial,
         card:view.win.getNativeWindowHandle().readUInt32LE(),
         paused:()=>{
+          live?.task.event('pausa','Entrada física detectada');
           if (!pending && !controller.signal.aborted)
             view?.show('Pausado','Aguardando o mouse e o teclado · Esc duas vezes para parar');
         },
@@ -279,9 +319,10 @@ export function registerAgent(
         decide,
         controller,
         ignore: [process.pid],
-        progress,
+        progress:step=>{live?.task.event('passo',String(step));progress(step)},
         context,
         onAction: (step, risk) => {
+          live?.task.event('disparo',step);
           execution.lastStep = step;
           if (risk) execution.dispatched = risk;
         },
@@ -290,6 +331,8 @@ export function registerAgent(
         },
         approve: async (detail) => {
           const action = detail.split(' · ')[0];
+          awaitingApproval=true;
+          live?.task.event('aprovação',action);
           const p = (pending = {
             id: ++sequence,
             action,
@@ -336,6 +379,8 @@ export function registerAgent(
           try {
             await card;
             execution.approved=true;
+            awaitingApproval=false;
+            live?.task.event('autorizada',action+' · ainda sem disparo');
             console.info('[Desktop] cartão',p.id,'aprovado · disparo ainda não confirmado');
           } finally {
             if (speech.exitCode === null) speech.kill();
@@ -364,8 +409,16 @@ export function registerAgent(
       );
       outcome = interrupted ? 'cancelled' : execution.dispatched ? 'unverified' : 'failed';
       if (live) {
+        if(awaitingApproval){
+          live.task.event('motivo','Aprovação não concedida. Sem disparo autorizado.');
+          return {result:'denied' as const};
+        }
+        live.task.event('motivo',reason(failure,execution));
         if (interrupted) return {result:'cancelled' as const};
         if (execution.dispatched) return {result:'unverified' as const};
+        if(failure?.message==='stalled') return {result:'stalled' as const};
+        if(failure?.message==='captureOff'||failure?.message==='password') return {result:'denied' as const};
+        if(execution.lastStep && failure?.message==='unverified') return {result:'unverified' as const};
         if (failure instanceof ModelFailure && failure.status===429) return {result:'limited' as const};
         return {result:'failed' as const};
       }
@@ -376,7 +429,7 @@ export function registerAgent(
       } catch {
         console.warn('[HUD] Falha ao restaurar a preferência de prints');
       }
-      if (started && active === controller && outcome !== 'cancelled') {
+      if (!live && started && active === controller && outcome !== 'cancelled') {
         recentTasks.push({ goal: goal.slice(0, 1200), app: appName, result: outcome });
         if (recentTasks.length > 3) recentTasks.shift();
       }
@@ -387,12 +440,12 @@ export function registerAgent(
       if (active === controller) active = undefined;
     }
   }
-  const delegate:import('./engines/geminiConversation').Delegate = async(goal,signal,waiting)=>{
+  const delegate:import('./engines/geminiConversation').Delegate = async(goal,signal,waiting,task)=>{
     const owner=main();
     if (!owner || owner.isDestroyed() || signal.aborted) return 'cancelled';
     if (active || pending) return 'busy';
-    const reply=await execute(owner,goal,true,false,undefined,{signal,waiting});
-    return reply?.result ?? 'failed';
+    const reply=await execute(owner,goal,true,false,undefined,{signal,waiting,task});
+    return reply?.result ?? 'unavailable';
   };
   return delegate;
 }

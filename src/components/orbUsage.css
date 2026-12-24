@@ -1,0 +1,187 @@
+html, body {
+  background: transparent;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+body {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  padding-top: 24px;
+  box-sizing: border-box;
+  min-height: 100vh;
+  clip-path: inset(24px 0 0 0);
+}
+.usage {
+  position: relative;
+  height: 26px;
+  isolation: isolate;
+  color: #e5e2e1;
+  font: 400 11.5px/1 "Segoe UI", sans-serif;
+  animation: descend 450ms both;
+}
+.usage::before, .usage::after {
+  position: absolute;
+  content: "";
+  z-index: -1;
+  background: #242425;
+}
+.usage::before {
+  inset: 0;
+  border: 1px solid #505054;
+  border-radius: 999px;
+  box-shadow: 0 3px 6px #0003;
+  animation: release 450ms both;
+}
+.usage::after {
+  top: -8px;
+  left: calc(50% - 14px);
+  width: 28px;
+  height: 12px;
+  clip-path: polygon(0 0,100% 0,72% 30%,68% 55%,100% 100%,0 100%,32% 55%,28% 30%);
+  animation: thread 450ms both;
+}
+.line {
+  height: 26px;
+  padding: 0 12px;
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  white-space: nowrap;
+  animation: reveal 450ms both;
+}
+strong { font-weight: 600; color: #fafafa; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+span { color: #aaa; }
+svg { margin-right: 2px; }
+[data-leaving=true] { animation: retract 290ms both; }
+[data-leaving=true]::before { animation: merge 290ms both; }
+[data-leaving=true]::after { animation: fuse 290ms both; }
+[data-leaving=true] .line { animation: conceal 290ms both; }
+@keyframes descend {
+  0% { transform: translateY(-25px); }
+  58% { transform: translateY(2px); }
+  80% { transform: translateY(-.6px); }
+  100% { transform: none; }
+}
+@keyframes retract {
+  24% { transform: translateY(1px); }
+  100% { transform: translateY(-25px); }
+}
+@keyframes release {
+  0% { transform: scale(.55,.4); opacity: 0; }
+  35% { transform: scale(.89,1.09); opacity: 1; }
+  64% { transform: scale(1.01,.95); }
+  100% { transform: none; }
+}
+@keyframes merge {
+  28% { transform: scale(1.01,.95); }
+  58% { transform: scale(.91,1.1); opacity: 1; }
+  100% { transform: scale(.48,.36); opacity: 0; }
+}
+@keyframes thread {
+  0%,20% { transform: scale(1.5,1); }
+  55%,100% { transform: scale(0,0); }
+}
+@keyframes fuse {
+  0%,26%,100% { transform: scale(0); }
+  55% { transform: scale(1,1.25); }
+}
+@keyframes reveal { 0%,30% { opacity: 0; } 70%,100% { opacity: 1; } }
+@keyframes conceal { 0% { opacity: 1; } 42%,100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; }
+  .usage::after { display: none; }
+}
+/* Cápsula → bolinha → Orb */
+body {
+  box-sizing: border-box;
+  min-height: 100vh;
+  clip-path: inset(24px 0 0 0);
+}
+
+.usage::before {
+  inset: 0 auto auto 50%;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  transform: translateX(-50%);
+  transform-origin: center;
+  animation: capsule-expand 450ms both;
+}
+
+.usage {
+  animation: capsule-drop 450ms both;
+}
+
+.usage .line {
+  animation: capsule-text-in 450ms both;
+}
+
+.usage[data-leaving="true"] {
+  animation: capsule-rise 290ms both;
+}
+
+.usage[data-leaving="true"]::before {
+  animation: capsule-collapse 290ms both;
+}
+
+.usage[data-leaving="true"] .line {
+  animation: capsule-text-out 290ms both;
+}
+
+@keyframes capsule-drop {
+  0% { transform: translateY(-28px); }
+  48% { transform: translateY(3px); }
+  68% { transform: translateY(-1px); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes capsule-expand {
+  0%, 42% {
+    width: 26px;
+    transform: translateX(-50%);
+  }
+  72% {
+    width: 100%;
+    transform: translateX(-50%) scale(1.025, .95);
+  }
+  100% {
+    width: 100%;
+    transform: translateX(-50%) scale(1);
+  }
+}
+
+@keyframes capsule-text-in {
+  0%, 65% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes capsule-text-out {
+  0% { opacity: 1; }
+  18%, 100% { opacity: 0; }
+}
+
+@keyframes capsule-collapse {
+  0%, 18% {
+    width: 100%;
+    transform: translateX(-50%);
+  }
+  58%, 100% {
+    width: 26px;
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes capsule-rise {
+  0%, 58% { transform: translateY(0); }
+  69% { transform: translateY(2px); }
+  100% { transform: translateY(-28px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage, .usage::before, .usage::after,
+  .usage .line { animation: none !important; }
+  .usage::after { display: none; }
+}

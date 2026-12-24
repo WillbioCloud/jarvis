@@ -1,0 +1,130 @@
+const {app,BrowserWindow,ipcMain,session}=require('electron');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const fs=require('node:fs');
+const wait=require('node:timers/promises').setTimeout;
+const out=path.resolve('node_modules/.cache/jarvis-engines');
+app.setPath('userData',fs.mkdtempSync(path.join(require('node:os').tmpdir(),'orb-usage-')));
+app.commandLine.appendSwitch('disable-background-networking');
+app.whenReady().then(async()=>{
+  session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','wss://*/*']},(_,cb)=>cb({cancel:true}));
+  global.fetch=()=>{throw Error('offline')};
+  const {attachHudWindow,portalPreferences}=require(path.join(out,'hudWindow'));
+  const bar=new BrowserWindow({width:332,height:56,frame:false,transparent:true,show:false,
+    webPreferences:{...portalPreferences,preload:path.join(out,'preload.js')}});
+  const hud=attachHudWindow(bar);
+  const run=s=>bar.webContents.executeJavaScript(s);
+  const child=()=>bar.getChildWindows()[0];
+  const read=s=>child().webContents.executeJavaScript(s);
+  const value=percent=>({provider:'Gemini 3.8 Live',percent,detail:percent+'% restante/min · estimado'});
+  ipcMain.handle('orb:usage',()=>value(83));
+  const drag=[];
+  ipcMain.on('window:set-dragging',(_,b)=>drag.push(b));
+  ipcMain.on('window:move-by',(_,{dx,dy})=>{
+    const [x,y]=bar.getPosition();
+    bar.setPosition(x+dx,y+dy);
+  });
+  const send=v=>bar.webContents.send('orb:usage',v);
+  const page=path.join(out,'orb-usage.html');
+  fs.writeFileSync(page,'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="orb-usage.css"><div id="root"></div><script>window.process={env:{NODE_ENV:"production"}}</script><script src="orb-usage.js"></script>');
+  bar.webContents.on('console-message',e=>{if(e.level==='error') console.log(e.message.slice(0,200))});
+  await bar.loadFile(page);
+  bar.show();
+  await wait(850);
+  assert.ok(child());
+  const snap=async(win,file)=>fs.writeFileSync(path.join(out,file+'.png'),(await win.webContents.capturePage()).toPNG());
+  const check=async(text,color)=>{
+    assert.ok(child());
+    assert.equal(child().isFocusable(),false);
+    const [label,w,y,bottom,mouse,stroke]=await read(`(()=>{
+      const el=document.querySelector('.usage'),b=el.getBoundingClientRect();
+      return [el.innerText,b.width,b.top,b.bottom,getComputedStyle(el).pointerEvents,el.querySelector('svg').lastChild.getAttribute('stroke')];
+    })()`);
+    assert.ok(label.includes(text),label);
+    assert.ok(w<=332 && y>=0 && bottom<=58);
+    assert.equal(bottom-y,26);
+    assert.equal(mouse,'none');
+    assert.equal(stroke,color);
+  };
+  await check('83% restante/min · estimado','#53df9b');
+  await snap(bar,'usage-normal');
+  await snap(child(),'usage-healthy');
+  const first=child();
+  await run("document.querySelector('input').focus()");
+  send(value(50));
+  await wait(280);
+  assert.equal(first,child());
+  await check('50%','#53df9b');
+  assert.equal(await run('document.activeElement.tagName'),'INPUT');
+  const origin=bar.getPosition();
+  // Explicit screen coordinates because sendInputEvent only supplies client coordinates.
+  await run(`for(const [type,x] of [['pointerdown',14],['pointermove',37],['pointerup',37]])
+    document.querySelector('.orb-dock').dispatchEvent(new PointerEvent(type,{bubbles:true,screenX:x,screenY:28,pointerId:5}))`);
+  await wait(180);
+  assert.deepEqual(drag,[true,false]);
+  assert.notEqual(origin[0],bar.getPosition()[0]);
+  const aligned=()=>{
+    const {x,y,width}=bar.getBounds();
+    assert.deepEqual(child().getPosition(),[x+width-332,y+32]);
+  };
+  aligned();
+  bar.setSize(692,420);
+  await wait(160);
+  aligned();
+  bar.setSize(332,56);
+  await run("document.querySelector('button').click()");
+  await wait(510);
+  assert.equal(await run("document.querySelector('form').offsetWidth"),256);
+  await snap(bar,'usage-active');
+  await wait(2900);
+  assert.ok(!child());
+  send(value(48));
+  await wait(250);
+  assert.ok(!child());
+  for(const p of [20,10,9]){
+    send(value(p));
+    await wait(690);
+    await check(p+'%',p===9?'#ff7377':'#ffd166');
+  }
+  send({provider:'Gemini Live',blocked:true,detail:'Cota atingida'});
+  await wait(4650);
+  await check('Cota atingida','#ff7377');
+  send({provider:'Gemini Live',detail:'Limite temporário'});
+  await wait(240);
+  await check('Limite temporário','#b6bac4');
+  send(null);
+  await wait(200);
+  assert.ok(!child());
+  const nvidia={provider:'NVIDIA',detail:'cota indisponível'};
+  send(nvidia);
+  await wait(750);
+  await check('NVIDIA','#b6bac4');
+  for (const w of [bar,child()]){
+    w.webContents.debugger.attach();
+    await w.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  }
+  await run("document.querySelector('button').click()");
+  await wait(100);
+  assert.equal(await run("document.querySelector('form').offsetWidth"),320);
+  assert.equal(await read("document.getAnimations().length"),0);
+  await wait(3650);
+  send(nvidia);
+  await wait(350);
+  assert.ok(!child());
+  bar.hide();
+  await wait(100);
+  bar.show();
+  await wait(650);
+  await check('83%','#53df9b');
+  const same=child();
+  send({provider:'Groq',detail:'Cota indisponível'});
+  send({provider:'OpenRouter',detail:'50% restante · grátis da conta',percent:50,scope:'free'});
+  await wait(330);
+  await check('grátis da conta','#53df9b');
+  assert.equal(same,child());
+  await snap(child(),'usage-router');
+  await run("window.open('about:blank','jarvis-hud');void 0");
+  assert.ok(hud());
+  console.log('PASS offline Orb usage, focus, drag, resize, motion, thresholds, persistence, model switch, HUD');
+  app.exit(0);
+}).catch(e=>{console.error(e);app.exit(1)});

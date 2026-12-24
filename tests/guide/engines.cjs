@@ -133,6 +133,36 @@ app
       await until('!!' + button);
       await run(button + '.click()');
     };
+    await command({op:'assign',choices:{realtime:'gemini-live'}});
+    await click('Provedores');
+    await until('[...document.querySelectorAll("strong")].some(x=>x.textContent==="Gemini")');
+    await run('[...document.querySelectorAll("strong")].find(x=>x.textContent==="Gemini").closest("button").click()');
+    await click('Adicionar por ID');
+    const typeID=model=>run(`(()=>{
+      const input=[...document.querySelectorAll('label')].find(l=>l.innerText.trim()==='ID do modelo').querySelector('input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(model)});
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await typeID('gemini-4-live-translate');
+    await until('document.body.innerText.includes("Tradução") && document.body.innerText.includes("integração pendente")');
+    await typeID('gemini-transcribe-live-1');
+    await until('document.body.innerText.includes("Transcrição (STT)")');
+    await typeID('gemini-4-live');
+    await until('document.body.innerText.includes("BidiGenerateContent") && !document.body.innerText.includes("integração pendente")');
+    assert(await run(`['Áudio','Tempo real','Streaming'].every(text=>[...document.querySelectorAll('label')].some(l=>
+      l.innerText.trim()===text && l.querySelector('input:checked')))`));
+    await click('Salvar');
+    await until('document.body.innerText.includes("Adicionar por ID")');
+    assert.equal(store.selected('realtime').model,'gemini-3.8-live');
+    const four=store.view().models.find(m=>m.model==='gemini-4-live');
+    await click('Por função');
+    await until(`!!document.querySelector('option[value="${four.id}"]:not(:disabled)')`);
+    await run(`(()=>{const picker=document.querySelector('option[value="${four.id}"]').closest('select');
+      picker.value='${four.id}';picker.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until(`[...document.querySelectorAll('select')].some(s=>s.value==='${four.id}' && s.closest('label').innerText.includes('Salvo'))`);
+    assert.equal(store.selected('realtime').model,'gemini-4-live');
+    await command({op:'assign',choices:{}});
+    console.log('PASS · Gemini Live 4 manual, streaming, seleção explícita e modos pendentes');
     await click('Provedores');
     await until('[...document.querySelectorAll("strong")].some(x=>x.textContent==="OpenRouter")');
     await run('[...document.querySelectorAll("strong")].find(x=>x.textContent==="OpenRouter").closest("button").click()');

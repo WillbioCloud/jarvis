@@ -16,15 +16,31 @@
   cursor: grab;
   color: #e5e2e1;
   background: #1c1b1c;
-  border: 1px solid #46464b;
+  position: relative;
+  isolation: isolate;
+  --edge: #46464b;
+  border: 1px solid transparent;
   border-radius: 9999px;
-  box-shadow: 0 3px 6px #0003;
+  /* Keep the controls and text on an unscaled layer. */
   font:
     14px/21px 'Instrument Sans Variable',
     sans-serif;
-  transition:
-    width 180ms ease-out,
-    border-color 100ms;
+  transition: width 410ms linear(0, .12 9%, .51 24%, .88 39%, 1.044 57%, 1.018 73%, .995 88%, 1);
+}
+.orb-pill::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  background: #1c1b1c;
+  border: 1px solid var(--edge);
+  border-radius: inherit;
+  box-shadow: 0 3px 6px #0003;
+  transition: transform 410ms linear(0, 1.7 26%, .64 58%, 1.08 81%, 1), border-color 100ms;
+}
+.orb-pill[data-active='true']::before {
+  transform: scaleY(1.035);
 }
 .orb-pill:active {
   cursor: grabbing;
@@ -68,7 +84,7 @@
 }
 .orb-pill:focus-within,
 .orb-pill[data-active='true'] {
-  border-color: #919095;
+  --edge: #919095;
 }
 .orb-pill[data-active='true'] {
   width: 256px;
@@ -123,6 +139,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .orb-pill,
+  .orb-pill::before,
   .orb-pill button {
     transition: none;
   }

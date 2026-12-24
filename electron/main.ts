@@ -851,6 +851,7 @@ function setupIPC() {
       }
       const targetModel = model || process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct';
 
+      engines.usage.use('Cloudflare');
       const res = await fetch(
         `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${targetModel}`,
         {
@@ -1029,6 +1030,7 @@ function setupIPC() {
 
           let res: Response;
           try {
+            engines.usage.use('APINex');
             res = await fetch(`${baseUrl}/chat/completions`, {
               method: 'POST',
               signal: modelController.signal,
@@ -1282,6 +1284,7 @@ function setupIPC() {
 
             let res: Response;
             try {
+              engines.usage.use('NVIDIA');
               res = await fetch(`${baseUrl}/chat/completions`, {
                 method: 'POST',
                 signal: modelController.signal,
@@ -1640,6 +1643,8 @@ function setupIPC() {
         tryCloudflare: !isLocalOnlySession && process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID ? tryCloudflareStt : undefined,
       });
       const { sttRes, respondingProvider } = routingOutcome;
+      if (mode==='active' && respondingProvider!=='none')
+        engines.usage.use({'whisper-local':'Whisper local',groq:'Groq',cloudflare:'Cloudflare'}[respondingProvider]);
       console.info('[STT]', mode, respondingProvider, sttRes.ok ? 'ok' : sttRes.reason);
       if (!sttRes.ok) {
         if (isLocalOnlySession || routingOutcome.skippedCloudByPolicy) {
@@ -1715,6 +1720,13 @@ function setupIPC() {
     if (!speakerAuth.getVoiceStatus().ownerEnrolled) return !voice.read().requireBiometrics;
     const who=await speakerAuth.verifySpeaker(wav,{skipClusterRegistration:true});
     return !!who.verified && who.role==='owner';
+  },()=>{
+    const vision=engines.store.selected('vision');
+    const model=[vision,engines.store.selected('planner')].find(m=>
+      m?.caps.includes('tools') && m.caps.includes('vision') && m.caps.includes('text'));
+    const desktop=process.platform==='win32' && !!model && fs.existsSync(guideExecutable()) &&
+      !!(vision || engines.store.selected('fast'));
+    return {desktop,screen:desktop && automaticCapture()};
   });
 
   // Gestão Autônoma do Ciclo de Memória de 30 Dias
@@ -1952,7 +1964,14 @@ function setupIPC() {
 
   // Síntese de Voz Primária OpenRouter Fish Audio S2.1 Pro Free (Etapa 13)
   ipcMain.handle('tts:speak-openrouter', async (_e, text: string, options?: any) => {
-    return openRouterTts.speak(text, options);
+    const result = await openRouterTts.speak(text, options);
+    if (result.provider==='cheaper_s3_pro') engines.usage.use('CheaperInference');
+    else {
+      const endpoint=options?.endpoint || openRouterTts.getStatus().endpoint;
+      engines.usage.use('OpenRouter',result.model || openRouterTts.getStatus().model,
+        endpoint==='https://openrouter.ai/api/v1/audio/speech' ? options?.apiKey || process.env.OPENROUTER_API_KEY : undefined);
+    }
+    return result;
   });
 
   // Gerenciamento de Perfis e Síntese Unificada da Voz do Jarvis (Cofre DPAPI no Main Process)
@@ -1979,11 +1998,12 @@ function setupIPC() {
   ipcMain.handle('tts:speak', async (_e, text: string, options?: any) => {
     if (engines.store.selected('tts')) return engines.tts(text);
     if (voiceSettings().tts === 'pocket') {
+      engines.usage.use('Pocket TTS');
       const result = await speakPocketTts(text);
       return { ...result, providerLabel:'Pocket TTS', model:result.voiceModelUsed,
         profileId:'pocket-local', profileName:'Pocket TTS local', fallbackUsed:false };
     }
-    return jarvisTts.speak(text, options);
+    return jarvisTts.speak(text, options, engines.usage.use);
   });
 
   ipcMain.handle('tts:test-profile', async (_e, payload: any) => {
@@ -2034,7 +2054,8 @@ function setupIPC() {
     if (engineKey) voiceStreams.set(engineKey,engineController);
     try {
       const managed = await engineComplete(engines.store, request as Parameters<typeof engineComplete>[1],
-        AbortSignal.any([engineController.signal,AbortSignal.timeout(60000)]));
+        AbortSignal.any([engineController.signal,AbortSignal.timeout(60000)]),process.env,
+        request.voiceId ? engines.usage.engine : undefined);
       if (managed) return managed;
     } finally {
       if (engineKey) voiceStreams.delete(engineKey);
@@ -2051,6 +2072,8 @@ function setupIPC() {
         : light ? process.env.OPENROUTER_FAST_MODEL || NVIDIA_NIM_MODELS[1] : process.env.OPENROUTER_CHAT_MODEL);
     if (!apiKey || !model) return { fallback: true, error: 'Provedor sem configuração.' };
 
+    if (request.voiceId)
+      engines.usage.use(vision?'CheaperInference':nim?'NVIDIA':'OpenRouter',model,vision||nim?undefined:apiKey);
     const timeoutMs = role === 'router' ? 2500 : 15000;
     const client = new OpenAI({
       apiKey,
@@ -2136,6 +2159,7 @@ function setupIPC() {
   // Cérebro Local Offline: Ollama gemma4:e2b (Etapa 10)
   ipcMain.handle('ollama:generate', async (_e, prompt: string, options?: { model?: string; system?: string; maxTokens?: number }) => {
     if (!ENABLE_LOCAL_LLM) return { success: false, error: 'LLM local desativado.' };
+    engines.usage.use('Ollama local');
     const model = options?.model || process.env.OLLAMA_MODEL || 'gemma4:e2b';
     const baseUrl = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
     try {
@@ -2165,6 +2189,7 @@ function setupIPC() {
 
   ipcMain.handle('ollama:stream-start', async (event, streamId: string, prompt: string, options?: { model?: string; system?: string; maxTokens?: number }) => {
     if (!ENABLE_LOCAL_LLM) return { success: false, error: 'LLM local desativado.' };
+    engines.usage.use('Ollama local');
     const model = options?.model || process.env.OLLAMA_MODEL || 'gemma4:e2b';
     const baseUrl = process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434';
     try {

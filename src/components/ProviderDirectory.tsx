@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Plus, Search, Check, LoaderCircle } from 'luci
 import {
   capabilities,
   audioLabels,
+  geminiProtocol, geminiTransport,
   isRouter,
   isInworldStt, isInworldTts,
   connections,
@@ -428,18 +429,20 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
             adicionados
           </label>
           <div className="divide-y divide-white/10">
-            {results.slice(0, size).map((m) => (
+            {results.slice(0, size).map((m) => {
+              const google=geminiProtocol({provider:draft.provider,model:m.id,audioProtocol:m.audioProtocol});
+              return (
               <div key={m.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 py-2 items-center">
                 <div className="min-w-0 break-all">
                   <strong className="text-white font-medium">{m.name}</strong>
                   {m.name !== m.id && <p className="text-slate-400">{m.id}</p>}
                   <p className="text-slate-300 text-[11px]">
-                    {draft.provider === 'cheaper' && m.audio?.includes('realtime')
+                    {google ? geminiTransport(google) : draft.provider === 'cheaper' && m.audio?.includes('realtime')
                       ? 'Tempo real · WebSocket'
                       : m.audio?.length
                       ? m.audio.map(k => audioLabels[k]).join(' · ')
                       : m.caps.map((c) => capabilities[c]).join(' · ') || 'Capacidades não informadas'}
-                    {m.audioProtocol && (isInworldStt({ ...draft, ...m, model:m.id })
+                    {!google && m.audioProtocol && (isInworldStt({ ...draft, ...m, model:m.id })
                       ? ' · WebSocket · streaming · disponível para STT'
                       : isInworldTts({...draft,...m,model:m.id}) ? ' · WebSocket · TTS · configure uma voz Inworld'
                       : ' · WebSocket · streaming · integração pendente')}
@@ -466,7 +469,7 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
                   </button>
                 )}
               </div>
-            ))}
+            );})}
             {!results.length && (
               <p className="py-2">
                 {rows.length ? 'Nenhum resultado com esses filtros.' : 'O provedor retornou uma lista vazia.'}

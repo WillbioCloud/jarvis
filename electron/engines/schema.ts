@@ -38,7 +38,7 @@ export type Engine = {
   base: string;
   caps: Cap[];
   audio?: ('stt' | 'tts' | 'realtime')[];
-  audioProtocol?: 'inworld_stt' | 'inworld_tts' | 'openrouter_realtime';
+  audioProtocol?: 'inworld_stt' | 'inworld_tts' | 'openrouter_realtime' | GeminiProtocol;
   voice?: string;
   contextWindow?: number;
   maxOutput?: number;
@@ -150,7 +150,40 @@ export function routerProtocol(m: Pick<Draft,'provider'|'base'|'model'|'audioPro
   if (!isRouter(m)) return;
   return inworld.get(m.model.replace(/:free$/, '')) ?? m.audioProtocol;
 }
+export const geminiLiveNames = {
+  'gemini-3.8-live': 'Gemini 3.8 Live',
+  'gemini-4-live': 'Gemini 4 Live',
+} as const;
+export function supportedGeminiLive(id:string):id is keyof typeof geminiLiveNames {
+  return Object.hasOwn(geminiLiveNames,id);
+}
+type GeminiProtocol = 'gemini_live' | 'gemini_transcribe' | 'gemini_translate' | 'gemini_pending' | 'gemini_bidi_pending';
+type AudioIdentity = Pick<Draft,'provider'|'model'|'audioProtocol'>;
+export function geminiProtocol(m:AudioIdentity):GeminiProtocol|undefined {
+  if (m.provider!=='gemini') return;
+  const id=m.model.replace(/^models\//,'');
+  if (supportedGeminiLive(id)) return 'gemini_live';
+  const hint=m.audioProtocol;
+  if (!/(?:^|-)live(?:-|$)/i.test(id) && !hint?.startsWith('gemini_')) return;
+  if (/translat/i.test(id) || hint==='gemini_translate') return 'gemini_translate';
+  if (/transcrib|transcript|(?:^|-)stt(?:-|$)/i.test(id) || hint==='gemini_transcribe') return 'gemini_transcribe';
+  if (hint==='gemini_bidi_pending' || id==='gemini-3.8-live-extended-thinking' || id==='gemini-live-1')
+    return 'gemini_bidi_pending';
+  return 'gemini_pending';
+}
+export function geminiAudio(protocol:GeminiProtocol):Pick<Draft,'caps'|'audio'|'audioProtocol'> {
+  return {caps:['audio'],audioProtocol:protocol,audio:protocol==='gemini_transcribe'?['stt']:
+    protocol==='gemini_live' || protocol==='gemini_bidi_pending'?['realtime']:undefined};
+}
+export function geminiTransport(protocol:GeminiProtocol) {
+  const label=protocol==='gemini_transcribe'?audioLabels.stt:protocol==='gemini_translate'?
+    'Tradução · áudio → áudio':protocol==='gemini_live' || protocol==='gemini_bidi_pending'?'Tempo real · áudio → áudio':'Live';
+  const transport=protocol==='gemini_pending'?'Streaming':'Streaming · WebSocket · BidiGenerateContent';
+  return label+' · '+transport+(protocol==='gemini_live'?'':' · integração pendente');
+}
 export function classifyAudio(d: Draft): Draft {
+  const gemini=geminiProtocol(d);
+  if (gemini) return {...d,model:d.model.replace(/^models\//,''),...geminiAudio(gemini)};
   const audioProtocol = routerProtocol(d);
   if (!audioProtocol) return d;
   const audio: Engine['audio'] = audioProtocol === 'inworld_stt' ? ['stt']
@@ -160,6 +193,10 @@ export function classifyAudio(d: Draft): Draft {
 export function supports(m: Engine, r: Role) {
   if (isInworldStt(m)) return r === 'stt' && m.caps.includes('audio');
   if (isInworldTts(m)) return r==='tts' && m.caps.includes('audio') && m.audio?.includes('tts')===true && systemVoice(m.voice);
+  const gemini=geminiProtocol(m);
+  if (gemini) return gemini==='gemini_live' && r==='realtime' && supportedGeminiLive(m.model) &&
+    m.base===defaults.gemini && m.caps.includes('audio') && m.audio?.includes('realtime')===true &&
+    (!m.audioProtocol || m.audioProtocol==='gemini_live');
   if (m.audioProtocol) return false;
   if (r === 'decision')
     return m.caps.length === 1 && m.caps[0] === 'decision' &&
@@ -169,7 +206,7 @@ export function supports(m: Engine, r: Role) {
     return (
       m.caps.includes('audio') &&
       !!m.audio?.includes(r) &&
-      (m.provider === 'gemini' || m.provider === 'openai' || m.provider === 'cheaper') &&
+      (m.provider === 'openai' || m.provider === 'cheaper') &&
       m.base === defaults[m.provider] &&
       m.model === liveModels[m.provider]
     );

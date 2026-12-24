@@ -44,6 +44,16 @@ export interface ElectronAPIConfig {
 
 let orbDiagnostics = false;
 const electronAPI = {
+  liveTranscript:(enabled?:boolean)=>ipcRenderer.invoke('orb:live-transcript',enabled),
+  onLiveMemory:(cb:(id:string,goal:string)=>string[]|undefined)=>{
+    const listener=(_:Electron.IpcRendererEvent,id:string,token:string,goal:string)=>{
+      let facts:string[]|undefined;
+      try { facts=cb(id,goal); } catch { /* unavailable */ }
+      ipcRenderer.send('gemini:memory-result',token,facts);
+    };
+    ipcRenderer.on('gemini:memory',listener);
+    return ()=>{ipcRenderer.removeListener('gemini:memory',listener)};
+  },
   orbDiagnostics: async (enabled?:boolean) => {
     if (enabled === false) orbDiagnostics = false;
     orbDiagnostics = await ipcRenderer.invoke('orb:diagnostics',enabled);
@@ -57,7 +67,21 @@ const electronAPI = {
   },
   cancelOrbTts:(id:string)=>ipcRenderer.send('orb:cancel-tts',id),
   orbTrace: (id:string, stage:string, value?:string) => {
-    if (orbDiagnostics) ipcRenderer.send('orb:diagnostic-event',id,stage,value);
+    // Live may run in a different renderer than the diagnostics checkbox.
+    if (!value && ['legenda.atualizada','áudio.agendado','áudio.fim','áudio.falha','microfone.falha','perfil.alterado','fala.descartada'].includes(stage))
+      ipcRenderer.send('orb:diagnostic-event',id,stage);
+    else if (orbDiagnostics) ipcRenderer.send('orb:diagnostic-event',id,stage,value);
+  },
+  onOrbReopened: (callback:()=>void) => {
+    const receive=()=>callback();
+    ipcRenderer.on('orb:reopened',receive);
+    return () => { ipcRenderer.off('orb:reopened',receive); };
+  },
+  orbUsage: () => ipcRenderer.invoke('orb:usage'),
+  onOrbUsage: (callback:(value:import('./engines/orbUsage').Reading|null)=>void) => {
+    const receive=(_:Electron.IpcRendererEvent,value:import('./engines/orbUsage').Reading|null)=>callback(value);
+    ipcRenderer.on('orb:usage',receive);
+    return () => { ipcRenderer.off('orb:usage',receive); };
   },
   engineDefaults: () => ipcRenderer.invoke('engines:defaults'),
   engineCommand: (command: import('./engines/schema').EngineCommand) => ipcRenderer.invoke('engines:command', command),
@@ -67,7 +91,7 @@ const electronAPI = {
     ipcRenderer.on('engines:changed',listener);
     return () => {ipcRenderer.removeListener('engines:changed',listener);};
   },
-  openGeminiConversation:(id:string,profile:string)=>ipcRenderer.invoke('gemini:open',id,profile),
+  openGeminiConversation:(id:string,profile:string,hasMemory:boolean)=>ipcRenderer.invoke('gemini:open',id,profile,hasMemory),
   geminiInput:(id:string,op:string,buffer?:ArrayBuffer)=>ipcRenderer.send('gemini:input',id,op,buffer),
   onGeminiEvent:(cb:(id:string,event:import('./engines/geminiConversation').LiveNotice)=>void)=>{
     const listener=(_:Electron.IpcRendererEvent,id:string,event:import('./engines/geminiConversation').LiveNotice)=>cb(id,event);

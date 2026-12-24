@@ -1,5 +1,6 @@
 import { EngineCatalog, EngineError, parseConnection } from './catalog';
 import { fetchCheaperModels } from './cheaper';
+import { geminiAudio, geminiProtocol } from './schema';
 import { cheaperLive, isRouter, routerProtocol, type ConnectionDraft, type Discovery, type Cap, type Provider } from './schema';
 
 function label(x: unknown) {
@@ -22,7 +23,19 @@ function model(p: Provider, row: Record<string, any>): Discovery | undefined {
   const contains = (a: unknown, s: string) => Array.isArray(a) && a.includes(s);
   const input = row.architecture?.input_modalities ?? row.input_modalities;
   const output = row.architecture?.output_modalities ?? row.output_modalities;
-  const methods = row.supportedGenerationMethods;
+  const methods = row.supportedGenerationMethods ?? (p==='gemini' ? row.supportedActions : undefined);
+  const bidi = Array.isArray(methods) && methods.some(method=>/^bidiGenerateContent$/i.test(method));
+  const modality = (values:unknown, kind:string) => Array.isArray(values) &&
+    values.some(value=>String(value).toLowerCase()===kind);
+  const out=row.outputModalities ?? output;
+  const audioIn=modality(row.inputModalities ?? input,'audio');
+  let audioProtocol: Discovery['audioProtocol'];
+  if (p==='gemini' && bidi) {
+    audioProtocol='gemini_pending';
+    if (audioIn && modality(out,'audio')) audioProtocol='gemini_bidi_pending';
+    else if (audioIn && modality(out,'text')) audioProtocol='gemini_transcribe';
+  }
+  const protocol=geminiProtocol({provider:p,model:id,audioProtocol});
   if (contains(output, 'text') || contains(methods, 'generateContent')) caps.push('text');
   if (contains(row.supported_parameters, 'tools') || contains(row.capabilities, 'tools')) caps.push('tools');
   if (contains(input, 'image')) caps.push('vision');
@@ -37,7 +50,7 @@ function model(p: Provider, row: Record<string, any>): Discovery | undefined {
     id,
     name: label(p === 'gemini' ? row.displayName : row.name) || label(id),
     owner: label(row.owned_by || row.details?.family || id.split('/').slice(0, -1).join('/')),
-    caps,
+    ...(protocol ? geminiAudio(protocol) : {caps}),
     contextWindow: limit(row.context_window ?? row.context_length ?? row.inputTokenLimit),
     maxOutput: limit(row.max_output_tokens ?? row.top_provider?.max_completion_tokens ?? row.outputTokenLimit),
     unavailable: (p === 'local' || p === 'ollama') && /[:-]cloud$/i.test(id),

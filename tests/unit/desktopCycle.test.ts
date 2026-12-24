@@ -42,16 +42,36 @@ function fixture(fail = '') {
     voice:(text:string,manualSession:boolean)=>service.streamAudioQuery(null,cb,{text,manualSession})};
 }
 
+test('Live memory uses the active profile service and excludes other vaults, secrets, expired and biometric atoms',async()=>{
+  const {liveMemory}=await import('../../src/services/memoryFirst');
+  const old=memoryCompressor.store, loaded=memoryCompressor.isLoaded, profile=vaults.active;
+  try{
+    memoryCompressor.isLoaded=true;
+    memoryCompressor.store={episodicDigest:[],atoms:[
+      {k:'cafe',v:'Café com leite',w:2,t:1,vault_id:'owner'},
+      {k:'cafe_guest',v:'Café curto',w:3,t:2,vault_id:'guest'},
+      {k:'cafe_pass',v:'senha do café',w:2,t:3},
+      {k:'cafe_bio',v:'Café vocal',w:3,t:3,source:'biometric'},
+      {k:'cafe_old',v:'Café gelado',w:3,t:3,expiresAt:1},
+    ]};
+    assert.deepEqual(liveMemory('owner','Como gosto de café?'),['Café com leite']);
+    assert.equal(liveMemory('guest','café'),undefined);
+    vaults.active=vaults.guest;
+    assert.equal(liveMemory('owner','café'),undefined);
+  }finally{vaults.active=profile;memoryCompressor.store=old;memoryCompressor.isLoaded=loaded}
+});
+
 test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e cartão isolado',async t=>{
   const f=fixture();
   let rec!:ContinuousSessionCallbacks, receive!:(id:string,event:any)=>void;
   let active='', stopped=0, opened=0, approvals=0;
-  const sent:string[]=[],player:string[]=[];
+  const sent:string[]=[],player:string[]=[],trace:string[]=[];
   t.mock.method(AudioStreamPlayer.prototype,'beginStream',()=>player.push('begin'));
   t.mock.method(AudioStreamPlayer.prototype,'playPcmChunk',async(data:string)=>{player.push(data);return true});
   t.mock.method(AudioStreamPlayer.prototype,'stopAll',()=>player.push('stop'));
   Object.assign(window.electronAPI!,{
     voicePreferences:async()=>({live:true,geminiLive:true}),
+    orbTrace:(_:string,stage:string)=>trace.push(stage),
     onGeminiEvent:(cb:typeof receive)=>{receive=cb;return ()=>{}},
     openGeminiConversation:async(id:string)=>{opened++;active=id;return true},
     geminiInput:(id:string,op:string)=>{assert.equal(id,active);sent.push(op)},
@@ -67,7 +87,11 @@ test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e car
     rec.onContinuousPcm!(new ArrayBuffer(1600));
     rec.onSpeechStart!();
     await rec.onSegmentReady(new Blob([new ArrayBuffer(16044)]),500,false);
+    receive(active,{type:'caption',data:'teste'});
+    assert.equal(controller.getSnapshot().transcript,'teste');
     receive(active,{type:'audio',data:'AAAA'});
+    await Promise.resolve();
+    assert.deepEqual(trace,['legenda.atualizada','áudio.agendado']);
     rec.onContinuousPcm!(new ArrayBuffer(1600));
     receive(active,{type:'interrupted'});
     assert.deepEqual(player,['begin','AAAA','stop']);

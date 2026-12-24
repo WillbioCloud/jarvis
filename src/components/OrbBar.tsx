@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import './orbBar.css';
+import { OrbUsageCapsule } from './OrbUsageCapsule';
 
 export type OrbOperationalState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -189,6 +190,7 @@ export const OrbBar: React.FC<OrbBarProps> = ({
           </span>
         </button>
       </form>
+      <OrbUsageCapsule />
     </div>
   );
 };
