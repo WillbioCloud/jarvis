@@ -129,6 +129,76 @@ test('CheaperInference · rejects invalid spending limits before upgrade', async
 
 import { gptLive } from '../../electron/engines/gptLive';
 import { InworldTurn } from '../../electron/engines/inworldStt';
+import { inworldTts } from '../../electron/engines/inworldTts';
+
+for(const mode of ['segments','tail','partial','empty','paid','language','pending'] as const){
+  test('Inworld STT · boundaries · '+mode,{timeout:3000},async t=>{
+    const server=new WebSocketServer({host:'127.0.0.1',port:0});
+    await once(server,'listening');
+    t.after(()=>{for(const s of server.clients)s.terminate();server.close()});
+    const ready=Promise.withResolvers<void>();
+    const stages:string[]=[];
+    let language='',frames=0;
+    server.on('connection',ws=>ws.on('message',raw=>{
+      const msg=JSON.parse(raw.toString());
+      const emit=(transcript:string,isFinal=true)=>ws.send(JSON.stringify({result:{transcription:{transcript,isFinal}}}));
+      if(msg.transcribeConfig)language=msg.transcribeConfig.language;
+      if(msg.audioChunk && ++frames===1){
+        if(mode==='partial')emit('rascunho',false);
+        if(['segments','tail','empty','pending'].includes(mode)){
+          emit('boa noite');emit('boa noite');
+          if(mode==='segments')emit('senhor');
+          if(mode==='pending'||mode==='tail')emit('abra',false);
+        }
+        ws.once('pong',()=>ready.resolve());ws.once('close',()=>ready.resolve());ws.ping();
+      }
+      if(msg.endTurn){
+        if(mode==='empty'||mode==='pending')emit('');
+        if(mode==='tail'){emit('abra o chat');emit('abra o chat')}
+        if(mode==='language'||mode==='paid')emit('teste');
+      }
+    }));
+    const name='inworld/inworld-stt-1.5-realtime'+(mode==='paid'?'':':free');
+    const model={...preset('mock','STT','openai',name,['audio'],['stt']),
+      base:'https://openrouter.ai/api/v1',audioProtocol:'inworld_stt' as const};
+    const turn=new InworldTurn('id','owner',model,Promise.resolve('fake'),()=>{},url=>{
+      assert.equal(new URL(url).searchParams.get('model'),name);
+      return new WebSocket('ws://127.0.0.1:'+(server.address() as import('node:net').AddressInfo).port);
+    },500,s=>stages.push(s));
+    turn.append(Buffer.alloc(2000));
+    if(mode!=='paid')await ready.promise;
+    const result=turn.finish('owner',Buffer.alloc(4000));
+    if(mode==='partial'||mode==='pending'){
+      await assert.rejects(result,/repita/i);
+      assert(stages.includes('ws.cancel.parcial'));
+    }else{
+      assert.equal(await result,mode==='segments'?'boa noite senhor':mode==='empty'?'boa noite':
+        mode==='tail'?'boa noite abra o chat':'teste');
+      assert.equal(language,'pt');
+      assert.equal(frames,2);
+    }
+    assert(!stages.join(' ').includes('boa noite'));
+  });
+}
+for(const name of ['inworld/inworld-tts-2-realtime','inworld/inworld-tts-2-flash-realtime']){
+  test('Inworld TTS · paid ID on loopback '+name,async t=>{
+    const server=new WebSocketServer({host:'127.0.0.1',port:0});
+    await once(server,'listening');
+    t.after(()=>{for(const s of server.clients)s.terminate();server.close()});
+    server.on('connection',ws=>ws.on('message',raw=>{
+      const m=JSON.parse(raw.toString());
+      const emit=(result:object)=>ws.send(JSON.stringify({result:{...result,contextId:m.contextId}}));
+      if(m.create)emit({contextCreated:{}});
+      if(m.flushContext){emit({audioChunk:{audioContent:'AQA='}});emit({flushCompleted:{}})}
+    }));
+    await inworldTts({...preset('mock','TTS','openai',name,['audio'],['tts']),
+      voice:'Dennis',base:'https://openrouter.ai/api/v1',audioProtocol:'inworld_tts'},
+      Promise.resolve('fake'),'test','teste',new AbortController().signal,()=>{},()=>{},url=>{
+        assert.equal(new URL(url).searchParams.get('model'),name);
+        return new WebSocket('ws://127.0.0.1:'+(server.address() as import('node:net').AddressInfo).port);
+      });
+  });
+}
 
 for (const mode of ['final','cancel','profile','mismatch','timeout','error','access','retry','quota'] as const) {
   test('Inworld STT · local socket · ' + mode, {timeout: 4000}, async t => {

@@ -55,7 +55,7 @@ export function registerEngines(
         stage=>{if (traceId) diagnostics.mark(traceId,stage)});
       return {model:m.model,voice:m.voice};
     } catch {
-      return {error:'Síntese Inworld indisponível. Confira a voz, a conexão e a cota gratuita.'};
+      return {error:'Síntese Inworld indisponível. Confira a voz, a conexão e a cota do modelo.'};
     } finally {
       sender.off('destroyed',cancel);
       sender.off('did-start-navigation',cancel);

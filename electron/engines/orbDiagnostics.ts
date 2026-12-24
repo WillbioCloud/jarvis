@@ -1,7 +1,7 @@
 // Terminal only. Do not pass voice content through the persistent console logger.
 const stages = new Set([
   'ws.conectando','ws.aberto','ws.chave','ws.conexao','ws.dns','ws.tls','ws.recusado',
-  'ws.prazo','ws.interrompido','ws.reconectando','stt.sem_sessao',
+  'ws.trecho','ws.prazo','ws.interrompido','ws.reconectando','stt.sem_sessao',
   'fala.inicio', 'pcm.primeiro', 'ws.primeiro_envio', 'ws.endTurn', 'ws.parcial',
   'ws.parcial_sem_flag', 'ws.formato_desconhecido', 'ws.sem_parcial', 'ws.final',
   'legenda.renderizada', 'fala.fim', 'stt.sem_stream', 'usuario.final', 'jarvis.final',
@@ -29,7 +29,7 @@ export class OrbDiagnostics {
     this.enabled = enabled;
   }
   mark(id:string, stage:string, text?:string) {
-    if (!this.enabled || !/^[a-f0-9-]{36}$/.test(id) || (!stages.has(stage) && !/^ws\.(http_\d{3}|fechado_\d{4})$/.test(stage))) return;
+    if (!this.enabled || !/^[a-f0-9-]{36}$/.test(id) || (!stages.has(stage) && !/^ws\.(http_\d{3}|fechado_\d{4}|cancel\.(?:http_\d{3}|fechado_\d{4}|parcial|perfil|formato|audio_divergente|pcm|envio|interrompido|conexao_prazo|captura_prazo|final_prazo|modelo|sem_chave|leitura_chave|abertura|recusado|limite_texto|conexao|dns|tls))$/.test(stage))) return;
     const now = performance.now();
     if (stage === 'fala.inicio' && !this.turns.has(id)) {
       if (this.turns.size >= 8) this.turns.delete(this.turns.keys().next().value!);

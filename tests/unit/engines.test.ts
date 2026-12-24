@@ -58,11 +58,12 @@ test('OpenRouter · ID manual libera STT e exige voz para TTS gratuito e preserv
     assert.equal(m.audioProtocol,i ? 'inworld_tts':'inworld_stt');
     for(const role of ['stt','tts','planner','realtime'] as const)
       assert.equal(supports(m,role),i===0 && role==='stt');
-    assert(!supports({...m, model:m.model.replace(':free','')},'stt'));
+    assert.equal(supports({...m, model:m.model.replace(':free','')},'stt'),i===0);
+    assert(!supports({...m,voice:'Dennis',model:m.model+':free'},i?'tts':'stt'));
     if (i) {
       assert(supports({...m,voice:'Dennis'},'tts'));
       assert(!supports({...m,voice:'clone:fish.mp3'},'tts'));
-      assert(!supports({...m,voice:'Dennis',model:m.model.replace(':free','')},'tts'));
+      assert(supports({...m,voice:'Dennis',model:m.model.replace(':free','')},'tts'));
     }
   }
   await c.save({...llm,model:streamingIds[0]});

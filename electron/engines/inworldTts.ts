@@ -74,7 +74,7 @@ export async function inworldTts(model:Engine, key:Promise<string>, contextId:st
         const {result:r,error}=JSON.parse(raw.toString());
         if (r?.contextId && r.contextId!==contextId) return;
         if (error || r?.error || Number(r?.status?.code ?? 0)!==0 || r?.contextClosed)
-          return finish('Síntese recusada. Confira a voz Inworld e o acesso ao modelo gratuito.');
+          return finish('Síntese recusada. Confira a voz Inworld e o acesso ao modelo selecionado.');
         if (r?.contextId!==contextId) return;
         if (r.contextCreated && !sent) {
           sent=true;

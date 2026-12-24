@@ -128,14 +128,13 @@ export const audioLabels = {
 };
 export const routerSocket = 'wss://openrouter.ai/api/alpha/realtime';
 export function isInworldTts(m?: Draft) {
-  return !!m && isRouter(m) && (m.model === 'inworld/inworld-tts-2-realtime:free' ||
-    m.model === 'inworld/inworld-tts-2-flash-realtime:free') && routerProtocol(m) === 'inworld_tts';
+  return !!m && isRouter(m) && inworld.get(m.model.replace(/:free$/, '')) === 'inworld_tts';
 }
 export function systemVoice(id?: string) {
   return !!id && /^[\p{L}][\p{L}\d _-]{0,79}$/u.test(id) && !/^[a-f\d]{32}$/i.test(id);
 }
 export function isInworldStt(m?: Draft) {
-  return !!m && isRouter(m) && m.model === 'inworld/inworld-stt-1.5-realtime:free' &&
+  return !!m && isRouter(m) && inworld.get(m.model.replace(/:free$/, '')) === 'inworld_stt' &&
     m.audioProtocol === 'inworld_stt' && m.audio?.includes('stt') === true;
 }
 export const isRouter = (m: Pick<Engine,'provider'|'base'>) =>
@@ -189,7 +188,13 @@ export function resolve(c: Catalog, r: Role, seen: Role[] = []): Engine | undefi
   if (!m || !supports(m, r)) throw Error('Modelo incompatível com ' + roles[r] + '.');
   return m;
 }
+export function paidInworld(m:Draft) {
+  return !m.model.endsWith(':free') && (isInworldStt(m) || isInworldTts(m));
+}
 export function warning(m: Engine) {
+  if (paidInworld(m)) return isInworldTts(m)
+    ? 'Inworld pago · cobrança por caractere sintetizado.'
+    : 'Inworld pago · cobrança pela duração do áudio enviado.';
   if (m.provider === 'cheaper' && m.model === liveModels.cheaper)
     return (
       'Voz paga por tempo de sessão. Reserva de US$ ' +

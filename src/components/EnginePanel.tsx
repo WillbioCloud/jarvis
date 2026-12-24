@@ -7,7 +7,7 @@ import {
   routerProtocol,
   routerSocket,
   isRouter,
-  isInworldStt, isInworldTts, systemVoice,
+  isInworldStt, isInworldTts, paidInworld, systemVoice,
   connectionId,
   providerName,
   type Engine,
@@ -157,6 +157,10 @@ export function EnginePanel({
     if (value) next[role] = value;
     else delete next[role];
     try {
+      if (role==='stt'||role==='tts') {
+        const selected=resolve({...catalog!,choices:next},role);
+        if (selected && paidInworld(selected) && !window.confirm(warning(selected)+' Ativar '+selected.model+'?')) return;
+      }
       const m = resolve({ ...catalog!, choices: next }, 'embedding');
       let approve: string | undefined;
       if (m && !isLocal(m) && m.id !== resolve(catalog!, 'embedding')?.id) {
@@ -283,7 +287,7 @@ export function EnginePanel({
           </p>
         )}
         {pending && <p className="text-amber-200">
-          {classifyAudio(m).audio?.map(k => audioLabels[k]).join(' · ')} · WebSocket · streaming · {isInworldStt(m)
+          {classifyAudio(m).audio?.map(k => audioLabels[k]).join(' · ')} · WebSocket · streaming · {paidInworld(m) ? warning(m) : isInworldStt(m)
             ? 'Disponível para STT · oferta gratuita anunciada até 31/12/2026, sujeita a acesso e limites.'
             : isInworldTts(m) ? systemVoice(m.voice) ? 'TTS · pt-BR · '+m.voice : 'Edite o modelo e informe a voz de sistema Inworld para liberar TTS.'
             : 'integração pendente'}
@@ -572,7 +576,7 @@ export function EnginePanel({
                 <div className="rounded-lg border border-cyan-400/20 p-2 space-y-1">
                   <p>Protocolo · WebSocket · {protocol}</p>
                   <p>Streaming · <code>{routerSocket}</code></p>
-                  <p className="text-amber-200">{isInworldStt(draft)
+                  <p className="text-amber-200">{paidInworld(draft) ? 'Modelo pago · uso sujeito a cobrança.' : isInworldStt(draft)
                     ? 'Disponível em Por função → STT. Oferta gratuita anunciada até 31/12/2026. Requer acesso pela chave. Sem troca automática para a versão paga.'
                     : isInworldTts(draft) ? 'TTS · português brasileiro. Oferta gratuita anunciada até 31/12/2026, sujeita a limites. Sem troca automática para a versão paga.'
                     : 'integração pendente · Pode salvar. Teste e uso ficam indisponíveis. As funções atuais permanecem ativas.'}</p>
@@ -697,7 +701,7 @@ export function EnginePanel({
                         .filter((x) => supports(x, r))
                         .map((x) => (
                           <option key={x.id} value={x.id}>
-                            {x.name} · {providerName(catalog, x)}
+                            {paidInworld(x) ? 'Pago · ' : ''}{x.name} · {providerName(catalog, x)}
                             {x.model !== x.name ? ' · ' + x.model : ''}
                           </option>
                         ))}
@@ -727,7 +731,7 @@ export function EnginePanel({
                             ? voiceLabel(r)
                             : current(r)}
                     </small>
-                    {m?.model.endsWith(':free') && <span className="text-amber-200">{warning(m)}</span>}
+                    {m && (paidInworld(m)||m.model.endsWith(':free')) && <span className="text-amber-200">{warning(m)}</span>}
                     {r === 'realtime' && unavailableLive.length > 0 && (
                       <span className="block text-slate-300">Há modelos sem suporte confirmado ao microfone.</span>
                     )}

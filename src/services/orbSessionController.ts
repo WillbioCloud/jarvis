@@ -14,6 +14,7 @@ import {
 // Never display the raw network error, request body or provider credentials.
 function transcriptionHint(message:string) {
   const code=message.match(/HTTP (\d{3})/)?.[1];
+  if (/repita/i.test(message)) return 'STT · transcrição incompleta. Repita, senhor.';
   if (code==='429') return 'STT · limite atingido (429). Tente mais tarde.';
   if (code==='402') return 'STT · cota indisponível (402). Confira o plano.';
   if (code==='401' || code==='403' || /chave/i.test(message))
