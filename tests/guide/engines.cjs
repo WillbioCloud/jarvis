@@ -97,6 +97,31 @@ app
     );
     await until('document.querySelectorAll("select")[1].textContent.includes("Herdar de Planejador")');
     assert.equal(store.selected('planner')?.id, m.id);
+    await run(`var web = document.querySelector('option[value="searxng"]').closest('select');
+      var familyPicker = document.querySelector('option[value="family"]').closest('select');`);
+    assert(await run('web.closest("label").innerText.includes("Pesquisa na web")'));
+    assert.equal(await run('web.value'), '');
+    assert.equal(await run('web.textContent.includes("Exemplo local")'),false);
+    const pending = await command({op:'save',draft:{
+      id:'',name:'Busca sem adaptador',provider:'local',base:'http://localhost:8100',model:'outro',caps:['search'],
+    }});
+    assert(!pending.error);
+    const pendingId = pending.catalog.models.at(-1).id;
+    await until(`web.querySelector('option[value="${pendingId}"]')?.disabled`);
+    assert.equal(await run('web.value'), '');
+    await run('familyPicker.value="family";familyPicker.dispatchEvent(new Event("change",{bubbles:true}))');
+    await run('web.value="off";web.dispatchEvent(new Event("change",{bubbles:true}))');
+    await until('web.closest("label").innerText.includes("Salvo")');
+    assert.equal(new EngineCatalog(profile,safeStorage).selected('search','family'),undefined);
+    assert.equal(store.selected('search','owner').id,'searxng');
+    const disabled = await run(`window.electronAPI.searchSelected('${randomUUID()}', 'family', 'teste')`);
+    assert.equal(disabled.status,'error');
+    assert.equal(disabled.provider,null);
+    const offline = await run(`window.electronAPI.searchSelected('${randomUUID()}', 'owner', 'teste')`);
+    assert.equal(offline.status,'error');
+    assert.equal(offline.provider,'searxng');
+    assert.ok(!(await command({op:'remove',id:pendingId})).error);
+    console.log('PASS · Pesquisa por perfil, serviço local e integração pendente');
     await until('document.querySelector("select").closest("label").innerText.includes("Salvo")');
     assert.equal(new EngineCatalog(profile, safeStorage).selected('planner')?.id, m.id);
     await run(`var router = [...document.querySelectorAll("select")].find(el =>

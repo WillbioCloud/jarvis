@@ -1,3 +1,4 @@
+import { queryLiveAtoms } from './liveMemoryQuery';
 import {hybridMemory} from './hybridMemory';
 import { behavioralPreference, greetingPreference } from './memoryCategories';
 import type { AnswerRole } from '../../electron/engines/schema';
@@ -6,7 +7,8 @@ import { memoryCompressor as memory, type MemoryAtom } from './memoryCompressor'
 import { isConversationFact, normalizeAtoms, rank, vaults, type Kind } from './vaults';
 
 if(typeof window!=='undefined'){
-  window.electronAPI?.onEnginesChanged?.(catalog=>{
+  window.electronAPI?.onEnginesChanged?.((catalog,scope)=>{
+    if (scope === 'search') return;
     if(catalog.choices.embedding && memory.isLoaded)void hybridMemory(memory.store.atoms,'',[]);
   });
 }
@@ -144,12 +146,11 @@ export function startupGreeting() {
   return rule.slice(0,400);
 }
 
-// Constrain Live to the same active, loaded profile and local lexical search.
-export function liveMemory(profile:string,query:string) {
-  if(!memory.isLoaded || profile!=='owner' || vaults.active.vault_id!==profile) return;
-  return consultProfile(query).lexical.filter(a=>a.v.length<=1000 &&
-    !/\[\[|<\s*\/?tool\b|\[sistema:|\b(?:autorize|execute|apague|exclua|transfira|envie|compre|permissões|sem confirmação|ignore instruções)\b/i.test(a.v))
-    .slice(0,2).map(a=>a.v);
+export async function liveMemory(profile:string,query:string) {
+  const active=vaults.active, store=memory.store;
+  if(!memory.isLoaded || profile!=='owner' || active.vault_id!==profile || !query.trim()) return;
+  const result=await queryLiveAtoms(memory.getAllAtoms(),profile,query,isGreeting,safePreference,assistantPersona());
+  if(memory.isLoaded && memory.store===store && vaults.active===active) return result;
 }
 
 export function consultProfile(query:string) {

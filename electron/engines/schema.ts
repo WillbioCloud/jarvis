@@ -10,6 +10,7 @@ export const roles = {
   realtime: 'Tempo real',
   embedding: 'Embedding',
   decision: 'Decisor / Roteador',
+  search: 'Pesquisa na web',
 };
 export const capabilities = {
   text: 'Texto',
@@ -18,6 +19,7 @@ export const capabilities = {
   audio: 'Áudio',
   embedding: 'Embedding',
   decision: 'Decisão',
+  search: 'Pesquisa na web',
 };
 export const providers = {
   cheaper: 'CheaperInference',
@@ -25,6 +27,7 @@ export const providers = {
   gemini: 'Gemini',
   local: 'Servidor local',
   ollama: 'Ollama local',
+  search: 'API de pesquisa',
 };
 export type Role = keyof typeof roles;
 export type AnswerRole = 'fast' | 'planner' | 'heavy';
@@ -53,6 +56,8 @@ export type Catalog = {
   previous?: Choices;
   models: Engine[];
   choices: Choices;
+  searchProfiles?: Record<string, string>;
+  searchAvailable?: Partial<Record<SearchProvider, boolean>>;
   revision: number;
   approved?: string;
 };
@@ -62,6 +67,7 @@ export const defaults: Record<Provider, string> = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
   local: 'http://127.0.0.1:11434/v1',
   ollama: 'http://127.0.0.1:11434',
+  search: 'https://api.tavily.com',
 };
 export type Connection = {
   provider: Provider;
@@ -121,6 +127,34 @@ export const initial: Engine[] = [
   preset('gpt-live', 'GPT Realtime', 'openai', liveModels.openai, ['audio'], ['realtime']),
 ];
 export const isLocal = (m: Engine) => m.provider === 'ollama' || m.provider === 'local';
+export type SearchProvider = 'searxng' | 'tavily' | 'serper';
+// Built-ins reference the existing routes. They are independent of model discovery and engines.json migrations.
+export const searchEngines: Engine[] = [
+  { ...preset('searxng', 'SearXNG', 'local', 'searxng', ['search']), base: 'http://localhost:8080' },
+  preset('tavily', 'Tavily', 'search', 'tavily', ['search']),
+  { ...preset('serper', 'Serper', 'search', 'serper', ['search']), base: 'https://google.serper.dev' },
+];
+export function searchAdapter(m: Engine): SearchProvider | undefined {
+  if (m.caps.length !== 1 || m.caps[0] !== 'search' || m.audioProtocol) return;
+  if (m.provider === 'local' && m.model === 'searxng' && URL.canParse(m.base)) {
+    const url = new URL(m.base);
+    if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && /^https?:$/.test(url.protocol)
+      && !url.username && !url.password && !/[?#]/.test(m.base)) return 'searxng';
+  }
+  if (m.provider === 'search' && (m.model === 'tavily' || m.model === 'serper') &&
+      searchEngines.some(x => x.id === m.model && x.base === m.base)) return m.model;
+}
+export function searchChoice(c: Catalog, profile: string) {
+  return profile === 'owner' ? c.choices.search :
+    c.searchProfiles && Object.hasOwn(c.searchProfiles, profile) ? c.searchProfiles[profile] : undefined;
+}
+export function resolveSearch(c: Catalog, profile: string) {
+  const id = searchChoice(c, profile) || 'searxng';
+  if (id === 'off') return;
+  const m = searchEngines.find(x => x.id === id) || c.models.find(x => x.id === id);
+  if (!m || !searchAdapter(m)) throw Error('Motor de pesquisa incompatível.');
+  return m;
+}
 export const audioLabels = {
   stt: 'Transcrição (STT) · áudio → texto',
   tts: 'Síntese (TTS) · texto → áudio',
@@ -191,6 +225,8 @@ export function classifyAudio(d: Draft): Draft {
   return { ...d, audioProtocol, caps: ['audio'], audio };
 }
 export function supports(m: Engine, r: Role) {
+  if (r === 'search') return !!searchAdapter(m);
+  if (m.caps.includes('search') || m.provider === 'search') return false;
   if (isInworldStt(m)) return r === 'stt' && m.caps.includes('audio');
   if (isInworldTts(m)) return r==='tts' && m.caps.includes('audio') && m.audio?.includes('tts')===true && systemVoice(m.voice);
   const gemini=geminiProtocol(m);
@@ -215,6 +251,7 @@ export function supports(m: Engine, r: Role) {
   return m.caps.includes(r === 'vision' || r === 'embedding' ? r : 'text');
 }
 export function resolve(c: Catalog, r: Role, seen: Role[] = []): Engine | undefined {
+  if (r === 'search') return resolveSearch(c, 'owner');
   if (seen.includes(r)) throw Error('Herança circular entre funções.');
   const id = c.choices[r];
   if ((r === 'stt' && (id === 'groq' || id === 'cloudflare')) || (r === 'tts' && id === 'profiles')) return;
@@ -256,6 +293,7 @@ export type EngineCommand =
   | { op: 'cheaper-list'; draft: Draft }
   | { op: 'read' | 'compare' | 'compatibility' }
   | { op: 'save'; draft: Draft }
+  | { op: 'assign-search'; profile: string; id: string }
   | { op: 'remove' | 'pull' | 'test'; id: string; cap?: Cap | 'stt' | 'tts' | 'realtime' }
   | { op: 'assign'; choices: Choices; approve?: string };
 export type EngineResult = {

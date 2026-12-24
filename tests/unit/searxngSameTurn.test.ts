@@ -104,17 +104,36 @@ async function runTests() {
   process.env.SEARXNG_URL = `http://127.0.0.1:${addr.port}`;
 
   try {
-    const { web_search_searxng } = await import('../../electron/tools');
+    const { SearchService } = await import('../../electron/engines/searchService');
+    const { EngineCatalog } = await import('../../electron/engines/catalog');
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'jarvis-search-'));
+    const store = new EngineCatalog(dir, {} as Electron.SafeStorage, {SEARXNG_URL:process.env.SEARXNG_URL});
+    rmSync(dir, {recursive:true});
+    const search = new SearchService(store);
+    const searches = new Map<string, AbortController>();
+    let desktop = 0, cancellations = 0;
     const { optimizeSearchQuery } = await import('../../src/services/toolRegistry');
     const { memoryCompressor } = await import('../../src/services/memoryCompressor');
     const { JarvisStreamService } = await import('../../src/services/geminiStream');
     const { OrbSessionController } = await import('../../src/services/orbSessionController');
 
-    // Mock window + electronAPI ligando direto no web_search_searxng local
+    // IPC simulado. HUD e STT/TTS consultam a seleção real do catálogo.
     (globalThis as any).window = {
       electronAPI: {
         getConfig: async () => ({ hasNvidia: true, hasOpenRouterChat: false }),
-        webSearchSearxng: (q: string) => web_search_searxng(q),
+        desktopAgent: async () => { desktop++; return { message:'desktop' }; },
+        captureScreen: async () => { desktop++; },
+        searchSelected: async (id:string, profile:string, query:string) => {
+          assert.equal(profile,'owner');
+          const controller = new AbortController();
+          searches.set(id, controller);
+          try { return await search.search(profile,query,controller.signal); }
+          finally { searches.delete(id); }
+        },
+        cancelSearch: (id:string) => { cancellations++; searches.get(id)?.abort(); },
         searchWeb: async () => {
           throw new Error('NÃO deve fazer fallback para DuckDuckGo/Tavily quando SearXNG existe!');
         },
@@ -183,6 +202,27 @@ async function runTests() {
       assert.doesNotMatch(t, /vou pesquisar isso para o senhor/i, 'Não pode anunciar pesquisa');
     }
     console.log('  ✅ [PASS] Higiene de query + results no HUD sem anúncio e sem TTS OK');
+
+    let answer = '';
+    const originalStream = (svc as any).getStreamResponse;
+    let voicePrompt = '';
+    (svc as any).getStreamResponse = async function* (_:unknown, _parts:unknown, prompt:string) {
+      voicePrompt = prompt;
+      yield { text:'Valor de R$ 5,82, senhor. [[ACTION:capture_screen]]' };
+    };
+    await svc.streamAudioQuery(null, {
+      onComplete: text => { answer = text; },
+      onError: error => assert.fail(String(error)),
+    }, { manualSession:true, text:'Pesquise no Google o valor do dólar de hoje',
+      auth:{verified:true,role:'owner',vault_id:'owner',ownerEnrolled:true} });
+    assert.equal(receivedQueries.length,2);
+    assert.match(voicePrompt, /exemplo\.com\/dolar/);
+    assert.match(voicePrompt, /não confiáveis/);
+    assert.match(receivedQueries[1], /valor do dólar/i);
+    assert.match(answer,/5,82/);
+    assert.match(spokenTexts.at(-1)!,/5,82/);
+    assert.equal(desktop,0);
+    (svc as any).getStreamResponse = originalStream;
 
     // 3. Outcome RESULTS no Orb (voz no mesmo turno, zero anúncio)
     spokenTexts.length = 0;
@@ -322,6 +362,7 @@ async function runTests() {
     assert.equal(spokenTexts.length, 0, 'Resultado atrasado NÃO pode falar após stopSession');
     assert.equal(delayedEvents.length, 0, `Resultado atrasado NÃO pode emitir eventos: ${JSON.stringify(delayedEvents)}`);
     assert.equal(controller.phase, 'off');
+    assert.equal(cancellations,1);
     controller.dispose();
 
     // 6b. Confirma que statusHint 'Verificando…' aparece durante busca e fase volta a awaiting_speech no fim
@@ -354,6 +395,7 @@ async function runTests() {
     assert.ok(hints.includes('Verificando…'), 'Deve mostrar status discreto "Verificando…" durante a busca');
     assert.equal(controller2.phase, 'awaiting_speech', 'Deve retornar a awaiting_speech após entregar resposta em voz');
     controller2.dispose();
+    assert.equal(desktop,0);
     console.log('  ✅ [PASS] Isolamento de resultado atrasado após stopSession + statusHint "Verificando…" OK');
 
     console.log('\n🎉 TODOS OS TESTES DA ETAPA 3 PASSARAM COM 100% DE SUCESSO!');

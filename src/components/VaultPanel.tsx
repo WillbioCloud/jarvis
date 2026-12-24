@@ -44,7 +44,7 @@ const stageLabel: Record<string, string> = {
   profile_memory: 'Memória',
   ask_missing_personal: 'Perguntar ao usuário',
   model_knowledge: 'Modelo',
-  searxng_search: 'SearXNG',
+  searxng_search: 'Pesquisa na web',
 };
 const fmtDate = (t?: number | null) => (t ? new Date(t).toLocaleString('pt-BR') : '—');
 
@@ -790,7 +790,7 @@ export function VaultPanel({
           </section>
       </>}
       {page==='Modelos' && (v.vault_id==='owner'?<>
-        <EnginePanel profileVersion={profileVersion}>
+        <EnginePanel profileVersion={profileVersion} profiles={vaults.items}>
         <details className={card}><summary className="cursor-pointer">Modelos dos perfis de TTS</summary>
           <JarvisVoiceSettings busy={busy} modelsOnly onModelSaved={()=>setProfileVersion(n=>n+1)}/>
         </details></EnginePanel>

@@ -54,11 +54,99 @@ test('Live memory uses the active profile service and excludes other vaults, sec
       {k:'cafe_bio',v:'Café vocal',w:3,t:3,source:'biometric'},
       {k:'cafe_old',v:'Café gelado',w:3,t:3,expiresAt:1},
     ]};
-    assert.deepEqual(liveMemory('owner','Como gosto de café?'),['Café com leite']);
-    assert.equal(liveMemory('guest','café'),undefined);
+    const read=async(query:string)=>(await liveMemory('owner',query))!.page;
+    assert.deepEqual((await read('Como gosto de café?')).registros.map(a=>a.conteudo),['Café com leite']);
+    memoryCompressor.store.atoms.push(
+      {k:'lembrar_sempre_importante',title:'Início de sessão',c:'comportamento',v:'Saudar somente ao iniciar.',pinned:true,w:10,t:1},
+      {k:'tom_de_voz',title:'Tratamento',c:'preferencias',v:'Me chame de senhor.',pinned:true,w:9,t:3},
+      {k:'outra',title:'Início da sessão',c:'preferencias',v:'Outra categoria.',w:3,t:1},
+      {k:'proj_a',title:'Projeto: Um',c:'projetos',v:'Análise',w:7,t:1},
+      {k:'proj_b',title:'Projeto: Dois',c:'projetos',v:'Outro projeto',w:8,t:1},
+      {k:'protegido',title:'Anotação',c:'projetos',v:'senha de exemplo',w:9,t:1},
+      {k:'stack',title:'Stack',c:'projetos',v:'Tecnologias',w:5,t:1},
+      {k:'old',title:'Outro',c:'projetos',v:'Projeto antigo',w:6,t:1,expiresAt:1},
+      {k:'segredo',title:'Oculto',c:'comportamento',v:'senha de teste',w:10,t:1},
+      {k:'bio_voz',title:'Voz',c:'biometria',v:'Amostras',w:10,t:1,source:'biometric'},
+    );
+    const before=JSON.stringify(memoryCompressor.store);
+    const {startupGreeting}=await import('../../src/services/memoryFirst');
+    assert.equal(startupGreeting(),'Saudar somente ao iniciar.');
+    const behavior=await read('Cite um comportamento');
+    assert.equal(behavior.total,1);
+    assert.deepEqual(behavior.registros,[{titulo:'Início de sessão',categoria:'Comportamento',
+      conteudo:'Saudar somente ao iniciar.',prioridade:10,pinned:true,parcial:false,uso:'abertura'}]);
+    for(const q of ['título Início da sessão, categoria Comportamento',
+      'Na categoria comportamentos, título inicio de sessao','categoria Comportamental com o título Início da sessão']){
+      const result=await read(q);
+      assert.equal(result.metodo,'titulo');
+      assert.deepEqual(result.registros,behavior.registros,q);
+    }
+    assert.equal((await read('Título início de sessão na categoria projetos')).total,0);
+    assert.equal((await read('Título inexistente na categoria comportamento')).total,0);
+    assert.equal((await read('Categoria inexistente, título Início da sessão')).total,0);
+    assert.equal((await read('Como você deve me chamar?')).registros[0].categoria,'Preferências');
+    assert.equal((await read('Cite uma preferência')).registros.length,1);
+    assert.equal((await read('Qual preferência sobre bicicletas?')).total,0);
+    const count=await read('Quantos projetos tenho na memória?');
+    assert.equal(count.total,4);
+    assert.equal(count.compartilhaveis,3);
+    assert.doesNotMatch(JSON.stringify(count),/senha|Anotação|protegido/);
+    assert.equal(count.projetosIdentificados,2);
+    assert.deepEqual(count.registros,[]);
+    const all=await read('Inventário por categoria');
+    // The private record counts in the HUD but its text never leaves the profile.
+    assert.equal(all.porCategoria?.Comportamento,2);
+    assert.equal(all.registros.length,0);
+    assert.doesNotMatch(JSON.stringify(all),/senha|Oculto|segredo/);
+    assert.equal(all.porCategoria?.Projetos,4);
+    assert.equal(all.porCategoria?.Biometria,undefined);
+    assert.equal(JSON.stringify(memoryCompressor.store),before);
+    assert.equal(await liveMemory('guest','café'),undefined);
+    const pending=liveMemory('owner','café');
     vaults.active=vaults.guest;
-    assert.equal(liveMemory('owner','café'),undefined);
+    assert.equal(await pending,undefined);
+    assert.equal(await liveMemory('owner','café'),undefined);
   }finally{vaults.active=profile;memoryCompressor.store=old;memoryCompressor.isLoaded=loaded}
+});
+
+test('Live memory keeps style separate from atoms and reserves embeddings for topical lookup',async()=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'window');
+  const {queryLiveAtoms}=await import('../../src/services/liveMemoryQuery');
+  const {validLookup}=await import('../../electron/engines/liveMemory');
+  let searches=0;
+  const read=(q:string)=>queryLiveAtoms([
+    {k:'transporte',c:'preferencias',title:'Viagens',v:'Prefere o trem.',w:6,t:1},
+    {k:'fora',c:'preferencias',v:'Outro perfil',w:7,t:2,vault_id:'guest'},
+    {k:'biometria',c:'biometria',v:'Voz',w:5,t:3,source:'biometric'},
+  ],'owner',q,()=>false,()=>false,'Tratamento padrão de senhor.');
+  try {
+    Object.defineProperty(globalThis,'window',{configurable:true,writable:true,value:{electronAPI:{
+      engineSearch:async(data:{rows:{id:string}[]})=>{
+        searches++;
+        assert.deepEqual(data.rows.map(row=>row.id),['transporte']);
+        return [{id:'transporte',score:.9},{id:'fora',score:.9}];
+      }
+    }}});
+    const style=await read('Como deve me tratar?');
+    assert.equal(style.page.estiloDaPersona,'Tratamento padrão de senhor');
+    assert.deepEqual(style.page.registros,[]);
+    assert(validLookup(style));
+    assert.equal((await read('Título Viagens, categoria Preferências')).page.total,1);
+    assert.equal((await read('Cite um comportamento')).page.total,0);
+    assert.equal(searches,0);
+    const result=await read('O que sabe sobre ferrovias?');
+    assert.equal(searches,1);
+    assert.equal(result.page.metodo,'hibrida');
+    assert.equal(result.page.total,1);
+    assert.equal(result.page.registros[0].titulo,'Viagens');
+    assert(validLookup(result));
+    result.page.registros[0].conteudo='senha restrita';
+    assert(!validLookup(result));
+    assert(!validLookup(['legado']));
+  } finally {
+    if(previous) Object.defineProperty(globalThis,'window',previous);
+    else Reflect.deleteProperty(globalThis,'window');
+  }
 });
 
 test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e cartão isolado',async t=>{

@@ -154,7 +154,7 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
       base: current.base,
       name: row?.name || '',
       model: row?.id || '',
-      caps: row?.caps ?? ['text'],
+      caps: current.provider === 'search' ? ['search'] : row?.caps ?? ['text'],
       audio: row?.audio,
       audioProtocol: row?.audioProtocol,
       contextWindow: row?.contextWindow,
@@ -325,12 +325,12 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
               Salvar provedor
             </button>
           )}
-          <button type="button" className={btn} onClick={() => execute('check-connection')}>
+          {draft.provider !== 'search' && <><button type="button" className={btn} onClick={() => execute('check-connection')}>
             Testar conexão
           </button>
           <button type="button" className={primary} onClick={() => execute('discover')}>
             Buscar modelos
-          </button>
+          </button></>}
           {current && custom && !models.length && (
             <button
               type="button"
@@ -344,10 +344,10 @@ export function ProviderDirectory({ catalog, refresh, clearStatus, edit, saved, 
             </button>
           )}
         </div>
-        <p className="text-[11px] text-slate-400">
+        {draft.provider === 'search' ? <p>Adicione por ID. Use tavily em https://api.tavily.com ou serper em https://google.serper.dev. Outros serviços ficam pendentes.</p> : <p className="text-[11px] text-slate-400">
           Conexão e busca consultam só a lista.{' '}
           {isLocal(draft) ? 'Servidor local.' : 'Testar um modelo pode consumir créditos.'}
-        </p>
+        </p>}
         {pending && (
           <p role="status" className="inline-flex items-center gap-2 text-cyan-200">
             <LoaderCircle size={14} className="animate-spin" />

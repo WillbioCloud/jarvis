@@ -321,8 +321,11 @@ export class OrbSessionController {
           break;
       }
     });
-    const memoryOff=api.onLiveMemory?.((session,goal)=>
-      session===id && current() && connected ? liveMemory(profile,goal) : undefined);
+    const memoryOff=api.onLiveMemory?.(async(session,goal)=>{
+      if(session!==id || !current() || !connected) return;
+      const result=await liveMemory(profile,goal);
+      return current() && connected ? result : undefined;
+    });
     const approvalOff=api.onDesktopApproval?.(card=>{
       if(!current() || !card) return;
       stopAudio();

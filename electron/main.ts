@@ -1716,9 +1716,10 @@ function setupIPC() {
     return {owner:true,text:result.success && 'text' in result ? result.text || '' : ''};
   },engines.diagnostics);
   registerUiTasks(() => mainWindow,engines.closeConversation);
-  engines.enableConversation(delegate,async wav=>{
-    if (!speakerAuth.getVoiceStatus().ownerEnrolled) return !voice.read().requireBiometrics;
+  engines.enableConversation(delegate,async (wav,profile)=>{
+    if (!speakerAuth.getVoiceStatus().ownerEnrolled) return profile==='owner' && !voice.read().requireBiometrics;
     const who=await speakerAuth.verifySpeaker(wav,{skipClusterRegistration:true});
+    if (profile !== 'owner') return who.role==='family' && who.vault_id===profile;
     return !!who.verified && who.role==='owner';
   },()=>{
     const vision=engines.store.selected('vision');

@@ -8,6 +8,7 @@ import { exec, spawn } from 'child_process';
 import { DEFAULT_REGISTERED_APPS, launchRegisteredApp, findAppByAlias } from './appRegistry';
 import { confirmOpened, openInstalled } from './windowsApps';
 import { localFiles } from './localFiles';
+import { searchHits, type SearchHit } from './engines/webSearch';
 import { checkDestructiveToolPermission, evaluateShellCommandPolicy, SpeakerRole } from './toolPolicy';
 
 export interface ToolResult<T = unknown> {
@@ -1244,9 +1245,11 @@ export async function run_shell_command(
 export async function web_search_searxng(
   query: string,
   numResults = 5,
-  includeImages = false
-): Promise<ToolResult<{ status: 'results' | 'empty' | 'error'; count: number; results: string; images?: string[] }>> {
-  const rawBase = (process.env.SEARXNG_URL || 'http://localhost:8080').replace(/\/+$/, '');
+  includeImages = false,
+  signal?: AbortSignal,
+  baseUrl = process.env.SEARXNG_URL || 'http://localhost:8080',
+): Promise<ToolResult<{ status: 'results' | 'empty' | 'error'; count: number; results: string; images?: string[]; hits?: SearchHit[] }>> {
+  const rawBase = baseUrl.replace(/\/+$/, '');
   const cleanQuery = (query || '').trim().slice(0, 120);
   if (!cleanQuery) {
     return {
@@ -1279,7 +1282,8 @@ export async function web_search_searxng(
       url.searchParams.set('categories', includeImages ? 'images' : 'general');
       url.searchParams.set('safesearch', '0');
 
-      const res = await fetch(url.toString(), { signal: AbortSignal.timeout(remainingMs) });
+      const timeout = AbortSignal.timeout(remainingMs);
+      const res = await fetch(url.toString(), { redirect:'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       if (!res.ok) {
         return {
           success: false,
@@ -1289,7 +1293,8 @@ export async function web_search_searxng(
       }
 
       const data: any = await res.json();
-      const rawItems = Array.isArray(data?.results) ? data.results : [];
+      if (!Array.isArray(data?.results)) throw Error('Resposta inválida do SearXNG.');
+      const rawItems = data.results;
       const items = rawItems.slice(0, numResults);
 
       if (items.length === 0) {
@@ -1322,10 +1327,12 @@ export async function web_search_searxng(
           status: 'results',
           count: items.length,
           results: joined,
+          hits: searchHits(items),
           images: images.length > 0 ? images : undefined,
         },
       };
     } catch (e: any) {
+      if (signal?.aborted) break;
       lastError = e?.message || String(e);
       const causeCode = e?.cause?.code || '';
       const isConnRefused = causeCode === 'ECONNREFUSED' || /econnrefused|fetch failed/i.test(lastError);
@@ -1340,12 +1347,12 @@ export async function web_search_searxng(
   };
 }
 
-export async function web_search_tavily(query: string, maxResults = 5): Promise<ToolResult<{ results: string }>> {
-  console.log('[Tavily] chamado. key?', !!process.env.TAVILY_API_KEY, 'len=', (process.env.TAVILY_API_KEY || '').length);
-  const apiKey = process.env.TAVILY_API_KEY;
+export async function web_search_tavily(query: string, maxResults = 5, signal?: AbortSignal,
+  apiKey = process.env.TAVILY_API_KEY): Promise<ToolResult<{ results: string; hits: SearchHit[] }>> {
   if (!apiKey) return { success: false, error: 'TAVILY_API_KEY não configurada.' };
   try {
     const res = await fetch('https://api.tavily.com/search', {
+      signal, redirect:'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1368,17 +1375,18 @@ export async function web_search_tavily(query: string, maxResults = 5): Promise<
     if (images.length > 0) {
       parts.push(`\n[IMAGENS_ENCONTRADAS]: ${images.slice(0, 3).join(', ')}`);
     }
-    return { success: true, message: parts.join('\n\n') || 'Nenhum resultado encontrado.', data: { results: parts.join('\n\n') } };
+    return { success: true, message: parts.join('\n\n') || 'Nenhum resultado encontrado.', data: { results: parts.join('\n\n'), hits: searchHits(data.results) } };
   } catch (e: any) {
     return { success: false, error: e?.message || String(e) };
   }
 }
 
-export async function web_search_serper(query: string, numResults = 5): Promise<ToolResult<{ results: string }>> {
-  const apiKey = process.env.SERPER_API_KEY;
+export async function web_search_serper(query: string, numResults = 5, signal?: AbortSignal,
+  apiKey = process.env.SERPER_API_KEY): Promise<ToolResult<{ results: string; hits: SearchHit[] }>> {
   if (!apiKey) return { success: false, error: 'SERPER_API_KEY não configurada.' };
   try {
     const res = await fetch('https://google.serper.dev/search', {
+      signal, redirect:'error',
       method: 'POST',
       headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ q: query.trim(), num: numResults, gl: 'br', hl: 'pt-br' }),
@@ -1392,7 +1400,7 @@ export async function web_search_serper(query: string, numResults = 5): Promise<
     for (const r of (data.organic || []).slice(0, numResults)) {
       parts.push(`[${r.title}](${r.link})\n${r.snippet || ''}`);
     }
-    return { success: true, message: parts.join('\n\n') || 'Nenhum resultado.', data: { results: parts.join('\n\n') } };
+    return { success: true, message: parts.join('\n\n') || 'Nenhum resultado.', data: { results: parts.join('\n\n'), hits: searchHits(data.organic) } };
   } catch (e: any) {
     return { success: false, error: e?.message || String(e) };
   }

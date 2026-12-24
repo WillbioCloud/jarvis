@@ -45,10 +45,10 @@ export interface ElectronAPIConfig {
 let orbDiagnostics = false;
 const electronAPI = {
   liveTranscript:(enabled?:boolean)=>ipcRenderer.invoke('orb:live-transcript',enabled),
-  onLiveMemory:(cb:(id:string,goal:string)=>string[]|undefined)=>{
-    const listener=(_:Electron.IpcRendererEvent,id:string,token:string,goal:string)=>{
-      let facts:string[]|undefined;
-      try { facts=cb(id,goal); } catch { /* unavailable */ }
+  onLiveMemory:(cb:import('./engines/liveMemory').MemoryReader)=>{
+    const listener=async(_:Electron.IpcRendererEvent,id:string,token:string,goal:string)=>{
+      let facts:import('./engines/liveMemory').MemoryLookup|undefined;
+      try { facts=await cb(id,goal); } catch { /* unavailable */ }
       ipcRenderer.send('gemini:memory-result',token,facts);
     };
     ipcRenderer.on('gemini:memory',listener);
@@ -85,9 +85,11 @@ const electronAPI = {
   },
   engineDefaults: () => ipcRenderer.invoke('engines:defaults'),
   engineCommand: (command: import('./engines/schema').EngineCommand) => ipcRenderer.invoke('engines:command', command),
+  searchSelected: (id:string, profile:string, query:string) => ipcRenderer.invoke('engines:web', id, profile, query),
+  cancelSearch: (id:string) => ipcRenderer.send('engines:cancel-web', id),
   engineSearch: (data: import('./engines/schema').MemoryRequest) => ipcRenderer.invoke('engines:search', data),
-  onEnginesChanged: (callback: (catalog:import('./engines/schema').Catalog)=>void) => {
-    const listener = (_event:unknown, catalog:import('./engines/schema').Catalog) => callback(catalog);
+  onEnginesChanged: (callback: (catalog:import('./engines/schema').Catalog, scope?:'search')=>void) => {
+    const listener = (_event:unknown, catalog:import('./engines/schema').Catalog, scope?:'search') => callback(catalog, scope);
     ipcRenderer.on('engines:changed',listener);
     return () => {ipcRenderer.removeListener('engines:changed',listener);};
   },

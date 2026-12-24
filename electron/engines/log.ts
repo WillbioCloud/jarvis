@@ -57,6 +57,9 @@ export function traceCommand(c: Catalog, cmd: EngineCommand) {
   switch (cmd.op) {
     case 'read':
       return;
+    case 'assign-search':
+      label = 'Selecionar · Pesquisa na web';
+      break;
     case 'migrate':
       if (c.migrated) return;
       label = 'Migrar escolhas';

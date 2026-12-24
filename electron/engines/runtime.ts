@@ -5,7 +5,9 @@ import { gptLive } from './gptLive';
 import { inworldTts } from './inworldTts';
 import { isInworldTts } from './schema';
 import { InworldTurn } from './inworldStt';
+import { validLookup, type MemoryLookup } from './liveMemory';
 import { OrbDiagnostics, safeVoiceText } from './orbDiagnostics';
+import { SearchService } from './searchService';
 import { traceCommand, traceEngine } from './log';
 import { discover } from './discovery';
 import { app, ipcMain, safeStorage, type BrowserWindow } from 'electron';
@@ -81,6 +83,31 @@ export function registerEngines(
   });
   let speech: InworldTurn | undefined;
   const diagnostics = new OrbDiagnostics();
+  const search = new SearchService(store, diagnostics);
+  const searches = new Map<string, AbortController>();
+  ipcMain.on('engines:cancel-web', (event, id: string) => {
+    if (trusted(event)) searches.get(id)?.abort();
+  });
+  ipcMain.handle('engines:web', async (event, id:string, profile:string, query:string) => {
+    if (!trusted(event) || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) || searches.has(id) ||
+        typeof profile !== 'string' || !/^[\w-]{1,128}$/.test(profile) || typeof query !== 'string' || query.length > 4000)
+      throw Error('Pesquisa inválida.');
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    searches.set(id, controller);
+    const sender = event.sender;
+    sender.once('destroyed', cancel);
+    sender.once('did-start-navigation', cancel);
+    sender.once('render-process-gone', cancel);
+    try {
+      return await search.search(profile, query, controller.signal);
+    } finally {
+      searches.delete(id);
+      sender.off('destroyed', cancel);
+      sender.off('did-start-navigation', cancel);
+      sender.off('render-process-gone', cancel);
+    }
+  });
   ipcMain.handle('orb:live-transcript',(event,enabled?:boolean)=>{
     if(!trusted(event)) return false;
     if(typeof enabled==='boolean') diagnostics.liveOutput=enabled;
@@ -140,7 +167,7 @@ export function registerEngines(
   let live: {id:string; session?:GeminiConversation; close:()=>void} | undefined;
   const closeConversation=()=>live?.close();
   app.once('before-quit',closeConversation);
-  function enableConversation(execute:Delegate,verify:(wav:ArrayBuffer)=>Promise<boolean>,
+  function enableConversation(execute:Delegate,verify:(wav:ArrayBuffer,profile:string)=>Promise<boolean>,
     capabilities?:()=>{desktop:boolean;screen:boolean}) {
     ipcMain.handle('gemini:open',async(e,id:string,profile:string,hasMemory=false)=>{
       const model=store.selected('realtime');
@@ -170,11 +197,12 @@ export function registerEngines(
           model:model.model,
           observe:usage.observe(model),
           sessionId:id,diagnostics,
+          search:(request,signal)=>search.search(profile,request,signal),
           canDesktop:()=>profile==='owner' && !!capabilities?.().desktop,
           canObserve:()=>profile==='owner' && !!capabilities?.().screen,
           memory:profile==='owner' && hasMemory===true ? (goal,signal)=>new Promise(resolve=>{
             const request=crypto.randomUUID();
-            const finish=(values?:string[])=>{
+            const finish=(values?:MemoryLookup)=>{
               clearTimeout(timer);
               signal.removeEventListener('abort',abort);
               ipcMain.off('gemini:memory-result',receive);
@@ -183,7 +211,7 @@ export function registerEngines(
             const abort=()=>finish();
             const receive=(event:Electron.IpcMainEvent,token:string,values:unknown)=>{
               if(!trusted(event)||token!==request||live?.close!==close)return;
-              finish(Array.isArray(values)&&values.length<=2&&values.every(v=>typeof v==='string'&&v.length<=1000)?values:undefined);
+              finish(validLookup(values)?values:undefined);
             };
             const timer=setTimeout(abort,3000);
             signal.addEventListener('abort',abort,{once:true});
@@ -191,7 +219,7 @@ export function registerEngines(
             if(signal.aborted || live?.close!==close || sender.isDestroyed())return abort();
             sender.send('gemini:memory',id,request,goal);
           }):undefined,
-          key,execute,verify:async wav=>profile==='owner' && await verify(wav),
+          key,execute,verify:wav=>verify(wav,profile),
           vocabulary:async()=>vocabulary ? vocabulary(true) : '',
           emit:event=>{
             if(live?.close!==close || sender.isDestroyed()) return;
@@ -240,6 +268,7 @@ export function registerEngines(
       if (command.op === 'save-connection' || command.op === 'remove-connection')
         await store.saveConnection(command.connection, command.op === 'remove-connection');
       if (command.op === 'discover' || command.op === 'check-connection') {
+        if (command.connection.provider === 'search') throw new EngineError('Adicione o serviço de pesquisa por ID.');
         const found = await discover(store, command.connection, command.op === 'check-connection');
         return respond({ catalog: store.view(), found });
       }
@@ -253,9 +282,19 @@ export function registerEngines(
         await store.save(validated);
       }
       if (command.op === 'remove') store.remove(command.id);
+      if (command.op === 'assign-search') store.assignSearch(command.profile, command.id);
       if (command.op === 'assign') store.assign(command.choices, command.approve);
       const state = store.view();
       if (prev.revision !== state.revision) {
+        const searchOnly = command.op === 'assign-search' ||
+          (command.op === 'save' && command.draft.caps.includes('search')) ||
+          (command.op === 'remove' && prev.models.find(m => m.id === command.id)?.caps.includes('search')) ||
+          ('connection' in command && command.connection.provider === 'search');
+        if (searchOnly) {
+          main()?.webContents.send('engines:changed', state, 'search');
+          return respond({ catalog: state, message: command.op === 'assign-search'
+            ? 'Pesquisa na web · Escolha salva' : 'Alterações aplicadas.' });
+        }
         stopSpeech();
         closeConversation();
         realtime?.abort();
@@ -272,6 +311,7 @@ export function registerEngines(
       }
       if (command.op === 'test') {
         const m = store.model(command.id);
+        if (m.caps.includes('search')) throw new EngineError('Use a função Pesquisa na web para consultar o serviço.');
         if (isInworldTts(m)) throw new EngineError('Teste a voz no orbe após selecionar o modelo.');
         if (isInworldStt(m)) throw new EngineError('STT por streaming disponível apenas durante a escuta.');
         if (routerProtocol(m)) throw new EngineError('WebSocket OpenRouter · integração pendente.');

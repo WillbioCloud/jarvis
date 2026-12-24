@@ -55,8 +55,10 @@ export interface ElectronAPI {
   orbUsage?:()=>Promise<import('../../electron/engines/orbUsage').Reading|null>;
   onOrbUsage?:(callback:(value:import('../../electron/engines/orbUsage').Reading|null)=>void)=>()=>void;
   engineCommand?: (command:EngineCommand)=>Promise<EngineResult>;
+  searchSelected?: (id:string, profile:string, query:string)=>Promise<import('../../electron/engines/webSearch').SearchResponse>;
+  cancelSearch?: (id:string)=>void;
   engineSearch?: (data:MemoryRequest)=>Promise<{id:string;score:number}[]>;
-  onEnginesChanged?: (cb:(catalog:Catalog)=>void)=>()=>void;
+  onEnginesChanged?: (cb:(catalog:Catalog, scope?:'search')=>void)=>()=>void;
   cancelEngineLive?: ()=>void;
   engineLive?: (audio:ArrayBuffer,onPcm:(data:string)=>void)=>Promise<LiveResult>;
   openBrowser: (url: string) => Promise<ToolResult>;
@@ -139,7 +141,7 @@ export interface ElectronAPI {
   previewOrbSpeech?: (buffer: ArrayBuffer) => Promise<string>;
   cancelOrbStt?: () => void;
   liveTranscript?:(enabled?:boolean)=>Promise<boolean>;
-  onLiveMemory?:(cb:(id:string,goal:string)=>string[]|undefined)=>()=>void;
+  onLiveMemory?:(cb:import('../../electron/engines/liveMemory').MemoryReader)=>()=>void;
   orbDiagnostics?: (enabled?:boolean)=>Promise<boolean>;
   streamOrbTts?: (id:string,text:string,onChunk:(pcm:string)=>void,traceId?:string)=>
     Promise<{model?:string;voice?:string;error?:string}|null>;

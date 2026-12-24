@@ -13,6 +13,10 @@ import {
   initial,
   isLocal,
   resolve,
+  resolveSearch,
+  searchAdapter,
+  searchEngines,
+  searchChoice,
   roles,
   supports,
   type Catalog,
@@ -83,6 +87,8 @@ function parseDraft(d: Draft, id: string): Engine {
     !Array.isArray(d.caps) ||
     !d.caps.length ||
     (d.caps.includes('decision') && d.caps.length !== 1) ||
+    (d.caps.includes('search') && d.caps.length !== 1) ||
+    (d.provider === 'search' && !d.caps.includes('search')) ||
     !d.caps.every((c) => Object.hasOwn(capabilities, c))
   )
     throw new EngineError('Confira nome, ID e capacidades.');
@@ -135,6 +141,7 @@ export class EngineCatalog {
   }
   view() {
     const c = structuredClone(this.data.catalog);
+    c.searchAvailable = { tavily: !!this.env.TAVILY_API_KEY?.trim(), serper: !!this.env.SERPER_API_KEY?.trim() };
     const all = new Map(connections.map((p) => [connectionId(p), p]));
     for (const p of c.connections || []) all.set(connectionId(p), p);
     for (const m of c.models)
@@ -152,8 +159,29 @@ export class EngineCatalog {
     if (!m) throw new EngineError('Modelo não encontrado.');
     return m;
   }
-  selected(role: Role) {
+  selected(role: Role, profile = 'owner') {
+    if (role === 'search') return resolveSearch(this.data.catalog, profile);
     return resolve(this.data.catalog, role);
+  }
+  searxBase() {
+    const base = (this.env.SEARXNG_URL || searchEngines[0].base).trim().replace(/\/+$/, '');
+    if (!searchAdapter({ ...searchEngines[0], base })) throw new EngineError('SearXNG local indisponível.');
+    return base;
+  }
+  assignSearch(profile: string, id: string) {
+    if (!/^[\w-]{1,128}$/.test(profile) || typeof id !== 'string' || profile === '__proto__')
+      throw new EngineError('Perfil ou motor inválido.');
+    const next = structuredClone(this.data);
+    const c = next.catalog;
+    if (profile === 'owner') {
+      if (id) c.choices.search = id;
+      else delete c.choices.search;
+    } else {
+      c.searchProfiles ??= {};
+      if (id) c.searchProfiles[profile] = id;
+      else delete c.searchProfiles[profile];
+    }
+    this.commit(next);
   }
   // Keys don't disclose the Google project. An explicit project ID groups
   // multiple credentials. Otherwise isolate each configured credential.
@@ -165,6 +193,8 @@ export class EngineCatalog {
   }
   private environmentKey(p: Connection) {
     const env = this.env;
+    if (p.provider === 'search' && p.base === defaults.search) return env.TAVILY_API_KEY?.trim();
+    if (p.provider === 'search' && p.base === 'https://google.serper.dev') return env.SERPER_API_KEY?.trim();
     if (p.provider === 'gemini' && p.base === defaults.gemini) return env.GEMINI_API_KEY?.trim();
     if (p.provider === 'cheaper' && p.base === defaults.cheaper) return env.CHEAPER_INFERENCE_API_KEY?.trim();
     if (p.provider !== 'openai') return;
@@ -234,6 +264,7 @@ export class EngineCatalog {
     for (const role of Object.keys(roles) as Role[]) {
       try {
         resolve(c, role);
+        if (role === 'search') for (const profile of Object.keys(c.searchProfiles || {})) resolveSearch(c, profile);
       } catch {
         throw new EngineError('Revise a seleção ou a herança de ' + roles[role] + '.');
       }
@@ -277,6 +308,9 @@ export class EngineCatalog {
     const next = structuredClone(this.data);
     const old = d.id ? this.model(d.id) : undefined;
     const model = parseDraft(d, old?.id || randomUUID());
+    if (old && old.caps.includes('search') && identity(old) !== identity(model) &&
+        ['owner', ...Object.keys(next.catalog.searchProfiles || {})].some(p => searchChoice(next.catalog, p) === old.id))
+      throw new EngineError('Desvincule o motor de pesquisa antes de mudar o serviço.');
     if ((old && (old.base !== model.base || old.provider !== model.provider)) || d.clearKey)
       delete next.encrypted[model.id];
     if (d.key?.trim()) await this.encrypt(next, model.id, d.key);
@@ -288,7 +322,7 @@ export class EngineCatalog {
   remove(id: string) {
     this.model(id);
     const next = structuredClone(this.data);
-    if (Object.values(next.catalog.choices).includes(id))
+    if (Object.values(next.catalog.choices).includes(id) || Object.values(next.catalog.searchProfiles || {}).includes(id))
       throw new EngineError('Desvincule o modelo das funções antes de removê-lo.');
     delete next.encrypted[id];
     next.catalog.models = next.catalog.models.filter((m) => m.id !== id);

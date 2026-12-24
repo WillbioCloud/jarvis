@@ -16,6 +16,7 @@ import {
   localEmbeds,
   resolve,
   roles,
+  searchAdapter, searchChoice, searchEngines, resolveSearch,
   supports,
   warning,
   type Cap,
@@ -56,13 +57,16 @@ function previousModels() {
 export function EnginePanel({
   advanced = false,
   profileVersion = 0,
+  profiles = [{ vault_id:'owner', name:'Proprietário' }],
   children,
 }: {
   advanced?: boolean;
   profileVersion?: number;
+  profiles?: { vault_id:string; name:string }[];
   children?: React.ReactNode;
 }) {
   const [search, setSearch] = useState('');
+  const [searchProfile, setSearchProfile] = useState('owner');
   const [system, setSystem] =
     useState<Awaited<ReturnType<NonNullable<NonNullable<typeof window.electronAPI>['engineDefaults']>>>>();
   const [catalog, setCatalog] = useState<Catalog>();
@@ -153,6 +157,17 @@ export function EnginePanel({
   }, []);
   if (!catalog) return <p role="status">{status || 'Carregando modelos…'}</p>;
   const { models, choices } = catalog;
+  const profile = profiles.some(v => v.vault_id === searchProfile) ? searchProfile : 'owner';
+  const searchId = searchChoice(catalog, profile) || '';
+  const engine = resolveSearch(catalog, profile);
+  const searchOptions = [...searchEngines, ...models.filter(m => m.caps.includes('search'))];
+  function selectSearch(id: string) {
+    const selected = searchOptions.find(m => m.id === id);
+    if (selected && !isLocal(selected) && !window.confirm(
+      'Enviar as consultas deste perfil para ' + selected.base + '? O serviço pode cobrar pelo uso.'
+    )) return;
+    void run({ op: 'assign-search', profile, id });
+  }
   function assign(role: Role, value: string) {
     const next = { ...choices };
     if (value) next[role] = value;
@@ -210,6 +225,7 @@ export function EnginePanel({
     return 'Local · Whisper';
   }
   function current(role: Role) {
+    if (role === 'search') return 'SearXNG local';
     if (role === 'decision') return 'Desligado';
     if (role === 'embedding') return 'Apenas palavras';
     if (role === 'realtime' || role === 'verifier') return 'Desligado';
@@ -235,7 +251,7 @@ export function EnginePanel({
     const google = geminiProtocol(m);
     const provider = catalog.connections?.find((p) => connectionId(p) === connectionId(m));
     const kinds = pending ? [] : [
-      ...m.caps.filter((k) => k !== 'audio' && k !== 'decision'),
+      ...m.caps.filter((k) => k !== 'audio' && k !== 'decision' && k !== 'search'),
       ...(m.audio || []).filter((k) => supports(m, k) || (m.provider === 'cheaper' && k === 'realtime')),
     ];
     const cap = kinds.find((k) => k === tests[m.id]) || kinds[0];
@@ -250,6 +266,7 @@ export function EnginePanel({
           <div>
             <h4 className="font-semibold text-white break-all">{m.name}</h4>
             {m.caps.includes('decision') && <p>{capabilities.decision}</p>}
+            {m.caps.includes('search') && <p className="text-cyan-200">Pesquisa na web · {searchAdapter(m) || 'integração pendente'}</p>}
             {m.model !== m.name && <p className="text-slate-400 break-all">{m.model}</p>}
             <p className="text-slate-400">
               {page === 'Salvos' && providerName(catalog, m) + ' · '}
@@ -549,16 +566,21 @@ export function EnginePanel({
               <label key={k}>
                 <input
                   type="checkbox"
-                  disabled={ci || !!googleLive || (k !== 'decision' && draft.caps.includes('decision'))}
+                  disabled={ci || !!googleLive || draft.provider === 'search' ||
+                    (k !== 'decision' && draft.caps.includes('decision')) || (k !== 'search' && draft.caps.includes('search'))}
                   checked={draft.caps.includes(k)}
                   onChange={(e) =>
-                    update({ caps: k === 'decision' && e.target.checked ? [k] : toggle(draft.caps, k) })
+                    update({ caps: (k === 'decision' || k === 'search') && e.target.checked ? [k] : toggle(draft.caps, k) })
                   }
                 />{' '}
                 {capabilities[k]}
               </label>
             ))}
           </div>}
+          {draft.caps.includes('search') && <p className="text-cyan-200">
+            {searchAdapter({...draft, hasKey:false}) ? 'Serviço compatível. Selecione em Por função.' :
+              'Integração pendente. Use searxng no servidor local ou cadastre uma API de pesquisa compatível.'}
+          </p>}
           {draft.caps.includes('audio') && (
             <>
               <p className="font-semibold text-white">Modalidade de áudio</p>
@@ -676,6 +698,38 @@ export function EnginePanel({
             </p>
             <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] gap-2">
               {names.map((r) => {
+                if (r === 'search') return (
+                  <div key={r} className="min-w-0 space-y-1">
+                    <label className="block">
+                      <span className="flex justify-between gap-1">
+                        {roles.search}
+                        <small className={searchId ? 'text-cyan-200' : 'text-slate-400'}>{searchId ? 'Salvo' : 'Padrão'}</small>
+                      </span>
+                      <select className={field} value={searchId} onChange={e => selectSearch(e.target.value)}>
+                        <option value="">Padrão · SearXNG local</option>
+                        <option value="off">Desligado</option>
+                        {searchOptions.map(x => {
+                          const adapter = searchAdapter(x);
+                          const missing = adapter && adapter !== 'searxng' && !x.hasKey &&
+                            !catalog.searchAvailable?.[adapter] && !catalog.connections?.some(p =>
+                              connectionId(p) === connectionId(x) && p.hasKey);
+                          return <option key={x.id} value={x.id} disabled={!adapter || !!missing}>
+                            {x.name} · {isLocal(x) ? 'Local' : 'API externa'}
+                            {!adapter ? ' · integração pendente' : missing ? ' · sem chave' : ''}
+                          </option>;
+                        })}
+                      </select>
+                    </label>
+                    <label className="block text-slate-400">
+                      Perfil da pesquisa
+                      <select className={field} value={profile} onChange={e => setSearchProfile(e.target.value)}>
+                        {profiles.map(v => <option key={v.vault_id} value={v.vault_id}>{v.name}</option>)}
+                      </select>
+                    </label>
+                    <small className="block text-slate-400">HUD e voz usam o mesmo serviço. Sem troca automática.</small>
+                    {engine && !isLocal(engine) && <small className="block text-amber-200">{warning(engine)}</small>}
+                  </div>
+                );
                 const m = resolve(catalog, r);
                 return (
                   <label key={r} className="min-w-0">

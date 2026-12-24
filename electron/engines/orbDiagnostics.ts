@@ -21,6 +21,12 @@ export function safeVoiceText(value: string) {
 }
 
 export class OrbDiagnostics {
+  search(provider: import('./schema').SearchProvider | undefined, status: import('./webSearch').SearchResponse['status'],
+    count:number, latencyMs:number) {
+    if (!this.enabled) return;
+    try { this.write(`[Pesquisa] ${provider || 'desligada'} · ${status} · ${count} fontes · ${latencyMs} ms`); }
+    catch { this.set(false); }
+  }
   enabled = false;
   liveOutput = false;
   live(session:string,turn:number,task:string,ms:number,stage:string,detail?:unknown,summary=false) {

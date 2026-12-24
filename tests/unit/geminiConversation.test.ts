@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket,{WebSocketServer} from 'ws';
+import { queryLiveAtoms } from '../../src/services/liveMemoryQuery';
 import {LiveCoordinator,type Reply,type TaskContext} from '../../electron/engines/liveCoordinator';
 import {OrbDiagnostics} from '../../electron/engines/orbDiagnostics';
 import { GeminiConversation, type LiveNotice, type DesktopResult } from '../../electron/engines/geminiConversation';
@@ -59,7 +60,13 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
     const session=new GeminiConversation({
       key:'key-internal',diagnostics,open:()=>socket as unknown as WebSocket,
       vocabulary:async()=>'',verify:async()=>true,emit:event=>notices.push(event),
-      canObserve:()=>true,memory:async()=>['Prefere café','senha falsa 123456'],
+      canObserve:()=>true,memory:async goal=>queryLiveAtoms([
+        {k:'cafe',v:'Prefere café',w:3,t:1,c:'preferencias'},
+        {k:'secret',v:'senha falsa 123456',w:10,t:1,c:'comportamento'},
+        {k:'lembrar_sempre_importante',title:'Início de sessão',c:'comportamento',
+          v:'Resumo reservado à abertura.',pinned:true,w:10,t:1},
+        ...[1,2,3].map(i=>({k:'habito'+i,v:'Rotina '+i,w:i,t:i,c:'comportamento' as const})),
+      ],'owner',goal,a=>a.k==='lembrar_sempre_importante',()=>false,''),
       execute:async(_goal,_signal,_wait,ctx)=>{
         calls++;
         ctx.event('modelo','provedor modelo');
@@ -69,6 +76,7 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
         return 'verified';
       },
     });
+    t.after(()=>session.stop());
     await session.start();
     socket.emit('open');
     emit({setupComplete:{}});
@@ -92,7 +100,31 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
     const receipt=await turn('b','consultar_tarefa','Como ficou?',{pedido:'Como ficou?',tarefa:read.tarefa});
     assert.equal(receipt.tarefa,read.tarefa);
     const memory=await turn('c','consultar_memoria','Como gosto de café?');
-    assert.equal(memory.evidencia,'Prefere café');
+    assert.equal(memory.memoria.registros[0].conteudo,'Prefere café');
+    const first=await turn('m1','consultar_memoria','Liste os comportamentos');
+    assert.equal(first.memoria.total,4);
+    assert.equal(first.memoria.registros.length,3);
+    assert.equal(first.memoria.proximaPagina,2);
+    const second=await turn('m2','consultar_memoria','Próxima página');
+    assert.equal(second.memoria.registros.length,1);
+    assert.equal(second.memoria.registros[0].conteudo,'Rotina 1');
+    assert.equal(second.memoria.proximaPagina,null);
+    const title=await turn('m3','consultar_memoria','Título Início da sessão, categoria Comportamento');
+    assert.equal(title.status,'verified');
+    assert.deepEqual(title.memoria.registros,[{titulo:'Início de sessão',categoria:'Comportamento',
+      conteudo:'Resumo reservado à abertura.',pinned:true,prioridade:10,parcial:false,uso:'abertura'}]);
+    const empty=await turn('m4','consultar_memoria','Título inexistente na categoria Comportamento');
+    assert.equal(empty.memoria.consultaExecutada,true);
+    assert.equal(empty.memoria.encontrado,false);
+    assert.equal(empty.verificado,false);
+    const count=await turn('m5','consultar_memoria','Quantos comportamentos tenho?');
+    assert.equal(count.memoria.total,5);
+    assert.equal(count.memoria.compartilhaveis,4);
+    assert.deepEqual(count.memoria.registros,[]);
+    assert.equal(count.verificado,true);
+    assert.doesNotMatch(JSON.stringify(frames),/123456|lembrar_sempre_importante/);
+    assert.match(lines.join(''),/consulta de memória.*elegiveis.*retornados.*metodo.*ids.*ms/);
+    assert.doesNotMatch(lines.join(''),/Resumo reservado|Prefere café|lembrar_sempre_importante/);
     assert.equal((await turn('d','executar_no_computador','Leia o texto',{pedido:'Enviar mensagem'})).status,'denied');
     assert.equal((await turn('e','observar_tela','Veja',{pedido:'Veja',extra:true})).status,'denied');
     assert.equal(calls,1);
