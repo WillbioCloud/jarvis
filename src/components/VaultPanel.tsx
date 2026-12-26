@@ -1,9 +1,11 @@
 import { assistantPersona, vocabulary } from '../services/assistantPersona';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CATEGORY_CONFIG } from './neuralGraphLayout';
-import { categories } from '../services/memoryCategories';
+import { categories, isActiveAtom, type MemoryVersion } from '../services/memoryCategories';
+import { filterRecords } from '../services/memoryQuery';
+import { useMemoryInventory } from './useMemoryInventory';
 import { memoryCompressor as memory, type MemoryAtom, type MemoryCategory } from '../services/memoryCompressor';
-import { vaults, type Kind, type Vault } from '../services/vaults';
+import { coreProfile, vaults, type Kind, type Vault } from '../services/vaults';
 import { routes, decision } from '../services/memoryFirst';
 import { jarvisStreamService } from '../services/geminiStream';
 import { VoiceRecorder } from '../services/voiceRecorder';
@@ -61,6 +63,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
   const alive = useRef(true);
   const paused = useRef(false);
   const capturing = useRef(false);
+  const saving = useRef(false);
 
   function discard() {
     for (const wav of samples.current) new Uint8Array(wav).fill(0);
@@ -91,6 +94,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
     const r = recorder.current;
     return () => {
       alive.current = false;
+      if (saving.current) void window.electronAPI?.cancelVoiceRegistration?.(v.vault_id).catch(()=>false);
       r.cancel();
       r.lastWavBuffer = null;
       discard();
@@ -130,26 +134,20 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
           return;
         }
         setMessage('Salvando assinatura vocal…');
+        saving.current=true;
         const res = await window.electronAPI?.enrollVault?.(v.vault_id, v.name, samples.current);
         if (!alive.current) return;
-        if (!res?.success) {
+        if (!res?.success || res.vault_id!==v.vault_id || res.samplesCount!==3) {
           return setMessage((res?.error || 'Cadastro indisponível.') + ' Grave três novas frases.');
         }
         setSaved(res.samplesCount ?? 3);
         setMessage('Assinatura vocal salva em disco. Os áudios foram descartados.');
         if (v.vault_id === 'owner') onSaved?.();
-        if (vaults.active === v && v !== vaults.guest) {
-          memory.syncBiometricProfileAtom({
-            enrolled: true,
-            speaker: v.name,
-            samplesCount: res.samplesCount,
-            engine: res.engine,
-          });
-        }
         refresh();
-      } catch (err) {
-        setMessage('Falha no cadastro: ' + String(err));
+      } catch {
+        setMessage('Não foi possível confirmar a assinatura vocal.');
       } finally {
+        saving.current=false;
         if (samples.current.length === 3) discard();
         capturing.current = false;
         setRecording(false);
@@ -182,7 +180,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={btnPrimary} disabled={busy || recording} onClick={record}>
+        <button type="button" className={btnPrimary} disabled={busy || recording || !!saved || !v.name || !vaults.profileSaved(v)} onClick={record}>
           {recording
             ? count === 3
               ? 'Salvando…'
@@ -192,7 +190,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
             : count === 1
             ? 'Gravar 2ª frase'
             : saved
-            ? 'Atualizar voz'
+             ? 'Voz cadastrada'
             : 'Gravar 1ª frase'}
         </button>
         {paused.current && (
@@ -241,7 +239,7 @@ export function VaultPanel({
   const panelRef=useRef<HTMLDivElement>(null);
   useEffect(()=>{if(panelRef.current)panelRef.current.scrollTop=0;},[page]);
   const [q, setQuery] = useState('');
-  const [filter, setFilter] = useState<'' | Kind>('');
+  const [filter, setFilter] = useState<'' | Kind | 'history'>('');
   const [creatingMemory, setCreatingMemory] = useState(false);
   const [newContent, setNewContent] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | ''>('');
@@ -299,23 +297,19 @@ export function VaultPanel({
     };
   }, [page]);
 
-  const atoms = memory.store.atoms;
-  const behavioralCount = atoms.filter((a) => a.type === 'behavioral').length;
+  const snapshot=useMemoryInventory();
+  const voiceRestricted=vaults.source==='Voz' && v!==vaults.items[0];
+  const {atoms,history,version}=snapshot;
+  const activeCore=coreProfile(v,atoms,version.asOf);
+  const creatingVersion=useRef(version);
+  const behavioralCount = atoms.filter(a=>a.type==='behavioral').length;
   const factualCount = atoms.length - behavioralCount;
-  const kb = page==='Avançado' ? new Blob([JSON.stringify({ v, ...memory.store })]).size / 1024 : 0;
-  const auditEntries = jarvisStreamService.getConsultationAuditLog().slice(-5).reverse();
-
-  const normalizedQuery = q.trim().toLowerCase();
-  const filteredAtoms = page!=='Memória' ? [] : atoms
-    .filter(
-      (a) =>
-        (!categoryFilter || a.c===categoryFilter) &&
-        (!filter || (a.type || 'factual') === filter) &&
-        (!normalizedQuery ||
-          `${a.v} ${a.title || ''} ${a.k} ${(a.tags || []).join(' ')}`
-            .toLowerCase()
-            .includes(normalizedQuery))
-    )
+  const kb = page==='Avançado' ? new Blob([JSON.stringify({ v, ...memory.getStore() })]).size / 1024 : 0;
+  const auditEntries = jarvisStreamService.getConsultationAuditLog().filter(e=>e.vaultId===version.auditId).slice(-5).reverse();
+  const records=filter==='history'?history:atoms;
+  const filteredAtoms = page!=='Memória' ? [] : filterRecords(records,q)
+    .filter(a=>(!categoryFilter || a.c===categoryFilter) &&
+      (!filter || filter==='history' || (a.type||'factual')===filter))
     .sort((a, b) => (b.updated_at ?? b.t) - (a.updated_at ?? a.t));
 
   function changeVault(next: Vault) {
@@ -331,7 +325,9 @@ export function VaultPanel({
   }
 
   async function removeVault() {
+    if (voiceRestricted) return;
     const result = await window.electronAPI?.voiceReset?.(v.vault_id).catch(() => null);
+    if (vaults.active!==v || !memory.current(version)) return;
     if (!result?.success) {
       setConfirmDeleteVault(false);
       return setMsg('Não foi possível remover a assinatura de voz deste perfil.');
@@ -341,7 +337,7 @@ export function VaultPanel({
     vaults.remove(v);
   }
 
-  function handleCreateMemory(e: React.FormEvent) {
+  async function handleCreateMemory(e: React.FormEvent) {
     e.preventDefault();
     const clean = newContent.trim();
     if (!clean) return;
@@ -349,21 +345,12 @@ export function VaultPanel({
     const category = newCategory || (newKind==='behavioral' ? 'preferencias' : inferred==='sistema' ? 'conhecimentos' : inferred);
     const prefix = category==='preferencias' ? 'pref' : 'fato';
     const key = `${memory.generateSemanticKey(prefix, clean)}_${Date.now().toString(36).slice(-4)}`;
-    memory.upsertAtom(
-      key,
-      clean,
-      newKind === 'behavioral' ? 10 : 8,
-      category,
-      memory.generateTitle(clean),
-      memory.extractTags(clean),
-      { pinned: true, source: 'explicit', categorySelected:!!newCategory }
-    );
-    const created = memory.store.atoms.find((a) => a.k === key);
-    if (created) {
-      created.type = category==='perfil'||category==='biometria'||category==='relacoes' ? 'factual' : category==='preferencias' ? 'behavioral' : newKind;
-      created.updated_at = Date.now();
-      memory.commit();
-    }
+    const saved = await memory.mutate(creatingVersion.current,{
+      action:'create',key,value:clean,category,type:newKind,weight:newKind==='behavioral'?10:8,
+      title:memory.generateTitle(clean),
+    });
+    if (v !== vaults.active) return;
+    if (!saved) return setMsg('Não foi possível salvar a memória.');
     setNewContent('');
     setCreatingMemory(false);
     setCategoryFilter('');
@@ -384,15 +371,15 @@ export function VaultPanel({
           <select
             aria-label="Vault ativo"
             className={`${field} py-1.5 flex-1 min-w-0`}
-            disabled={busy || !memory.isLoaded}
+            disabled={busy || !memory.isLoaded || voiceRestricted}
             value={v.vault_id}
             onChange={(e) =>
               changeVault(vaults.items.find((x) => x.vault_id === e.target.value) || vaults.guest)
             }
           >
-            {[...vaults.items, vaults.guest].map((x) => (
+            {(voiceRestricted ? [v] : [...vaults.items, vaults.guest]).map((x) => (
               <option key={x.vault_id} value={x.vault_id}>
-                {x.name}
+                {x.name || 'Proprietário'}{!voiceRestricted && vaults.items.filter(p=>p.name===x.name).length>1?' · '+x.vault_id.slice(-6):''}
               </option>
             ))}
           </select>
@@ -402,7 +389,7 @@ export function VaultPanel({
           <button
             type="button"
             className={btn}
-            disabled={busy}
+            disabled={busy || v !== vaults.items[0]}
             onClick={() => {
               setPage('Novo');
               setMsg('');
@@ -444,6 +431,7 @@ export function VaultPanel({
           Modo visitante temporário: conversas e memórias não são gravadas em disco.
         </div>
       )}
+      {voiceRestricted && <p>Para trocar de perfil, fale com o Jarvis usando uma voz cadastrada.</p>}
 
       {(msg || vaults.error) && (
         <p
@@ -465,7 +453,7 @@ export function VaultPanel({
           <div className={`${card} flex flex-wrap items-center justify-between gap-2`}>
             <div className="min-w-0">
               <p className="text-sm font-semibold text-white break-words">
-                {atoms.length === 1 ? '1 memória salva' : `${atoms.length} memórias salvas`}
+                {snapshot.total} {snapshot.total===1?'memória ativa':'memórias ativas'} · {snapshot.historical} arquivadas
               </p>
               <p className="text-xs text-slate-300 mt-0.5 break-words">
                 {factualCount} {factualCount === 1 ? 'fato' : 'fatos'} · {behavioralCount}{' '}
@@ -475,9 +463,10 @@ export function VaultPanel({
             <button
               type="button"
               className={btnPrimary}
-              disabled={busy || !memory.isLoaded}
+              disabled={v===vaults.guest || busy || !memory.isLoaded}
               onClick={() => {
                 setCreatingMemory((prev) => !prev);
+                creatingVersion.current=version;
                 setMsg('');
               }}
             >
@@ -557,7 +546,8 @@ export function VaultPanel({
                 ['', 'Todas'],
                 ['factual', 'Fatos'],
                 ['behavioral', 'Preferências'],
-              ] as Array<['' | Kind, string]>).map(([val, label]) => (
+                ...(history.length || filter==='history' ? [['history','Arquivadas']] : []),
+              ] as Array<[typeof filter, string]>).map(([val, label]) => (
                 <button
                   key={label}
                   type="button"
@@ -571,7 +561,7 @@ export function VaultPanel({
             </div>
           </div>
 
-          {!atoms.length && (
+          {!records.length && (
             <div className={`${card} text-center text-slate-300 py-6`}>
               <p className="text-sm font-medium text-slate-200">Nenhuma memória registrada ainda.</p>
               <p className="text-xs text-slate-400 mt-1">
@@ -580,7 +570,7 @@ export function VaultPanel({
             </div>
           )}
 
-          {atoms.length > 0 && filteredAtoms.length === 0 && (
+          {records.length > 0 && filteredAtoms.length === 0 && (
             <div className={`${card} text-slate-300 text-center py-5`}>
               Nenhum registro corresponde ao filtro atual.
             </div>
@@ -588,7 +578,7 @@ export function VaultPanel({
 
           <div className="flex flex-col flex-nowrap gap-2.5 min-w-0 w-full">
             {filteredAtoms.map((a) => (
-              <MemoryRecordCard key={v.vault_id + a.k + (a.updated_at ?? a.t)} a={a} />
+              <MemoryRecordCard key={JSON.stringify([version.profile,version.session,a.id,a.t])} a={a} version={version} />
             ))}
           </div>
         </div>
@@ -607,15 +597,16 @@ export function VaultPanel({
             const description = String(f.get('description')).trim();
             if (!name) return;
             if (page === 'Novo') {
-              changeVault(vaults.create(name, description));
+              if (v!==vaults.items[0] || f.get('consent')!=='on') return;
+              try { changeVault(vaults.create(name, description)); }
+              catch { setMsg('Não foi possível confirmar o cadastro local.'); return; }
               setPage('Perfil');
             } else {
-              Object.assign(v, {
+              const saved=memory.commitProfile({
                 name,
                 description,
                 persona: String(f.get('persona') || '').trim(),
               });
-              const saved=memory.commitProfile();
               setProfileDirty(!saved);
               setMsg(saved
                 ? 'Perfil e contexto pessoal salvos neste dispositivo.'
@@ -628,8 +619,7 @@ export function VaultPanel({
           </h3>
           {setup && page === 'Perfil' && v.vault_id === 'owner' && (
             <p className="text-[13px] leading-relaxed text-cyan-100 break-words">
-              Primeiro proprietário · Informe seu nome, estilo desejado e grave três frases logo
-              abaixo. Apenas a assinatura vocal é mantida.
+              Salve seu nome. Para ativar o reconhecimento local, grave três frases na aba Voz.
             </p>
           )}
           <label className="block space-y-1">
@@ -671,10 +661,14 @@ export function VaultPanel({
               defaultValue={page === 'Perfil' ? v.description : ''}
             />
           </label>
+          {page==='Novo' && <label className="block text-sm">
+            <input name="consent" type="checkbox" required disabled={v!==vaults.items[0]}/> A pessoa consentiu e eu, proprietário, autorizo o cadastro local.
+          </label>}
+          {page==='Perfil' && v.relationship && <p>Relação declarada pela pessoa com o proprietário — {v.relationship.label} (não confirmada).</p>}
           <div className="flex flex-wrap gap-2 items-center">
             <button
               type="submit"
-              disabled={busy || !memory.isLoaded}
+              disabled={busy || !memory.isLoaded || (page==='Novo' && v!==vaults.items[0])}
               className={btnPrimary}
             >
               {page === 'Novo' ? 'Criar perfil' : 'Salvar alterações'}
@@ -682,7 +676,7 @@ export function VaultPanel({
             {page==='Perfil' && (profileDirty
               ? <span className="text-xs text-amber-200">Alterações não salvas</span>
               : vaults.profileSaved(v) && <span className="text-xs text-cyan-200">Perfil gravado neste dispositivo</span> )}
-            {page === 'Perfil' && v.vault_id !== 'owner' && !confirmDeleteVault && (
+            {page === 'Perfil' && !voiceRestricted && v.vault_id !== 'owner' && !confirmDeleteVault && (
               <button
                 type="button"
                 disabled={busy}
@@ -692,7 +686,7 @@ export function VaultPanel({
                 Excluir perfil
               </button>
             )}
-            {page === 'Perfil' && v.vault_id !== 'owner' && confirmDeleteVault && (
+            {page === 'Perfil' && !voiceRestricted && v.vault_id !== 'owner' && confirmDeleteVault && (
               <div className="flex flex-wrap gap-2 items-center">
                 <span className="text-xs text-rose-200 break-words">
                   Excluir {v.name} e suas memórias?
@@ -720,7 +714,7 @@ export function VaultPanel({
                 <p className="text-slate-400">
                   Vocabulário recente: {vocabulary().join(', ') || 'Sem termos recorrentes ainda'}
                 </p>
-                {v.core_profile && <p className="text-slate-400">{v.core_profile}</p>}
+                {activeCore && <p className="text-slate-400">{activeCore}</p>}
               </div>
             </details>
           )}
@@ -802,7 +796,7 @@ export function VaultPanel({
             <div className="grid grid-cols-1 gap-1.5 text-[13px] text-slate-300">
               <p className="break-words">
                 Uso estimado: <strong className="text-white">{kb.toFixed(1)} KB</strong> · Perfil{' '}
-                ~{Math.ceil(v.core_profile.length / 4)} tokens
+                ~{Math.ceil(activeCore.length / 4)} tokens
               </p>
               <p className="break-words">Última consolidação: {fmtDate(v.consolidated)}</p>
               {decision.vault === v.vault_id && (
@@ -896,7 +890,8 @@ export function VaultPanel({
   );
 }
 
-function MemoryRecordCard({ a }: { a: MemoryAtom }) {
+function MemoryRecordCard({ a,version }: { a: MemoryAtom;version:MemoryVersion }) {
+  const editingVersion=useRef(version);
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [content, setContent] = useState(a.v);
@@ -904,25 +899,11 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
   const [category,setCategory] = useState<MemoryCategory>(a.c || 'conhecimentos');
   const displayType: Kind = a.type || 'factual';
 
-  function handleSave() {
+  async function handleSave() {
     const clean = content.trim();
     if (!clean) return;
-    const now = Date.now();
-    Object.assign(a, {
-      v: clean,
-      content: clean,
-      type: ['perfil','biometria','relacoes'].includes(category) ? 'factual' : category==='preferencias' ? 'behavioral' : type,
-      c:category,
-      categorySelected:true,
-      source:a.source==='biometric'?'biometric':'explicit',
-      confidence: 1,
-      t: now,
-      updated_at: now,
-      title: memory.generateTitle(clean),
-      tags: memory.extractTags(clean),
-    });
-    memory.commit();
-    setEditing(false);
+    if (await memory.mutate(editingVersion.current,{action:'edit',id:a.id??a.k,value:clean,
+      type,category})) setEditing(false);
   }
 
   return (
@@ -953,6 +934,7 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
           onChange={e=>setCategory(e.target.value as MemoryCategory)}>
           {categories.map(c=><option key={c} value={c}>{CATEGORY_CONFIG[c].label}</option>)}
         </select> : <span className="text-xs text-slate-300">{CATEGORY_CONFIG[a.c||'sistema']?.label}</span>}
+        {!isActiveAtom(a) && <span className="text-xs text-slate-400">Arquivada</span>}
         {a.pinned && !editing && (
           <span className="rounded-full border border-emerald-400/35 bg-emerald-950/50 px-2 py-0.5 text-[11px] text-emerald-200">
             Fixada
@@ -964,7 +946,9 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
             <button
               type="button"
               className={btn}
+              disabled={!isActiveAtom(a) || a.source==='biometric' || a.c==='biometria'}
               onClick={() => {
+                editingVersion.current=version;
                 setContent(a.v);
                 setType(a.type || 'factual');
                 setCategory(a.c||'conhecimentos');
@@ -976,7 +960,7 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
             <button
               type="button"
               className={btnDanger}
-              onClick={() => setConfirmDelete(true)}
+              onClick={() => { editingVersion.current=version; setConfirmDelete(true); }}
             >
               Excluir
             </button>
@@ -1006,7 +990,7 @@ function MemoryRecordCard({ a }: { a: MemoryAtom }) {
             <button
               type="button"
               className={btnDanger}
-              onClick={() => memory.deleteAtom(a.k)}
+              onClick={() => memory.mutate(editingVersion.current,{action:'delete',id:a.id??a.k})}
             >
               Confirmar
             </button>

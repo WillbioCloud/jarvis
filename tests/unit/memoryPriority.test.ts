@@ -183,10 +183,15 @@ async function run(dir: string) {
       assert.match(await ask('Quantos átomos há em cada categoria?',voice),/Projetos \(42\)/);
       assert.match(await ask('Quantos registros na categoria Projetos?',voice),/42 registros/);
     }
-    memory.store.atoms.push(
+    const extra=memory.store;
+    extra.atoms.push(
       {k:'proj_duplicado',title:'Projeto: jardim',v:'Outra anotação',t:1,w:8,c:'projetos'},
       {k:'proj_restrito',title:'Confidencial',v:'senha fictícia',t:1,w:8,c:'projetos'},
     );
+    const originalLoad=api.memoryLoad;
+    api.memoryLoad=async()=>({success:true,data:extra});
+    await memory.loadFromDiskOrMigrate();
+    api.memoryLoad=originalLoad;
     const refreshed = await ask('Quais são os meus projetos?',false);
     assert.match(refreshed,/44 registros/);
     assert.match(refreshed,/41 projetos/);

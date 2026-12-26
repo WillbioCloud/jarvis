@@ -74,7 +74,7 @@ const DEFAULT_INFERENCE_TIMEOUT_MS = 8000;
 const DEFAULT_ORB_HARD_TIMEOUT_MS = 8000;
 const DEFAULT_SERVER_BOOT_TIMEOUT_MS = 25000;
 const WHISPER_PT_PROMPT =
-  'Português do Brasil. Jarvis, Ricardo, senhor, dono, Caldas Novas, Elevatio, Patrícia, WhatsApp, memória, navegador, STT, speech to text, TTS, text to speech, síntese de voz, clonagem de voz, Whisper, ElevenLabs, OpenRouter, API.';
+  'Português do Brasil. Jarvis, senhor, dono, WhatsApp, memória, navegador, STT, speech to text, TTS, text to speech, síntese de voz, clonagem de voz, Whisper, ElevenLabs, OpenRouter, API.';
 const WHISPER_ORB_PROMPT = 'Português do Brasil. Olá, Jarvis.';
 
 /**

@@ -1,4 +1,6 @@
 import { hybridMemory } from './hybridMemory';
+import { parseMemoryQuery, safeAtom } from './memoryQuery';
+import { queryLiveAtoms } from './liveMemoryQuery';
 import { vaults } from './vaults';
 import { optimizeSearchQuery, searchText, type SearchResponse } from '../../electron/engines/webSearch';
 /**
@@ -413,7 +415,7 @@ export class ToolRegistryService {
         return ToolOutcome.failure(
           'Acesso negado: a biometria vocal não corresponde à voz autorizada do Senhor.',
           'BIOMETRIC_MISMATCH',
-          { speaker: sv.speaker, score: sv.score }
+          { denied: true }
         );
       }
     }
@@ -428,7 +430,6 @@ export class ToolRegistryService {
             perm.reason || 'Acesso negado para o perfil vocal atual.',
             perm.errorCode || 'SPEAKER_PERMISSION_DENIED',
             {
-              speaker: context.speakerVerification.speaker,
               role: speakerRole,
               toolName: normName,
             }
@@ -850,14 +851,24 @@ export class ToolRegistryService {
       execute: async (args, ctx) => {
         const query = (args.query || args.q || '').trim();
         if (!query) return ToolOutcome.failure('Termo de busca de memória não especificado.', 'MISSING_PARAM');
-        const lexical = ctx.memoryCompressor?.searchAtoms?.(query, 5) || [];
-        const facts = ctx.memoryCompressor?.store?.atoms;
-        const atoms = facts ? await hybridMemory(facts, query, lexical) : lexical;
+        const memory=ctx.memoryCompressor;
+        if (!memory?.isLoaded || vaults.active===vaults.guest) return ToolOutcome.failure('Memória indisponível neste perfil.','MEMORY_DENIED');
+        const snapshot=memory.inventory();
+        const spec=parseMemoryQuery(query);
+        if (spec.count || spec.inventory || spec.id || spec.title || spec.category || spec.historical || spec.both || spec.unknown) {
+          const {page}=await queryLiveAtoms(snapshot,snapshot.version.profile,query,()=>false,()=>false,'');
+          if (!memory.current(snapshot.version)) return ToolOutcome.failure('A memória mudou.','STALE_MEMORY');
+          return ToolOutcome.success(JSON.stringify(page),page);
+        }
+        const facts=snapshot.atoms.filter(safeAtom);
+        const lexical=memory.searchAtoms(query,5,snapshot);
+        const atoms=await hybridMemory(facts,query,lexical);
+        if (!memory.current(snapshot.version)) return ToolOutcome.failure('A memória mudou.','STALE_MEMORY');
         if (atoms.length === 0) {
           return ToolOutcome.success('Nenhum fato relevante encontrado na memória para esta consulta.', []);
         }
-        const lines = atoms.map((a: any) => `• ${a.k}: ${a.v} (peso ${a.w})`);
-        return ToolOutcome.success(lines.join('\n'), atoms);
+        const lines = atoms.map(a => `• ${a.title || 'Registro'}: ${a.v} (peso ${a.w})`);
+        return ToolOutcome.success(lines.join('\n'), atoms.map(({title,v,w,c})=>({title,v,w,c})));
       },
     });
 
@@ -2286,15 +2297,17 @@ export class ToolRegistryService {
         required: ['key', 'value'],
       },
       execute: async (args, ctx) => {
+        if (['vault_id','owner','profile','profileId','source','id'].some(k=>k in args))
+          return ToolOutcome.failure('Identidade e origem são definidas pelo perfil ativo.', 'MEMORY_DENIED');
         const key = (args.key || args.k || '').trim();
         const value = (args.value || args.v || '').trim();
         if (!key || !value) {
           return ToolOutcome.failure('Chave e valor são obrigatórios para gravar memória.', 'MISSING_PARAM');
         }
         const category = args.category || ctx.memoryCompressor?.inferCategory?.(key) || 'preferencias';
-        const saved = await ctx.memoryCompressor?.rememberConfirmed?.(value,key,category,Number(args.weight)||9);
+        const saved = await ctx.memoryCompressor?.rememberConfirmed?.(value,key,category,Number(args.weight??9));
         if (!saved) return ToolOutcome.failure('Não consegui confirmar a gravação da memória, senhor.', 'MEMORY_WRITE_FAILED');
-        return ToolOutcome.success(`Fato gravado na memória: ${key} = ${value}`, {verified:true});
+        return ToolOutcome.success('Fato gravado na memória e conferido, senhor.', {verified:true});
       },
     });
 
@@ -2570,65 +2583,22 @@ export class ToolRegistryService {
     // === BIOMETRIA VOCAL (Etapa 5.5 - Sub-tarefa 5.5.3) ===
     this.register({
       name: 'enroll_voice',
-      description: 'Cadastra ou atualiza o perfil biométrico vocal do Senhor usando a amostra de áudio capturada na sessão.',
+      description: 'Orienta o cadastro local de voz na aba Voz do perfil ativo.',
       category: 'sistema',
       risk: 'write_reversible',
       requiresConfirmation: false,
-      argsSchema: {
-        type: 'object',
-        properties: {
-          profileName: { type: 'string', description: 'Nome do perfil (padrão: "Senhor")' },
-          role: { type: 'string', enum: ['owner', 'guest'], description: 'Função do perfil' },
-        },
-      },
-      execute: async (args, ctx) => {
-        const audioBuf = ctx.lastAudioBuffer;
-        const profileName = args.profileName || 'Senhor';
-        const role = args.role || 'owner';
-
-        if (audioBuf && (audioBuf as any).byteLength >= 500) {
-          const res = await ctx.electronAPI?.voiceEnroll?.(audioBuf, profileName, role);
-          if (res?.success) {
-            ctx.memoryCompressor?.syncBiometricProfileAtom?.({
-              enrolled: true,
-              speaker: profileName,
-              samplesCount: res.profile?.samplesCount,
-              engine: res.profile?.engine || 'local',
-            });
-            return ToolOutcome.success(
-              `Perfil biométrico vocal de "${profileName}" cadastrado com sucesso, senhor. Amostras fundidas: ${res.profile?.samplesCount || 1}.`,
-              res.profile
-            );
-          }
-        }
-
-        return ToolOutcome.failure('Voz não cadastrada. Grave três amostras em Memória > Perfil.', 'VOICE_NOT_SAVED');
-      },
+      execute: async () => ToolOutcome.failure('Use Memória > Voz para cadastrar três amostras no perfil escolhido.', 'VOICE_NOT_SAVED'),
     });
 
     this.register({
       name: 'verify_voice_status',
-      description: 'Verifica o status atual da biometria vocal, incluindo perfil reconhecido, similaridade e configurações.',
+      description: 'Verifica se o reconhecimento local está configurado.',
       category: 'sistema',
       risk: 'read',
       requiresConfirmation: false,
       execute: async (_args, ctx) => {
         const res = await ctx.electronAPI?.voiceStatus?.();
-        if (res) {
-          ctx.memoryCompressor?.syncBiometricProfileAtom?.({
-            enrolled: !!res.ownerEnrolled,
-            speaker: res.profiles.find((p:any)=>p.id==='owner')?.name,
-            samplesCount: res.profiles.find((p:any)=>p.id==='owner')?.samplesCount,
-            score: res.lastScore,
-            engine: res.engine,
-          });
-          const enrolled = res.ownerEnrolled ? 'Configurado (ativo)' : 'Não cadastrado';
-          const lastInfo = res.lastSpeaker ? ` Último locutor identificado: ${res.lastSpeaker} (${Math.round((res.lastScore || 0) * 100)}% de similaridade).` : '';
-          return ToolOutcome.success(
-            `Status da biometria vocal: Motor ${res.engine}, perfil do Senhor: ${enrolled}.${lastInfo} Total de perfis: ${res.profilesCount}.`,
-            res
-          );
-        }
+        if (res) return ToolOutcome.success(res.ownerEnrolled ? 'Reconhecimento local configurado.' : 'Reconhecimento local não configurado.');
         return ToolOutcome.failure('Não foi possível obter o status da biometria vocal.', 'STATUS_FAILED');
       },
     });
@@ -2648,10 +2618,6 @@ export class ToolRegistryService {
       execute: async (args, ctx) => {
         const res = await ctx.electronAPI?.voiceReset?.(args.profileId);
         if (res?.success) {
-          ctx.memoryCompressor?.syncBiometricProfileAtom?.({
-            enrolled: false,
-            speaker: 'Senhor',
-          });
           return ToolOutcome.success(
             `Perfis biométricos de voz removidos com sucesso (${res.deletedCount} removidos).`,
             res
@@ -2679,17 +2645,19 @@ export class ToolRegistryService {
         },
       },
       execute: async (args, ctx) => {
+        const version=ctx.memoryCompressor?.inventory().version;
         const res = await ctx.electronAPI?.scanProjects?.(args.overridePaths);
         if (!res) {
           return ToolOutcome.failure('Não foi possível executar a auditoria de projetos.', 'SCAN_FAILED');
         }
 
         // Sincroniza os projetos encontrados no Grafo Cognitivo
-        if (res.projectsFound && res.projectsFound.length > 0 && ctx.memoryCompressor) {
+        if (res.projectsFound && res.projectsFound.length > 0 && ctx.memoryCompressor && version && ctx.memoryCompressor.current(version)) {
           for (const p of res.projectsFound) {
+            if (ctx.memoryCompressor.inventory().version.session!==version.session) break;
             const slug = `proj_${p.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`;
             const desc = `Projeto ${p.name} (${p.stack.join(', ')}). ${p.codeFilesCount} arquivos, ~${p.estimatedHoursInvested}h investidas, status: ${p.status}. Conclusão estimada com IA: ${p.aiAgentAcceleratedDays} dias.`;
-            ctx.memoryCompressor.upsertAtom(
+            await ctx.memoryCompressor.upsertAtom(
               slug,
               desc,
               8,
@@ -2733,6 +2701,7 @@ export class ToolRegistryService {
         },
       },
       execute: async (args, ctx) => {
+        const version=ctx.memoryCompressor?.inventory().version;
         let res = await ctx.electronAPI?.updateProjectStatus?.(args.projectNameOrId, args.status, {
           commercialBlocker: args.commercialBlocker,
           notes: args.notes,
@@ -2753,10 +2722,10 @@ export class ToolRegistryService {
           return ToolOutcome.failure(`Projeto "${args.projectNameOrId}" não encontrado para atualização.`, 'NOT_FOUND');
         }
 
-        if (ctx.memoryCompressor) {
+        if (ctx.memoryCompressor && version && ctx.memoryCompressor.current(version)) {
           const slug = `proj_${res.name.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`;
           const desc = `Projeto ${res.name} atualizado para status "${res.status}". ${res.commercialBlocker ? `Bloqueio: ${res.commercialBlocker}.` : ''} ${res.notes || ''}`.trim();
-          ctx.memoryCompressor.upsertAtom(
+          await ctx.memoryCompressor.upsertAtom(
             slug,
             desc,
             9,

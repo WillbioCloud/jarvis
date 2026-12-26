@@ -27,6 +27,7 @@ async function runTests() {
 
   let searxCalls = 0;
   try {
+    let disk:unknown={atoms:[],episodicDigest:[]};
     (globalThis as any).window = {
       electronAPI: {
         getConfig: async () => ({ hasNvidia: true }),
@@ -40,8 +41,8 @@ async function runTests() {
             data: { status: 'results', count: 1, results: 'Dólar em R$ 5,80.' },
           };
         },
-        memoryLoad: async () => ({ success: true, data: { atoms: [], episodicDigest: [] } }),
-        memorySave: async () => ({ success: true }),
+        memoryLoad: async () => ({ success: true, data: structuredClone(disk) }),
+        memorySave: async (snapshot:unknown) => {disk=structuredClone(snapshot);return {success:true};},
       },
       dispatchEvent: () => true,
       addEventListener: () => {},
@@ -87,9 +88,9 @@ async function runTests() {
 
     // 1. Popula 25 átomos irrelevantes + 1 preferência fictícia no perfil principal
     const owner = vaults.active;
-    memoryCompressor.clearAll();
+    await memoryCompressor.clearAll();
     for (let i = 1; i <= 25; i++) {
-      memoryCompressor.upsertAtom(
+      await memoryCompressor.upsertAtom(
         `fato_irrelevante_${i}`,
         `Registro neutro sobre engenharia mecânica número ${i}`,
         6,
@@ -99,7 +100,7 @@ async function runTests() {
         { pinned: false, source: 'explicit' }
       );
     }
-    memoryCompressor.upsertAtom(
+    await memoryCompressor.upsertAtom(
       'pref_cha_usuario',
       'Prefiro chá de bergamota sem açúcar',
       10,
@@ -123,22 +124,13 @@ async function runTests() {
     assert.match(reply1, /bergamota sem açúcar/i);
     assert.equal(searxCalls, 0);
 
-    // 3. Edita a preferência na mesma sessão (como VaultPanel.tsx faz) e pergunta novamente no Orb
-    const teaAtom = memoryCompressor.store.atoms.find((a) => a.k === 'pref_cha_usuario')!;
+    // A lista edita uma cópia e só publica após a confirmação em disco.
+    const snapshot=memoryCompressor.inventory();
+    const teaAtom=snapshot.atoms.find(a=>a.k==='pref_cha_usuario')!;
     assert.ok(teaAtom);
-    await new Promise((r) => setTimeout(r, 15));
-    const editedAt = Date.now();
-    Object.assign(teaAtom, {
-      v: 'Prefiro chá de jasmim quente',
-      content: 'Prefiro chá de jasmim quente',
-      t: editedAt,
-      updated_at: editedAt,
-      source: 'explicit',
-      confidence: 1,
-      title: memoryCompressor.generateTitle('Prefiro chá de jasmim quente'),
-      tags: memoryCompressor.extractTags('Prefiro chá de jasmim quente'),
-    });
-    memoryCompressor.commit();
+    await new Promise(r=>setTimeout(r,15));
+    assert(await memoryCompressor.mutate(snapshot.version,{action:'edit',id:teaAtom.id!,
+      value:'Prefiro chá de jasmim quente',category:'preferencias'}));
 
     // Garante que rank prioriza a versão mais recente mesmo se houver outro átomo antigo empatado
     const ranked = rank(memoryCompressor.store.atoms, 'Qual chá eu prefiro agora?', 5);

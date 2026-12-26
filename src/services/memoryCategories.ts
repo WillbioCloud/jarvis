@@ -11,14 +11,44 @@ export const categoryLabels: Record<MemoryCategory,string> = {
   comportamento:'Comportamento', biometria:'Biometria', comercial:'Comercial',
 };
 
-// O grafo e as contagens usam o mesmo recorte, sem alterar os registros originais.
-export function memoryInventory(source: MemoryAtom[], vaultId: string, now = Date.now()) {
-  const atoms = source.filter(a => (!a.vault_id || a.vault_id === vaultId) && (!a.expiresAt || a.expiresAt > now))
-    .map(a => organizeAtom({...a}));
-  const groups = new Map<MemoryCategory, MemoryAtom[]>(categories.map(c => [c, []]));
-  for (const atom of atoms) groups.get(atom.c!)!.push(atom);
-  return {atoms, groups};
+// O vencimento arquiva o registro no próprio array, sem removê-lo do armazenamento.
+export function isActiveAtom(a: MemoryAtom, now = Date.now()) {
+  return a.expiresAt == null || a.expiresAt > now;
 }
+
+export interface MemoryVersion {
+  profile: string;
+  session: number;
+  revision: number;
+  registered: number;
+  asOf: number;
+  validUntil: number;
+  auditId: string;
+}
+
+// Cada consumidor recebe cópias, inclusive dos vetores de vínculos e tags.
+export function memoryInventory(source: MemoryAtom[], vaultId: string, now = Date.now(),
+  revision = 0, session = 0, registered = 1, auditId = '') {
+  const atoms: MemoryAtom[] = [], history: MemoryAtom[] = [];
+  const groups = new Map<MemoryCategory, MemoryAtom[]>(categories.map(c => [c, []]));
+  let validUntil = Infinity;
+  for (const raw of source) {
+    if (raw.vault_id && raw.vault_id !== vaultId) continue;
+    const a = organizeAtom(structuredClone(raw));
+    a.id ??= a.k;
+    if (!isActiveAtom(a, now)) {
+      history.push(a);
+      continue;
+    }
+    if (a.expiresAt != null) validUntil = Math.min(validUntil, a.expiresAt);
+    atoms.push(a);
+    groups.get(a.c!)!.push(a);
+  }
+  const version: MemoryVersion = {profile:vaultId,revision,session,asOf:now,validUntil,registered,auditId};
+  return {version,atoms,history,groups,total:atoms.length,historical:history.length,
+    profiles:registered,profileRecords:groups.get('perfil')!.length};
+}
+export type MemoryInventory = ReturnType<typeof memoryInventory>;
 
 const fold = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[_-]/g,' ').trim();
 

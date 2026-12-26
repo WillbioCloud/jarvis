@@ -24,7 +24,8 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { vaults } from '../services/vaults';
-import { memoryInventory } from '../services/memoryCategories';
+import { filterRecords } from '../services/memoryQuery';
+import { useMemoryInventory } from './useMemoryInventory';
 import { memoryCompressor, MemoryAtom, MemoryCategory } from '../services/memoryCompressor';
 import { useHudWindow } from './hudWindow';
 import { drawGalaxy, spiralPoint, DISC_HEIGHT } from './spiralGalaxy';
@@ -52,7 +53,6 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
   const [showLabels, setShowLabels] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [showArchInfo, setShowArchInfo] = useState(false);
-  const [atomsVersion, setAtomsVersion] = useState(0);
 
   // Painel Lateral (Drawer) de Criação / Edição
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -65,6 +65,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
   const [formCategory, setFormCategory] = useState<MemoryCategory>('projetos');
   const [formWeight, setFormWeight] = useState(9);
   const [formSuccessMessage, setFormSuccessMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
 
   // Zoom e Pan
   const [transform, setTransform] = useState({ scale: 1, x: 0, y: 0 });
@@ -97,19 +98,22 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
     initialized: false,
   });
 
-  // Reage a alterações externas do repositório de memória
-  useEffect(() => {
-    return memoryCompressor.subscribe(() => {
-      setAtomsVersion((v) => v + 1);
-    });
-  }, []);
-
-  const vaultId = vaults.active.vault_id;
-  const {atoms, groups} = useMemo(() => memoryInventory(memoryCompressor.getAllAtoms(), vaultId), [atomsVersion, vaultId]);
+  const {atoms, groups,version,history} = useMemoryInventory();
+  const vaultId=version.profile;
+  const atomsVersion=[version.session,version.revision,version.asOf].join('/');
+  const formVersion=useRef(version);
+  const matches=useMemo(()=>new Set(filterRecords(atoms,searchQuery).map(a=>a.k)),[atoms,searchQuery]);
+  useEffect(()=>{
+    if (!selectedNode?.originalAtom || drawerMode!=='inspect') return;
+    const atom=atoms.find(a=>a.id===selectedNode.originalAtom?.id);
+    if (!atom) {setSelectedNode(null);setIsDrawerOpen(false);return;}
+    formVersion.current=version;
+    setSelectedNode(previous=>previous ? {...previous,originalAtom:atom} : null);
+  },[atoms,version]);
 
   // Constrói layout neural estático, orgânico e sem vibração contínua
   const buildGraphData = useCallback((width: number, height: number) => {
-    const { nodes, links, radius } = computeStaticNeuralLayout(atoms, width, height, vaults.active.name);
+    const { nodes, links, radius } = computeStaticNeuralLayout(atoms, width, height, vaults.active.name,vaultId);
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     if (graphRef.current.initialized) {
@@ -280,8 +284,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
         const isMatchSearch =
           searchQuery.trim().length > 0 &&
-          (node.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            (node.sublabel && node.sublabel.toLowerCase().includes(searchQuery.toLowerCase())));
+          (node.originalAtom ? matches.has(node.originalAtom.k) : node.label.toLowerCase().includes(searchQuery.toLowerCase()));
 
         const highlight = isHovered || isSelected || isMatchSearch;
         const muted = isDimmed || (searchQuery.trim() && !isRoot && !isMatchSearch);
@@ -414,6 +417,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
       graphRef.current.draggedNode = clicked;
       setSelectedNode(clicked);
       if (clicked.type === 'atom' && clicked.originalAtom) {
+        formVersion.current=version;
         setDrawerMode('inspect');
         setIsDrawerOpen(true);
       }
@@ -487,15 +491,21 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
   };
 
   // Exclusão de átomo
-  const handleDeleteAtom = (key: string) => {
-    memoryCompressor.deleteAtom(key);
+  const handleDeleteAtom = async (key: string) => {
+    const atom=atoms.find(a=>a.k===key);
+    const saved = atom && await memoryCompressor.mutate(formVersion.current,{action:'delete',id:atom.id??key});
+    if (!saved) {
+      setSaveError(vaults.error || 'Não foi possível confirmar a exclusão.');
+      return;
+    }
     setSelectedNode(null);
     setIsDrawerOpen(false);
-    setAtomsVersion((v) => v + 1);
   };
 
   // Abertura do formulário de criação de memória
   const handleOpenCreateDrawer = () => {
+    formVersion.current=version;
+    setSaveError('');
     setFormKey('');
     setFormTitle('');
     setFormValue('');
@@ -508,6 +518,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
   // Preparação para edição de átomo existente
   const handleStartEditingAtom = (atom: MemoryAtom) => {
+    setSaveError('');
     setFormKey(atom.k);
     setFormTitle(atom.title || atom.k.replace(/_/g, ' '));
     setFormValue(atom.v);
@@ -518,7 +529,7 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
   };
 
   // Submissão do formulário (Criação ou Edição)
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formValue.trim()) return;
 
@@ -530,19 +541,27 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
 
     const title = formTitle.trim() || memoryCompressor.generateTitle(formValue);
 
-    if(drawerMode==='create' && memoryCompressor.store.atoms.some(a=>a.k===key)) key+='_'+crypto.randomUUID();
-    const existing = memoryCompressor.store.atoms.find(a=>a.k===key);
-    memoryCompressor.upsertAtom(key, formValue, formWeight, formCategory, title, existing?.tags, {
-      categorySelected:true, pinned:true, source:existing?.source==='biometric'?'biometric':'explicit'
-    });
+    if(drawerMode==='create' && [...atoms,...history].some(a=>a.k===key)) key+='_'+crypto.randomUUID();
+    setSaveError('');
+    setFormSuccessMessage('');
+    const fields={value:formValue,weight:formWeight,category:formCategory,title};
+    const saved = await memoryCompressor.mutate(formVersion.current,drawerMode==='create'
+      ? {action:'create',key,...fields}
+      : {action:'edit',id:selectedNode?.originalAtom?.id??key,...fields});
+    if (!saved) {
+      setSaveError(vaults.error || 'Não foi possível confirmar a gravação.');
+      return;
+    }
+    const confirmed=memoryCompressor.inventory().version;
     setFormSuccessMessage('Memória salva no Grafo!');
-    setAtomsVersion((v) => v + 1);
 
     setTimeout(() => {
+      if(!memoryCompressor.current(confirmed)) return;
+      formVersion.current=confirmed;
       setFormSuccessMessage('');
       setDrawerMode('inspect');
       // Seleciona o novo nó
-      const updatedAtom = memoryCompressor.store.atoms.find((a) => a.k === key);
+      const updatedAtom = memoryCompressor.inventory().atoms.find((a) => a.k === key);
       if (updatedAtom) {
         const foundNode = graphRef.current.nodes.find((n) => n.id === `atom_${key}`);
         if (foundNode) setSelectedNode(foundNode);
@@ -559,9 +578,9 @@ export const KnowledgeGraphView: React.FC<KnowledgeGraphViewProps> = ({ onClose 
           <button type="button" onClick={onClose}>← Voltar</button>
           <h1>Grafo da memória</h1>
           <span className="count-chip">{totalAtoms} nós</span>
-          <span className="map-ready">Ativa</span>
+          <span className="map-ready" role="status" title={saveError || undefined}>{saveError ? 'Falha ao salvar' : 'Ativa'}</span>
           <label><Search size={15}/><input type="search" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} placeholder="Buscar nós..." aria-label="Buscar nós"/></label>
-          <button type="button" className="tool-primary" onClick={handleOpenCreateDrawer}><Plus size={16}/>Nova memória</button>
+          <button type="button" className="tool-primary" disabled={vaultId==='guest'} onClick={handleOpenCreateDrawer}><Plus size={16}/>Nova memória</button>
         </div>
         <div className="map-filters">
           <button aria-pressed={activeCategory==='all'} onClick={()=>setActiveCategory('all')}>Todas <span>{totalAtoms}</span></button>

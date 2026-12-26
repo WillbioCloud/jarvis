@@ -1,5 +1,6 @@
-import { behavioralPreference, personalCategory } from './memoryCategories';
-import { stemPtToken, vaults, normalizeAtoms, type Kind } from './vaults';
+import { behavioralPreference, categories, isActiveAtom, memoryInventory, personalCategory, type MemoryVersion } from './memoryCategories';
+import { byReference, parseMemoryQuery, safeAtom } from './memoryQuery';
+import { vaults, normalizeAtoms, rank, type Vault, type Kind } from './vaults';
 import { SystemOneEngine } from '../../electron/systemOne';
 
 export type MemoryCategory =
@@ -205,8 +206,32 @@ const STOP_WORDS = new Set([
   'fazer', 'feito', 'muito', 'mais', 'tambem', 'também', 'isso', 'aquilo', 'este', 'esse'
 ]);
 
+type AtomOptions = Pick<MemoryAtom,'pinned'|'source'|'expiresAt'|'type'|'hierarchyPath'|'parentKey'|'categorySelected'>;
+type MemoryFields = {value:string; category:MemoryCategory; weight?:number; title?:string; type?:Kind};
+export type MemoryEdit =
+  | ({action:'create'; key:string} & MemoryFields)
+  | ({action:'edit'; id:string} & MemoryFields)
+  | {action:'delete'; id:string};
+type MutationEvent = { action:'upsert'|'delete'|'commit'|'clear'; key?:string; value?:string };
+type DraftChange = (draft:CompressedMemoryStore) => MutationEvent | false | 'unchanged';
+
+const restricted = (text:string) =>
+  /\[\[|<\s*\/?(?:tool|action)\b|\[sistema:|\b(?:senha|password|pin|token|credencial|segredo|biometria|chave (?:de |da )?api|api[_ -]?key|bearer|passphrase|passwd|passcode|secret|authorization|otp|cvv)\b|(?:sk-|nvapi-|ci_live_|ghp_|gsk_|AIza)\w+/i.test(text);
+const validKey = (key:string) => typeof key==='string' && !!key.trim() && key===key.trim()
+  && key.length<=256 && !/[\p{Cc}\[\]<>]/u.test(key);
+const validFields = ({value,category,weight,title,type}:MemoryFields) =>
+  typeof value==='string' && !!value.trim() && value.length<=400 && categories.includes(category)
+  && (weight===undefined || (Number.isFinite(weight) && weight>=1 && weight<=10))
+  && (title===undefined || (typeof title==='string' && title.length<=120))
+  && (type===undefined || type==='behavioral' || type==='factual');
+
+const auditProfiles = new WeakMap<Vault,string>();
+function auditProfile(v:Vault) {
+  if (!auditProfiles.has(v)) auditProfiles.set(v,crypto.randomUUID().slice(0,12));
+  return auditProfiles.get(v)!;
+}
+
 export class MemoryCompressorService {
-  public static readonly HARD_MAX_TOTAL_ATOMS = 150;
   private listeners: Array<() => void> = [];
   private mutationListeners: Array<(evt: { action: 'upsert' | 'delete' | 'commit' | 'clear'; key?: string; value?: string }) => void> = [];
   public ambientBuffer: AmbientObservationBuffer;
@@ -224,176 +249,61 @@ export class MemoryCompressorService {
     }
   }
 
-  private static readonly INITIAL_SEEDS: MemoryAtom[] = [
-    {
-      k: 'tom_de_voz',
-      title: 'Tom de Voz',
-      v: 'Britânico elegante, respostas concisas em 1-2 frases',
-      w: 10,
-      t: Date.now(),
-      c: 'preferencias',
-      tags: ['voz', 'britanico', 'estilo', 'elegante', 'respostas'],
-      pinned: true,
-      source: 'explicit',
-    },
-    {
-      k: 'interface_estilo',
-      title: 'Dark Mode Cyber',
-      v: 'Dark mode futurista com HUD cibernético e Orbe 3D',
-      w: 9,
-      t: Date.now(),
-      c: 'preferencias',
-      tags: ['interface', 'design', 'dark', 'hud', 'orbe'],
-      pinned: true,
-      source: 'explicit',
-    },
-    {
-      k: 'projeto_ativo',
-      title: 'Jarvis Desktop OS',
-      v: 'Jarvis Desktop Assistant com Grafo Sináptico',
-      w: 10,
-      t: Date.now(),
-      c: 'projetos',
-      tags: ['jarvis', 'desktop', 'grafo', 'assistente', 'electron'],
-      pinned: true,
-      source: 'explicit',
-    },
-    {
-      k: 'stack_core',
-      title: 'Stack Tecnológica',
-      v: 'React 19, Vite, TypeScript, Electron e Three.js',
-      w: 9,
-      t: Date.now(),
-      c: 'projetos',
-      tags: ['react', 'electron', 'threejs', 'typescript', 'vite', 'jarvis'],
-      pinned: true,
-      source: 'explicit',
-    },
-    {
-      k: 'arquitetura_ia',
-      title: 'Modelos de IA',
-      v: 'NVIDIA NIM MoE (Nemotron 3.5 Super VL 120B, Lightning 30B, Kimi K3.1 Pro, Mistral Large 4) com contingência offline Ollama gemma4:e2b e Kyutai Pocket TTS (portuguese_24l)',
-      w: 10,
-      t: Date.now(),
-      c: 'decisoes',
-      tags: ['nvidia', 'nemotron', 'kimi', 'mistral', 'moe', 'ollama', 'pocket-tts'],
-      pinned: true,
-      source: 'explicit',
-    },
-    {
-      k: 'audio_engine',
-      title: 'Motor de Voz e Ouvido',
-      v: 'Transcrição em português por Whisper local, com alternativas Groq e Cloudflare. Síntese de voz via OpenRouter.',
-      w: 8,
-      t: Date.now(),
-      c: 'decisoes',
-      tags: ['audio', 'voz', 'openrouter', 'whisper-local', 'pocket-tts', 'bargein'],
-      pinned: true,
-      source: 'explicit',
-    },
-    {
-      k: 'ferramentas_os',
-      title: 'Controle do Sistema',
-      v: 'Navegador Chrome, Leitura de tela nativa, Shell e Arquivos',
-      w: 9,
-      t: Date.now(),
-      c: 'ferramentas',
-      tags: ['ferramentas', 'chrome', 'sistema', 'arquivos', 'desktop'],
-      pinned: true,
-      source: 'explicit',
-    },
-    {
-      k: 'atalhos_globais',
-      title: 'Atalhos Globais',
-      v: 'Ctrl+Shift+Espaço (HUD) e Ctrl+Shift+V / Alt+Espaço (Orbe)',
-      w: 8,
-      t: Date.now(),
-      c: 'sistema',
-      tags: ['atalhos', 'hud', 'orbe', 'sistema', 'teclado'],
-      pinned: true,
-      source: 'explicit',
-    },
-  ];
-
-  public store: CompressedMemoryStore = {
-    atoms: [...MemoryCompressorService.INITIAL_SEEDS],
-    episodicDigest: ['Inicialização do sistema neural Jarvis', 'Módulos de visão e áudio operacionais'],
-  };
+  private data: CompressedMemoryStore = { atoms: [], episodicDigest: [] };
 
   public isLoaded: boolean = false;
   public ready: Promise<void> = Promise.resolve();
   private principal?: CompressedMemoryStore;
+  private diskRevision?: string;
 
   public switchStore(next: typeof vaults.active, source: string) {
+    if (next!==vaults.guest && !vaults.items.includes(next)) throw Error('Perfil inválido');
     if (!this.isLoaded) throw Error('Aguarde o carregamento da memória');
     if (next !== vaults.active || next === vaults.guest) {
       const store = next === vaults.guest ? { atoms: [], episodicDigest: [] }
         : next.vault_id === 'owner' ? this.principal! : vaults.read(next.vault_id);
-      if (vaults.active.vault_id === 'owner') this.principal = this.store;
+      if (vaults.active.vault_id === 'owner') this.principal = this.data;
+      this.session++;
+      this.revision++;
       this.ambientBuffer.clear();
-      this.store = store;
+      this.data = store;
       vaults.active = next;
     }
     vaults.source = source;
-    normalizeAtoms(next, this.store.atoms);
+    normalizeAtoms(next, this.data.atoms);
     vaults.notify();
     this.notify();
   }
 
   // Profile edits only update the profile index. Do not evict or rewrite graph records.
-  public commitProfile() {
+  public commitProfile(fields?:Pick<Vault,'name'|'description'|'persona'>) {
     if (!this.isLoaded || vaults.active === vaults.guest) return false;
-    normalizeAtoms(vaults.active, this.store.atoms.map(a=>({...a})));
-    vaults.persist();
+    const proposed={...vaults.active,...fields};
+    if (!proposed.name.trim()) return false;
+    normalizeAtoms(proposed, this.data.atoms.map(a=>({...a})));
+    if (!vaults.updateActive(proposed)) return false;
+    this.revision++;
+    this.notify();
     this.emitMutation({ action: 'commit' });
-    return vaults.profileSaved(vaults.active);
+    return true;
   }
 
   public commit() {
-    this.saveLocal();
-    this.emitMutation({ action: 'commit' });
+    return this.transact(()=>({action:'commit'}));
   }
-  private pendingSave: boolean = false;
 
   constructor() {
     this.ambientBuffer = new AmbientObservationBuffer(this);
-    this.loadLocal();
     if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
-      this.isLoaded = false;
-      this.ready = this.loadFromDiskOrMigrate().catch(() => {});
+      this.ready = this.loadFromDiskOrMigrate();
     } else {
-      this.isLoaded = true;
+      try {
+        this.loadLocal();
+        this.isLoaded = true;
+      } catch {
+        this.reportError('Memória local inválida. Gravação suspensa.');
+      }
     }
-  }
-
-  /**
-   * Garante teto máximo absoluto de 150 átomos totais em jarvis_memory.json no SSD (Etapa 14 — Parte E),
-   * evictando primeiro átomos não-fixados mais antigos/fracos.
-   */
-  public enforceHardAtomCeiling(maxTotal: number = MemoryCompressorService.HARD_MAX_TOTAL_ATOMS): void {
-    const now = Date.now();
-    this.store.atoms = this.store.atoms.filter((a) => !a.expiresAt || a.expiresAt > now);
-    if (this.store.atoms.length <= maxTotal) return;
-
-    const nonPinned = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
-    const pinned = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
-
-    nonPinned.sort((a, b) => a.w - b.w || a.t - b.t);
-    const excess = this.store.atoms.length - maxTotal;
-
-    if (nonPinned.length >= excess) {
-      const survivingNonPinned = nonPinned.slice(excess);
-      this.store.atoms = [...pinned, ...survivingNonPinned];
-    } else {
-      pinned.sort((a, b) => {
-        const aCrit = a.k === 'regra_comportamento' || a.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
-        const bCrit = b.k === 'regra_comportamento' || b.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
-        return (aCrit + a.w) - (bCrit + b.w) || a.t - b.t;
-      });
-      this.store.atoms = pinned.slice(pinned.length - maxTotal);
-    }
-
-    this.store.atoms.sort((a, b) => b.w - a.w || b.t - a.t);
   }
 
   /**
@@ -414,71 +324,6 @@ export class MemoryCompressorService {
     return {accepted:false, consolidatedNow:false, reason:'explicit_request_required'};
   }
 
-  /**
-   * Registra/atualiza um único nó consolidado de hipótese de vozes recorrentes na casa (Etapa 14 — Parte C.2)
-   */
-  public syncHouseholdVoicesHypothesis(summaryText?: string | null): void {
-    if (!summaryText || !summaryText.trim()) return;
-    this.upsertAtom(
-      'bio_hipotese_vozes_casa',
-      summaryText.trim(),
-      8,
-      'biometria',
-      'Vozes Recorrentes na Casa',
-      ['biometria', 'ambiente', 'casa', 'vozes', 'moradores'],
-      {
-        pinned: false,
-        source: 'biometric',
-        hierarchyPath: ['Senhor', 'Biometria', 'Ambiente Doméstico'],
-        parentKey: 'cat_biometria',
-      }
-    );
-  }
-
-  /**
-   * Registra pessoa identificada no diálogo social em 2 perguntas no Grafo Cognitivo (Etapa 14 — Parte D.1):
-   * ['Senhor', 'Relações', role === 'family' ? 'Família' : 'Visitantes', `${name} (${relation})`]
-   */
-  public registerSocialRelationNode(
-    name: string,
-    relation: string,
-    role: 'family' | 'guest',
-    samplesCount = 3
-  ): MemoryAtom {
-    const cleanName = name.trim();
-    const cleanRel = relation.trim();
-    const label = `${cleanName} (${cleanRel})`;
-    const branch = role === 'family' ? 'Família' : 'Visitantes';
-    const slug = cleanName
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '_')
-      .replace(/_+/g, '_')
-      .replace(/^_|_$/g, '') || 'pessoa';
-
-    const key = `rel_${role}_${slug}`;
-    const hierarchyPath = ['Senhor', 'Relações', branch, label];
-    const val = `${cleanName} é ${cleanRel} do Ricardo (perfil biométrico vocal '${role}' salvo com ${samplesCount} amostras).`;
-
-    this.upsertAtom(
-      key,
-      val,
-      10,
-      'relacoes',
-      label,
-      ['relacoes', role === 'family' ? 'familia' : 'visitantes', slug, cleanRel.toLowerCase()],
-      {
-        pinned: true,
-        source: 'biometric',
-        hierarchyPath,
-        parentKey: 'cat_relacoes',
-      }
-    );
-
-    return this.store.atoms.find((a) => a.k === key)!;
-  }
-
   public subscribe(cb: () => void) {
     this.listeners.push(cb);
     return () => {
@@ -493,152 +338,167 @@ export class MemoryCompressorService {
   }
 
   public async loadFromDiskOrMigrate(): Promise<void> {
+    const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
+    if (vaults.active.vault_id !== 'owner' || !api?.memoryLoad) return;
+    this.isLoaded = false;
     try {
-      if (typeof window !== 'undefined' && window.electronAPI?.memoryLoad) {
-        const res = await window.electronAPI.memoryLoad();
-        if (res?.success && res.data && Array.isArray(res.data.atoms)) {
-          const diskAtoms = res.data.atoms;
-          const seedKeys = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
-          const pendingAtoms = this.store.atoms.filter((a) => !seedKeys.has(a.k));
-
-          this.store = {
-            ...res.data,
-            atoms: diskAtoms,
-            episodicDigest: Array.isArray(res.data.episodicDigest) ? res.data.episodicDigest : [],
-          };
-
-          for (const pendingAtom of pendingAtoms) {
-            const idx = this.store.atoms.findIndex((a) => a.k === pendingAtom.k);
-            if (idx >= 0) {
-              this.store.atoms[idx] = pendingAtom;
-            } else {
-              this.store.atoms.push(pendingAtom);
-            }
-          }
-
-          console.log(`[Memory] ${this.store.atoms.length} átomos carregados do disco (userData/jarvis_memory.json).`);
-          this.notify();
-          return;
-        }
-        if (res?.corrupted) {
-          console.warn('[Memory] Memória em disco corrompida e movida para quarentena. Iniciando com sementes padrão.');
-          this.store = {
-            atoms: [...MemoryCompressorService.INITIAL_SEEDS],
-            episodicDigest: ['Inicialização do sistema neural Jarvis', 'Módulos de visão e áudio operacionais'],
-          };
-          this.notify();
-          return;
-        }
+      const res = await api.memoryLoad();
+      if (!res?.success) throw Error();
+      await vaults.recoverRegistration();
+      this.diskRevision = res.diskRevision;
+      if (Array.isArray(res.data?.atoms)) {
+        // O disco é autoritativo, inclusive quando o usuário excluiu o último registro.
+        this.data = { ...structuredClone(res.data), episodicDigest: [...res.data.episodicDigest ?? []] };
+      } else if (res.corrupted) {
+        console.warn('[Memory] Memória corrompida isolada em quarentena.');
+      } else if (res.data != null) {
+        throw Error();
+      } else if (res.needMigration && this.loadLocal()) {
+        if (!api.memorySave || !(await api.memorySave(this.data,this.diskRevision)).success) throw Error();
+        const disk = await api.memoryLoad();
+        if (!disk.success || JSON.stringify(disk.data) !== JSON.stringify(this.data)) throw Error();
+        this.diskRevision = disk.diskRevision;
+        localStorage.setItem('jarvis_memory_migrated', 'true');
+        localStorage.removeItem(STORAGE_KEY);
       }
-
-      // Migração única do localStorage para o disco (Etapa 4.4 - D6)
-      if (typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && Array.isArray(parsed.atoms) && parsed.atoms.length > 0) {
-            this.applyLocalMigration(parsed);
-            if (typeof window !== 'undefined' && window.electronAPI?.memorySave) {
-              await window.electronAPI.memorySave(this.store);
-              console.log('[Memory] Migração única concluída: localStorage -> userData/jarvis_memory.json.');
-            }
-            try {
-              localStorage.removeItem(STORAGE_KEY);
-              localStorage.setItem('jarvis_memory_migrated', 'true');
-            } catch {}
-            this.notify();
-            return;
-          }
-        }
-      }
-    } catch (e: any) {
-      console.warn('[Memory] Erro ao carregar ou migrar memória:', e?.message || e);
-    } finally {
+      normalizeAtoms(vaults.active, this.data.atoms);
+      this.revision++;
       this.isLoaded = true;
-      normalizeAtoms(vaults.active, this.store.atoms);
-      vaults.notify();
-      if (this.pendingSave) {
-        this.pendingSave = false;
-        this.saveLocal();
-      }
-    }
-  }
-
-  public applyLocalMigration(parsed: any) {
-    const SEED_KEYS = new Set(MemoryCompressorService.INITIAL_SEEDS.map((s) => s.k));
-    const seedMap = new Map(MemoryCompressorService.INITIAL_SEEDS.map((s) => [s.k, s]));
-
-    const migratedAtoms: MemoryAtom[] = parsed.atoms.map((a: any) => {
-      const isSeed = SEED_KEYS.has(a.k);
-      const seedDef = seedMap.get(a.k);
-
-      const isVolatilePrefix = /^(?:tarefa|foco|stack|proj|pref|estilo)_/i.test(a.k);
-      const isHeuristicSource = a.source === 'heuristic';
-      const shouldExpire = isHeuristicSource || (!a.source && isVolatilePrefix);
-
-      const finalSource: 'explicit' | 'heuristic' = shouldExpire ? 'heuristic' : 'explicit';
-      const finalPinned = !shouldExpire;
-      const finalWeight = shouldExpire ? Math.min(a.w || 7, 7) : (a.w || 9);
-      const finalExpiresAt = shouldExpire
-        ? (a.expiresAt || Date.now() + (a.k.startsWith('foco_') ? 3 : a.k.startsWith('tarefa_') ? 7 : 30) * 24 * 3600 * 1000)
-        : undefined;
-
-      return {
-        ...a,
-        title: isSeed && seedDef ? seedDef.title : (a.title || this.generateTitle(a.v || a.k)),
-        v: isSeed && seedDef ? seedDef.v : a.v,
-        tags: isSeed && seedDef ? seedDef.tags : (a.tags && a.tags.length > 0 ? a.tags : this.extractTags(`${a.k} ${a.v}`)),
-        w: finalWeight,
-        pinned: finalPinned,
-        source: finalSource,
-        expiresAt: finalExpiresAt,
-      };
-    });
-
-    for (const initialAtom of MemoryCompressorService.INITIAL_SEEDS) {
-      if (!migratedAtoms.some((a) => a.k === initialAtom.k)) {
-        migratedAtoms.push({ ...initialAtom, t: Date.now() });
-      }
-    }
-
-    this.store = {
-      atoms: migratedAtoms,
-      episodicDigest: Array.isArray(parsed.episodicDigest) ? parsed.episodicDigest : [],
-    };
-  }
-
-  private loadLocal() {
-    try {
-      if (typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && Array.isArray(parsed.atoms) && parsed.atoms.length > 0) {
-            this.applyLocalMigration(parsed);
-          }
-        }
-      }
-    } catch {}
-  }
-
-  private saveLocal() {
-    this.enforceHardAtomCeiling(MemoryCompressorService.HARD_MAX_TOTAL_ATOMS);
-    if (!this.isLoaded) {
-      this.pendingSave = true;
       this.notify();
-      return;
+      vaults.notify();
+    } catch {
+      this.reportError('Falha ao carregar ou migrar a memória. Gravação suspensa.');
     }
-    normalizeAtoms(vaults.active, this.store.atoms);
-    vaults.save(this.store);
-    if (vaults.active.vault_id !== 'owner') { this.notify(); return; }
-    try {
-      if (typeof window !== 'undefined' && window.electronAPI?.memorySave) {
-        window.electronAPI.memorySave(this.store).then(r => {
-          if (!r.success) throw Error();
-        }).catch(() => { vaults.error = 'Falha ao salvar memória principal'; vaults.notify(); });
-      }
-    } catch {}
+  }
+
+  private loadLocal(): boolean {
+    if (typeof localStorage === 'undefined' || localStorage.getItem('jarvis_memory_migrated') === 'true') return false;
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw == null) return false;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.atoms)) throw Error();
+    this.data = {
+      ...parsed,
+      episodicDigest: parsed.episodicDigest ?? [],
+      atoms: parsed.atoms.map((a: MemoryAtom) => {
+        const heuristic = a.source === 'heuristic' || (!a.source && /^(?:tarefa|foco|stack|proj|pref|estilo)_/i.test(a.k));
+        const days = a.k.startsWith('foco_') ? 3 : a.k.startsWith('tarefa_') ? 7 : 30;
+        return {
+          ...a,
+          title: a.title ?? this.generateTitle(a.v),
+          tags: a.tags ?? this.extractTags(`${a.k} ${a.v}`),
+          w: a.w ?? (heuristic ? 7 : 9),
+          pinned: a.pinned ?? !heuristic,
+          source: a.source ?? (heuristic ? 'heuristic' : 'explicit'),
+          expiresAt: a.expiresAt ?? (heuristic ? (a.t ?? Date.now()) + days * 86400000 : undefined),
+        };
+      }),
+    };
+    return true;
+  }
+
+  private lastError = '';
+  private reportError(message: string) {
+    this.lastError = message;
+    vaults.error = message;
+    vaults.notify();
+    return false;
+  }
+
+  private revision = 0;
+  private get inventoryRevision() { return this.revision + vaults.registryRevision; }
+  private session = 0;
+  private pending?: Promise<boolean>;
+  private get registered() {
+    return vaults.items.filter(v=>v.vault_id!=='guest').length;
+  }
+
+  public inventory(now = Date.now()) {
+    const v = vaults.active;
+    return memoryInventory(this.data.atoms,v.vault_id,now,this.inventoryRevision,this.session,this.registered,auditProfile(v));
+  }
+
+  public current(version: MemoryVersion) {
+    return this.isLoaded && version.profile===vaults.active.vault_id && version.auditId===auditProfile(vaults.active)
+      && version.session===this.session && version.revision===this.inventoryRevision
+      && version.registered===this.registered && Date.now()<version.validUntil;
+  }
+
+  public endSession() {
+    this.session++;
     this.notify();
+  }
+
+  // Retrocompatibilidade de leitura. Nenhum objeto entregue ao consumidor pertence ao armazenamento.
+  public get store(): CompressedMemoryStore {
+    return structuredClone({...this.data,atoms:this.data.atoms.filter(a=>this.belongsToActiveProfile(a))});
+  }
+
+  public async verify(version:MemoryVersion, rows:MemoryAtom[]) {
+    if (version.profile!=='owner' || !this.current(version)) return [];
+    const disk = await window.electronAPI?.memoryLoad?.().catch(()=>undefined);
+    if (!this.current(version) || !disk?.success || !Array.isArray(disk.data?.atoms)) return [];
+    return rows.filter(a=>a.source==='explicit' && disk.data.atoms.some((row:MemoryAtom)=>
+      row.vault_id===version.profile && row.k===a.k && row.v===a.v && isActiveAtom(row)));
+  }
+
+  // Só publica o rascunho depois da confirmação. Cada operação começa na última versão confirmada.
+  private transact(change:DraftChange, version?:MemoryVersion, durable=false):Promise<boolean> {
+    const profile=vaults.active, session=this.session;
+    const owner=profile.vault_id==='owner', guest=profile===vaults.guest;
+    const active=()=>profile===vaults.active && session===this.session;
+    const api=typeof window!=='undefined'?window.electronAPI:undefined;
+    const fail=(message:string)=>active() && this.reportError(message);
+    const run=async()=>{
+      if (!this.isLoaded) await this.ready;
+      if (guest || !this.isLoaded || !active() || !vaults.items.includes(profile)) return false;
+      if (version && !this.current(version)) return fail('A memória mudou. Reabra o registro antes de salvar.');
+      if (durable && (!owner || !api?.memorySave || !api.memoryLoad)) return false;
+      if (version && owner && !api?.memorySave) return fail('Persistência da memória indisponível.');
+      const base=this.data;
+      const draft=structuredClone(base);
+      const event=change(draft);
+      if (!event) return fail('Alteração inválida ou não permitida neste perfil.');
+      if (event==='unchanged') {
+        if (!durable) return true;
+        const disk=await api!.memoryLoad!();
+        return active() && !!disk?.success && (this.diskRevision!==undefined ?
+          this.diskRevision===disk.diskRevision : JSON.stringify(disk.data)===JSON.stringify(base));
+      }
+      const updated={...profile};
+      normalizeAtoms(updated,draft.atoms);
+      if (owner && (api?.memorySave || api?.memoryLoad)) {
+        if (!api.memorySave || !api.memoryLoad) return fail('Persistência da memória indisponível.');
+        const saved=await api.memorySave(draft,this.diskRevision);
+        if (!saved?.success) return fail(saved?.error || 'Falha ao salvar memória principal.');
+        const disk=await api.memoryLoad();
+        if (!disk?.success || JSON.stringify(disk.data)!==JSON.stringify(draft))
+          return fail('Não foi possível confirmar a memória por releitura.');
+        this.diskRevision=disk.diskRevision;
+      } else if (!owner && !guest) {
+        const previous=vaults.read(profile.vault_id);
+        normalizeAtoms({...profile},previous.atoms);
+        if (JSON.stringify(previous)!==JSON.stringify(base)) return fail('A memória local mudou. Recarregue antes de salvar.');
+        if (!vaults.save(draft)) return false;
+      }
+      // Uma troca durante o IPC não transfere o resultado para a pessoa que entrou.
+      Object.assign(base,draft);
+      if (this.data!==base || profile!==vaults.active) return false;
+      this.revision++;
+      profile.core_profile=updated.core_profile;
+      if (vaults.error===this.lastError) vaults.error='';
+      if (!guest) vaults.persist();
+      this.notify();
+      if (!active()) return false;
+      this.emitMutation(event);
+      return !guest && (!owner || !!api?.memorySave);
+    };
+    const safeRun=()=>run().catch(()=>fail('Falha ao salvar ou conferir a memória.'));
+    if (!owner || (!api?.memorySave && !api?.memoryLoad)) return safeRun();
+    const result=this.pending ? this.pending.then(safeRun) : safeRun();
+    this.pending=result;
+    void result.finally(()=>{ if(this.pending===result) this.pending=undefined; });
+    return result;
   }
 
   /**
@@ -699,21 +559,12 @@ export class MemoryCompressorService {
       .slice(0, 140);
   }
 
-  public searchAtoms(query: string, limit = 5): MemoryAtom[] {
-    const q = this.pruneTokens(query).toLowerCase();
-    if (!q) return [];
-    const tokens = q.split(/\s+/).filter(Boolean);
-    return this.store.atoms
-      .filter(a=>a.c!=='biometria' && a.source!=='biometric' && (!a.vault_id || a.vault_id===vaults.active.vault_id))
-      .map((atom) => {
-        const haystack = `${atom.k} ${atom.title || ''} ${atom.v} ${(atom.tags || []).join(' ')}`.toLowerCase();
-        const score = tokens.reduce((acc, t) => acc + (haystack.includes(t) ? 2 : 0), 0);
-        return { atom, score };
-      })
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score || b.atom.w - a.atom.w)
-      .slice(0, limit)
-      .map((x) => x.atom);
+  public searchAtoms(query: string, limit = 5, snapshot=this.inventory()): MemoryAtom[] {
+    if (!query.trim() || vaults.active===vaults.guest || !this.current(snapshot.version)) return [];
+    const spec=parseMemoryQuery(query);
+    if (spec.unknown || spec.historical) return [];
+    const rows=snapshot.atoms.filter(a=>safeAtom(a) && (!spec.category || a.c===spec.category));
+    return spec.id || spec.title ? byReference(rows,spec).slice(0,limit) : rank(rows,query,limit);
   }
 
   /**
@@ -731,23 +582,6 @@ export class MemoryCompressorService {
     if (k.includes('arquitet') || k.includes('decis') || k.includes('padrao') || k.includes('audio') || k.includes('nota')) return 'decisoes';
     if (k.includes('tool') || k.includes('ferramenta') || k.includes('chrome') || k.includes('tela') || k.includes('api')) return 'ferramentas';
     return 'sistema';
-  }
-
-  /**
-   * Calcula a similaridade Jaccard entre dois textos para deduplicação semântica
-   */
-  public calculateSimilarity(str1: string, str2: string): number {
-    const tokens1 = this.pruneTokens(str1).toLowerCase().split(/\s+/).filter(Boolean);
-    const tokens2 = this.pruneTokens(str2).toLowerCase().split(/\s+/).filter(Boolean);
-    if (tokens1.length === 0 || tokens2.length === 0) return 0;
-    const set1 = new Set(tokens1);
-    const set2 = new Set(tokens2);
-    let intersection = 0;
-    for (const w of set1) {
-      if (set2.has(w)) intersection++;
-    }
-    const union = new Set([...tokens1, ...tokens2]).size;
-    return union === 0 ? 0 : intersection / union;
   }
 
   /**
@@ -773,7 +607,6 @@ export class MemoryCompressorService {
         undefined,
         { pinned: true, source: 'explicit' }
       );
-      console.log('[Memória Sináptica] Aprendida regra estrita no Grafo: NUNCA corrigir o usuário.');
     } else if (/(?:n[aã]o|nunca|jamais)\s+(?:me\s+)?(?:interrompa|corte)/i.test(cleanUser)) {
       this.upsertAtom(
         'regra_comportamento',
@@ -784,7 +617,6 @@ export class MemoryCompressorService {
         undefined,
         { pinned: true, source: 'explicit' }
       );
-      console.log('[Memória Sináptica] Aprendida regra estrita: Não interromper o usuário.');
     }
 
     // Etapa 3.1.5: Ignorar negações de preferências ou gostos ("não gosto de", "nunca prefiro", etc.)
@@ -854,12 +686,10 @@ export class MemoryCompressorService {
 
     // Digest episódico
     const compressedTurn = `U:${this.pruneTokens(cleanUser)}->J:${this.pruneTokens(jarvisReply)}`;
-    this.store.episodicDigest.push(compressedTurn);
-    if (this.store.episodicDigest.length > 6) {
-      this.store.episodicDigest.shift();
-    }
-
-    this.saveLocal();
+    return this.transact(draft=>{
+      draft.episodicDigest=[...draft.episodicDigest,compressedTurn].slice(-6);
+      return {action:'commit'};
+    });
   }
 
   /**
@@ -1011,261 +841,159 @@ export class MemoryCompressorService {
     }
   }
 
-  private pendingExplicit = Promise.resolve(false);
-
-  public rememberConfirmed(value:string, key?:string, category?:MemoryCategory, weight=10){
-    const profile = vaults.active;
-    this.pendingExplicit = this.pendingExplicit.then(async () => {
-      await this.ready;
-      return profile===vaults.active && this.persistExplicit(value,key,category,weight);
-    }).catch(()=>false).then(saved => {
-      if (typeof window !== 'undefined') window.electronAPI?.memoryReceipt?.(saved ? 'verified' : 'failed');
-      return saved;
-    });
-    return this.pendingExplicit;
+  public async rememberConfirmed(value:string, key?:string, category?:MemoryCategory, weight=10) {
+    const session=this.session;
+    const saved=await this.transact(draft=>{
+      if (typeof value!=='string' || (key!==undefined && !validKey(key))) return false;
+      const text=value.trim();
+      const current=draft.atoms.find(a=>this.belongsToActiveProfile(a) && (key ? a.k===key :
+        a.v===text && a.source==='explicit' && a.expiresAt==null));
+      const k=current?.k ?? key ?? 'nota_'+crypto.randomUUID();
+      const behavior=behavioralPreference(text);
+      const c=category ?? current?.c ?? personalCategory(k,text) ?? (behavior?'preferencias':this.inferCategory(text));
+      if (!validFields({value,category:c,weight}) || restricted(text) || restricted(k) ||
+          c==='biometria' || current?.c==='biometria' || current?.source==='biometric') return false;
+      if (current?.v===text && current.source==='explicit' && current.pinned && current.expiresAt==null &&
+          (!category || category===current.c)) return 'unchanged';
+      return this.put(draft,k,text,weight,c,this.generateTitle(text),this.extractTags(text),
+        {source:'explicit',pinned:true,type:behavior?'behavioral':current?.type});
+    },undefined,true);
+    if (session===this.session && typeof window!=='undefined') window.electronAPI?.memoryReceipt?.(saved?'verified':'failed');
+    return saved;
   }
 
-  private async persistExplicit(value:string, requestedKey?:string, category?:MemoryCategory, weight=10){
-    const profile=vaults.active,store=this.store;
-    const api=typeof window!=='undefined'?window.electronAPI:undefined;
-    if(!this.isLoaded||profile.vault_id!=='owner'||!api?.memorySave||!api.memoryLoad||!value||value.length>400)return false;
-    const existing=store.atoms.find(a=>requestedKey ? a.k===requestedKey : a.v===value&&a.source==='explicit'&&!a.expiresAt);
-    if(existing && (existing.c==='biometria'||existing.source==='biometric'||(existing.vault_id&&existing.vault_id!==profile.vault_id)))return false;
-    if(!existing&&store.atoms.length>=MemoryCompressorService.HARD_MAX_TOTAL_ATOMS)return false;
-    const key=existing?.k||requestedKey||'nota_'+crypto.randomUUID();
-    const behavior = behavioralPreference(value);
-    const atom:MemoryAtom={...existing,k:key,v:value,t:Date.now(),expiresAt:undefined,w:Math.min(10,Math.max(1,weight)),pinned:true,source:'explicit',title:this.generateTitle(value),tags:this.extractTags(value),
-      c:category || personalCategory(key,value) || (behavior ? 'preferencias' : this.inferCategory(value)),
-      type:behavior ? 'behavioral' : existing?.type, vault_id:profile.vault_id};
-    const snapshot={...store,atoms:store.atoms.map(a=>({...a}))};
-    if(existing)snapshot.atoms[store.atoms.indexOf(existing)]=atom;
-    else snapshot.atoms.push(atom);
-    normalizeAtoms({...profile},snapshot.atoms.filter(a=>!a.vault_id||a.vault_id===profile.vault_id));
-    if(!(await api.memorySave(snapshot))?.success||profile!==vaults.active)return false;
-    const disk=await api.memoryLoad();
-    if(profile!==vaults.active||store!==this.store||!disk?.success||!disk.data?.atoms?.some((a:MemoryAtom)=>a.k===key&&a.v===value&&a.vault_id===profile.vault_id))return false;
-    if(existing){
-      const index=store.atoms.indexOf(existing);
-      if(index<0)return false;
-      store.atoms[index]=atom;
-    }else store.atoms.push(atom);
-    normalizeAtoms(profile,store.atoms.filter(a=>!a.vault_id||a.vault_id===profile.vault_id));
-    vaults.save(store);
-    this.notify();
-    this.emitMutation({action:'upsert',key,value});
-    return true;
+  // A interface só pode fornecer os campos editáveis. ID, dono, origem e datas são internos.
+  public mutate(version:MemoryVersion, input:MemoryEdit) {
+    if (!version || !input || vaults.active===vaults.guest) return Promise.resolve(false);
+    const edit=structuredClone(input);
+    return this.transact(draft=>{
+      const fields=edit.action==='delete'?['action','id']:
+        ['action',edit.action==='create'?'key':'id','value','title','category','weight','type'];
+      if (Object.keys(edit).some(k=>!fields.includes(k))) return false;
+      if (edit.action==='create') {
+        if (!validKey(edit.key) || draft.atoms.some(a=>a.k===edit.key || a.id===edit.key)) return false;
+        return this.put(draft,edit.key,edit.value,edit.weight??9,edit.category,edit.title,undefined,
+          {pinned:true,source:'explicit',categorySelected:true,type:edit.type});
+      }
+      if (!validKey(edit.id)) return false;
+      const matches=draft.atoms.filter(a=>this.belongsToActiveProfile(a) && (a.id??a.k)===edit.id);
+      if (matches.length!==1) return false;
+      const a=matches[0];
+      if (edit.action==='delete') return this.remove(draft,a);
+      if (edit.action!=='edit' || a.source==='biometric' || a.c==='biometria') return false;
+      return this.put(draft,a.k,edit.value,edit.weight??a.w,edit.category,edit.title,undefined,
+        {source:'explicit',categorySelected:true,type:edit.type??a.type},'edit');
+    },{...version});
   }
 
-  public upsertAtom(
-    key: string,
-    value: string,
-    weight = 7,
-    category?: MemoryCategory,
-    title?: string,
-    tags?: string[],
-    options?: {
-      pinned?: boolean;
-      source?: 'explicit' | 'heuristic' | 'agent' | 'biometric' | 'project_auditor';
-      expiresAt?: number;
-      hierarchyPath?: string[];
-      parentKey?: string;
-      categorySelected?: boolean;
-    }
-  ) {
-    const cat = category || personalCategory(key,value,title) || this.inferCategory(key);
-    const cleanVal = value.trim().slice(0, 400);
-    const atomTitle = title || this.generateTitle(cleanVal);
-    const atomTags = tags && tags.length > 0 ? tags : this.extractTags(`${key} ${cleanVal}`);
+  public upsertAtom(key:string, value:string, weight=7, category?:MemoryCategory, title?:string,
+    tags?:string[], options?:AtomOptions) {
+    const details=structuredClone({tags,options});
+    return this.transact(draft=>this.put(draft,key,value,weight,category ?? this.inferCategory(key),
+      title,details.tags,details.options));
+  }
 
-    const isPinned =
-      options?.pinned === true ||
-      options?.source === 'explicit' ||
-      options?.source === 'biometric' ||
-      key === 'regra_comportamento' ||
-      key.startsWith('pref_user_') ||
-      key.startsWith('nota_') ||
-      key.startsWith('bio_');
-
-    const atomSource = options?.source || (isPinned ? 'explicit' : 'heuristic');
-    const expiresAt = options?.expiresAt;
-
-    // 1. Busca existente por chave exata
-    let existingIdx = this.store.atoms.findIndex((a) => a.k === key);
-
-    // 2. Se não encontrar por chave exata:
-    // - Para explícitos em 'preferencias', atualiza se o mesmo assunto/tópico explícito já existe (evita versão antiga vencendo).
-    // - Para heurísticos, deduplica por similaridade semântica (>= 0.8) apenas entre heurísticos.
-    if (!options?.categorySelected && existingIdx === -1 && atomSource === 'explicit' && cat === 'preferencias' && key !== 'regra_comportamento') {
-      const topicTokens = (s: string) =>
-        new Set(
-          (s || '')
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .toLowerCase()
-            .match(/[a-z0-9]+/g)
-            ?.filter(w => w.length >= 2 && !STOP_WORDS.has(w))
-            .map(stemPtToken) || []
-        );
-      const newTokens = topicTokens(cleanVal);
-      if (newTokens.has('prefer')) {
-        const subjectTokens = [...newTokens].filter(t => t !== 'prefer');
-        if (subjectTokens.length > 0) {
-          const subjectSet = new Set(subjectTokens);
-          existingIdx = this.store.atoms.findIndex(a => {
-            if (a.c !== 'preferencias' || a.source !== 'explicit' || a.k === 'regra_comportamento' || a.k === 'tom_de_voz' || a.k === 'interface_estilo') return false;
-            const oldTokens = topicTokens(a.v);
-            if (!oldTokens.has('prefer')) return false;
-            const overlap = [...oldTokens].filter(t => t !== 'prefer' && subjectSet.has(t)).length;
-            return overlap >= 1 && (a.k === key || (a.k.startsWith('pref_') && key.startsWith('pref_')));
-          });
-        }
-      }
-    } else if (existingIdx === -1 && atomSource === 'heuristic' && !isPinned) {
-      existingIdx = this.store.atoms.findIndex((a) => {
-        if (a.c !== cat) return false;
-        if (a.source !== 'heuristic' || a.pinned) return false;
-        const simVal = this.calculateSimilarity(a.v, cleanVal);
-        const simAll = this.calculateSimilarity(`${a.k} ${a.v}`, `${key} ${cleanVal}`);
-        return simVal >= 0.8 || simAll >= 0.8;
-      });
-      if (existingIdx > -1) {
-        console.log('[MemoryCompressor] Deduplicação heurística aplicada (similaridade >= 0.8).');
-      }
-    }
-
-    // Regra crítica 3.1.5: NUNCA sobrescrever fato fixado por heurístico
-    if (existingIdx > -1) {
-      const existing = this.store.atoms[existingIdx];
-      if ((existing.pinned || existing.source === 'explicit') && atomSource === 'heuristic') {
-        console.log('[MemoryCompressor] Sobrescrita de átomo fixado/explícito por heurístico ignorada.');
-        return;
-      }
-    }
-
-    const nowTs = Date.now();
-    const newAtom: MemoryAtom = {
-      ...this.store.atoms[existingIdx],
-      categorySelected: options?.categorySelected ?? this.store.atoms[existingIdx]?.categorySelected,
-      created_at: this.store.atoms[existingIdx]?.created_at ?? nowTs,
-      type: options?.categorySelected && ['perfil','biometria','relacoes'].includes(cat) ? 'factual' :
-        options?.categorySelected && cat==='preferencias' ? 'behavioral' : this.store.atoms[existingIdx]?.type,
-      last_accessed_at: this.store.atoms[existingIdx]?.last_accessed_at,
-      k: existingIdx > -1 ? this.store.atoms[existingIdx].k : key,
-      title: atomTitle,
-      v: cleanVal,
-      w: Math.max(1, Math.min(10, weight)),
-      t: nowTs,
-      updated_at: nowTs,
-      c: cat,
-      hierarchyPath: options?.hierarchyPath || (existingIdx > -1 ? this.store.atoms[existingIdx].hierarchyPath : undefined),
-      parentKey: options?.parentKey || (existingIdx > -1 ? this.store.atoms[existingIdx].parentKey : undefined),
-      tags: atomTags,
-      pinned: existingIdx > -1 ? (this.store.atoms[existingIdx].pinned || isPinned) : isPinned,
-      source: existingIdx > -1 ? (this.store.atoms[existingIdx].source === 'explicit' ? 'explicit' : atomSource) : atomSource,
-      expiresAt: expiresAt || (existingIdx > -1 ? this.store.atoms[existingIdx].expiresAt : undefined),
+  private put(draft:CompressedMemoryStore, key:string, value:string, weight:number, category:MemoryCategory,
+    title?:string, tags?:string[], options:AtomOptions={},mode:'edit'|'upsert'='upsert'):MutationEvent|false|'unchanged' {
+    if (!validKey(key) || !validFields({value,category,weight,title,type:options.type}) ||
+        Object.keys(options).some(k=>!['source','pinned','type','categorySelected','parentKey','hierarchyPath','expiresAt'].includes(k)) ||
+        (options.pinned!==undefined && typeof options.pinned!=='boolean') ||
+        (options.categorySelected!==undefined && typeof options.categorySelected!=='boolean') ||
+        (options.parentKey!==undefined && !validKey(options.parentKey)) ||
+        (options.hierarchyPath!==undefined && (!Array.isArray(options.hierarchyPath) ||
+          options.hierarchyPath.some(part=>typeof part!=='string'))) ||
+        (tags && (!Array.isArray(tags) || tags.some(t=>typeof t!=='string'))) ||
+        (options.expiresAt!=null && !Number.isFinite(options.expiresAt)) ||
+        (options.source && !['explicit','heuristic','agent','project_auditor','biometric'].includes(options.source))) return false;
+    const matches=draft.atoms.filter(a=>a.k===key || a.id===key);
+    const old=matches[0];
+    if (matches.length>1 || (old && (old.k!==key || !this.belongsToActiveProfile(old) || !isActiveAtom(old)))) return false;
+    const pinned=!!options.pinned || options.source==='explicit' || options.source==='biometric' ||
+      key==='regra_comportamento' || /^(?:pref_user_|nota_|bio_)/.test(key);
+    const source=options.source ?? (pinned?'explicit':'heuristic');
+    if (source!=='biometric' && (category==='biometria' || old?.source==='biometric' || old?.c==='biometria' ||
+        restricted([key,value,title,options.parentKey,...options.hierarchyPath??[],...tags??[]].join(' ')))) return false;
+    if (old && (old.pinned || old.source==='explicit') && source!=='explicit' &&
+        !(source===old.source && (source==='biometric'||source==='project_auditor'))) return false;
+    if (old && source==='biometric' && old.source!=='biometric') return false;
+    const now=Date.now(), text=value.trim();
+    const type=options.categorySelected && ['perfil','biometria','relacoes'].includes(category) ? 'factual' :
+      options.categorySelected && category==='preferencias' ? 'behavioral' : options.type ?? old?.type;
+    const atom:MemoryAtom={
+      ...old,k:key,v:text,content:text,w:weight,t:now,updated_at:now,created_at:old?.created_at??old?.t??now,
+      // Uma edição manual não transforma um candidato da auditoria em projeto confirmado.
+      c:category, type, source:mode==='edit'?old?.source:source,
+      pinned:mode==='edit'?old?.pinned:old?.pinned || pinned, vault_id:vaults.active.vault_id,
+      title:title?.trim() || old?.title || this.generateTitle(text),
+      tags:tags ?? old?.tags ?? this.extractTags(`${key} ${text}`),
+      categorySelected:options.categorySelected??old?.categorySelected,
+      hierarchyPath:options.hierarchyPath??old?.hierarchyPath,
+      parentKey:options.parentKey??old?.parentKey,
+      expiresAt:options.expiresAt??old?.expiresAt,
     };
-
-    if (existingIdx > -1) {
-      this.store.atoms[existingIdx] = newAtom;
-    } else {
-      this.store.atoms.push(newAtom);
-    }
-
-    // 3. Purga átomos expirados
-    const now = Date.now();
-    this.store.atoms = this.store.atoms.filter((a) => !a.expiresAt || a.expiresAt > now);
-
-    // 4. Teto para fixados (máx 80 com aviso) (Etapa 3.1.5 e 3.4.3)
-    const MAX_PINNED_ATOMS = 80;
-    const MAX_VOLATILE_ATOMS = 40;
-
-    let pinnedAtoms = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
-    if (pinnedAtoms.length > MAX_PINNED_ATOMS) {
-      console.warn(
-        `[MemoryCompressor] AVISO: Teto de átomos fixados atingido (${pinnedAtoms.length} > ${MAX_PINNED_ATOMS}). Descartando fixados excedentes menos relevantes.`
-      );
-      pinnedAtoms.sort((a, b) => a.w - b.w || a.t - b.t);
-      const toRemove = pinnedAtoms.slice(0, pinnedAtoms.length - MAX_PINNED_ATOMS);
-      const removeKeys = new Set(toRemove.map((a) => a.k));
-      this.store.atoms = this.store.atoms.filter((a) => !removeKeys.has(a.k));
-      pinnedAtoms = this.store.atoms.filter((a) => a.pinned || a.source === 'explicit');
-    }
-
-    // 5. Política de Evicção para Voláteis / Não-Fixados (Etapa 3.4.3: MAX_TOTAL = 80 fixados + 40 voláteis)
-    // Átomos com pinned: true ou source === 'explicit' NUNCA são descartados pela evicção de voláteis.
-    // Voláteis são mantidos até o teto dedicado de 40, permitindo que voláteis entrem mesmo com 55+ fixados.
-    const volatileAtoms = this.store.atoms.filter((a) => !a.pinned && a.source !== 'explicit');
-    if (volatileAtoms.length > MAX_VOLATILE_ATOMS) {
-      // Ordena não-fixados por menor peso e mais antigos primeiro para descarte
-      volatileAtoms.sort((a, b) => a.w - b.w || a.t - b.t);
-      const toRemoveVolatiles = volatileAtoms.slice(0, volatileAtoms.length - MAX_VOLATILE_ATOMS);
-      const removeVolatileKeys = new Set(toRemoveVolatiles.map((a) => a.k));
-      this.store.atoms = this.store.atoms.filter((a) => !removeVolatileKeys.has(a.k));
-      console.log(
-        `[MemoryCompressor] Evicção de voláteis executada: mantidos ${pinnedAtoms.length} fixados e ${MAX_VOLATILE_ATOMS} voláteis (total: ${this.store.atoms.length})`
-      );
-    }
-
-    // Ordenação final por relevância e recência
-    this.store.atoms.sort((a, b) => b.w - a.w || b.t - a.t);
-    this.saveLocal();
-    this.emitMutation({ action: 'upsert', key: newAtom.k, value: newAtom.v });
+    if (old) {
+      if (JSON.stringify({...atom,t:old.t,updated_at:old.updated_at})===JSON.stringify(old)) return 'unchanged';
+      draft.atoms[draft.atoms.indexOf(old)]=atom;
+    } else draft.atoms.push(atom);
+    return {action:'upsert',key,value:text};
   }
 
-  /**
-   * Espelha automaticamente o status da biometria vocal do Senhor no Grafo Cognitivo
-   */
-  public syncBiometricProfileAtom(status: {
-    enrolled: boolean;
-    speaker?: string;
-    score?: number;
-    samplesCount?: number;
-    engine?: string;
-  }): void {
-    const cleanSpeaker = (!status.speaker || /n[aã]o cadastrado|sil[eê]ncio|desconhecido/i.test(status.speaker)) ? 'Senhor' : status.speaker;
-    if (vaults.active === vaults.guest) return;
-    const owner = vaults.active.vault_id === 'owner';
-    const profileKey = owner ? 'bio_perfil_vocal_senhor' : 'bio_perfil_vocal_'+vaults.active.vault_id;
-    const statusText = status.enrolled
-      ? 'Perfil vocal cadastrado de '+cleanSpeaker+' ('+(status.samplesCount ?? 'quantidade desconhecida')+' amostras, motor '+(status.engine || 'local')+'). A autorização depende da verificação do turno atual.'
-      : 'Nenhuma voz de proprietário cadastrada. Concluir cadastro em Memória > Perfil.';
-    if (this.store.atoms.some(a=>a.k===profileKey && a.v===statusText)) return;
-    this.upsertAtom(
-      profileKey,
-      statusText,
-      10,
-      'biometria',
-      'Biometria vocal · '+vaults.active.name,
-      ['biometria', 'voz', 'seguranca', 'locutor', 'ecapa-tdnn'],
-      {
-        pinned: true,
-        source: 'biometric',
-        hierarchyPath: [vaults.active.name, 'Biometria', 'Voz'],
-        parentKey: 'cat_biometria',
-      }
-    );
+  public consolidate(result:{action:string;id?:string;merge_id?:string;content:string;type:Kind},
+    hits:MemoryAtom[],version:MemoryVersion) {
+    const {action,id,merge_id,content,type}=result;
+    if (action==='IGNORE') return Promise.resolve(true);
+    if (!['ADD','UPDATE','MERGE'].includes(action) || typeof content!=='string' ||
+        !['behavioral','factual'].includes(type) || vaults.active===vaults.guest) return Promise.resolve(false);
+    const text=content.trim(), references=structuredClone(hits);
+    return this.transact(draft=>{
+      const rows=draft.atoms.filter(a=>this.belongsToActiveProfile(a) && isActiveAtom(a));
+      const find=(key?:string)=>rows.find(a=>a.k===key && !a.pinned && a.source!=='explicit' && safeAtom(a) &&
+        references.some(h=>h.k===key && h.v===a.v && h.t===a.t && this.belongsToActiveProfile(h)));
+      const target=action==='ADD'?undefined:find(id);
+      const other=action==='MERGE'?find(merge_id):undefined;
+      if ((action!=='ADD' && !target) || (action==='MERGE' && (!other || other===target))) return false;
+      if (rows.some(a=>a!==target && a!==other && a.v.toLowerCase()===text.toLowerCase())) return 'unchanged';
+      if (other) other.expiresAt=Date.now();
+      const key=target?.k??crypto.randomUUID();
+      const event=this.put(draft,key,text,target?.w??7,target?.c??'sistema',this.generateTitle(text),
+        this.extractTags(text),{source:target?.source??'agent',type});
+      if (!event) return false;
+      if (event==='unchanged') return other ? {action:'commit'} : event;
+      draft.atoms.find(a=>a.k===key)!.confidence=.8;
+      return event;
+    },{...version});
   }
 
-  public deleteAtom(key: string) {
-    const existing = this.store.atoms.find((a) => a.k === key);
-    this.store.atoms = this.store.atoms.filter((a) => a.k !== key);
-    this.saveLocal();
-    this.emitMutation({ action: 'delete', key, value: existing?.v });
+  // Compatibilidade com integrações antigas. O estado vocal pertence apenas ao reconhecimento local.
+  public syncBiometricProfileAtom(_status: {enrolled:boolean; speaker?:string; score?:number; samplesCount?:number; engine?:string}) {}
+  public syncHouseholdVoicesHypothesis(_summary?:string|null) {}
+
+  private belongsToActiveProfile(a: MemoryAtom) {
+    return !a.vault_id || a.vault_id === vaults.active.vault_id;
+  }
+
+  private remove(draft:CompressedMemoryStore, atom:MemoryAtom):MutationEvent {
+    draft.atoms.splice(draft.atoms.indexOf(atom),1);
+    return {action:'delete',key:atom.k,value:atom.v};
+  }
+
+  public deleteAtom(key:string) {
+    return this.transact(draft=>{
+      const matches=draft.atoms.filter(a=>a.k===key && this.belongsToActiveProfile(a));
+      return matches.length===1 ? this.remove(draft,matches[0]) : false;
+    });
   }
 
   public clearAll() {
-    this.store.atoms = [];
-    this.store.episodicDigest = [];
-    this.saveLocal();
-    this.emitMutation({ action: 'clear' });
+    return this.transact(draft=>{
+      draft.atoms=draft.atoms.filter(a=>!this.belongsToActiveProfile(a));
+      draft.episodicDigest=[];
+      return {action:'clear'};
+    });
   }
 
-  /**
-   * Bloco de Injeção Ultra-Claro e Estruturado para o Jarvis (< 75 tokens)
-   */
   public buildCompressedContextBlock(currentQuery = '', includeDigest = false): string {
-    let rankedAtoms = this.store.atoms.filter(a=>a.k!=='regra_comportamento' &&
-      a.c!=='biometria' && a.source!=='biometric' && (!a.vault_id || a.vault_id===vaults.active.vault_id));
+    const rankedAtoms = this.getAllAtoms().filter(a=>a.k!=='regra_comportamento' && safeAtom(a));
     const totalCount = rankedAtoms.length;
 
     if (currentQuery) {
@@ -1351,19 +1079,19 @@ export class MemoryCompressorService {
       blocks.push(`[FATOS OBSERVADOS / CONTEXTO RECENTE]:\n${heuLines.join('\n')}`);
     }
 
-    if (includeDigest && this.store.episodicDigest.length > 0) {
-      blocks.push(`[HISTÓRICO RECENTE]: ${this.store.episodicDigest.slice(-2).join(' | ')}`);
+    if (includeDigest && this.data.episodicDigest.length > 0) {
+      blocks.push(`[HISTÓRICO RECENTE]: ${this.data.episodicDigest.slice(-2).join(' | ')}`);
     }
 
     return blocks.join('\n\n');
   }
 
   public getBehaviorRule(): string {
-    return this.store.atoms.find((a) => a.k === 'regra_comportamento')?.v || '';
+    return this.getAllAtoms().find((a) => a.k === 'regra_comportamento')?.v || '';
   }
 
   public getAllAtoms(): MemoryAtom[] {
-    return [...this.store.atoms];
+    return this.inventory().atoms;
   }
 
   public getStore(): CompressedMemoryStore {

@@ -41,13 +41,13 @@ async function runTests() {
   };
 
   const memService = new MemoryCompressorService();
-  await memService.loadFromDiskOrMigrate();
+  await memService.ready;
 
   assert(memService.getAllAtoms().length >= 2, 'Carregou átomos do armazenamento principal');
   assert(memService.getAllAtoms().some((a) => a.k === 'pref_cafe'), 'Átomo "pref_cafe" recuperado com sucesso');
 
   // Adicionar novo átomo e verificar chamada ao memorySave
-  memService.upsertAtom('stack_primaria', 'Node.js e React TypeScript', 9, 'ferramentas', undefined, undefined, {
+  await memService.upsertAtom('stack_primaria', 'Node.js e React TypeScript', 9, 'ferramentas', undefined, undefined, {
     pinned: true,
     source: 'explicit',
   });
@@ -75,11 +75,12 @@ async function runTests() {
   (globalThis as any).localStorage = mockLocalStorage;
 
   // Simula disco inicialmente vazio
-  (globalThis as any).window.electronAPI.memoryLoad = async () => ({ success: true, data: null, needMigration: true });
+  diskStorage = null;
+  (globalThis as any).window.electronAPI.memoryLoad = async () => ({ success: true, data: diskStorage, needMigration: !diskStorage });
   savedToDisk = null;
 
   const migService = new MemoryCompressorService();
-  await migService.loadFromDiskOrMigrate();
+  await migService.ready;
 
   assert(savedToDisk !== null, 'Dados do localStorage migrados e gravados no disco via IPC');
   assert(savedToDisk.atoms.some((a: any) => a.k === 'legado_autor'), 'Átomo legado "legado_autor" migrado');
@@ -91,22 +92,23 @@ async function runTests() {
   // 3. Ranking por termos em comum + Pinned
   console.log('\n--- 3. Ranking por termos em comum + Pinned ---');
   const rankService = new MemoryCompressorService();
-  rankService.clearAll();
+  await rankService.ready;
+  await rankService.clearAll();
 
   // Inserir vários fatos distintos
-  rankService.upsertAtom('fato_python', 'Gosta de programar scripts em Python para ciência de dados', 6, 'ferramentas', undefined, undefined, {
+  await rankService.upsertAtom('fato_python', 'Gosta de programar scripts em Python para ciência de dados', 6, 'ferramentas', undefined, undefined, {
     pinned: false,
     source: 'heuristic',
   });
-  rankService.upsertAtom('fato_cafe', 'Toma café preto torra média pela manhã', 6, 'preferencias', undefined, undefined, {
+  await rankService.upsertAtom('fato_cafe', 'Toma café preto torra média pela manhã', 6, 'preferencias', undefined, undefined, {
     pinned: false,
     source: 'heuristic',
   });
-  rankService.upsertAtom('fato_corrida', 'Pratica corrida de 5km aos sábados', 5, 'preferencias', undefined, undefined, {
+  await rankService.upsertAtom('fato_corrida', 'Pratica corrida de 5km aos sábados', 5, 'preferencias', undefined, undefined, {
     pinned: false,
     source: 'heuristic',
   });
-  rankService.upsertAtom('pref_fixada', 'Usuário é desenvolvedor sênior de software', 9, 'sistema', undefined, undefined, {
+  await rankService.upsertAtom('pref_fixada', 'Usuário é desenvolvedor sênior de software', 9, 'sistema', undefined, undefined, {
     pinned: true,
     source: 'explicit',
   });
@@ -124,7 +126,7 @@ async function runTests() {
   console.log('\n--- 4. Teto de Caracteres (2500 chars) e Log de Injeção ---');
   // Adiciona 40 fatos longos
   for (let i = 1; i <= 40; i++) {
-    rankService.upsertAtom(`fato_longo_${i}`, `Descrição detalhada do fato de teste de longo alcance número ${i} com múltiplas propriedades textuais e parâmetros operacionais.`, 7, 'projetos', undefined, undefined, {
+    await rankService.upsertAtom(`fato_longo_${i}`, `Descrição detalhada do fato de teste de longo alcance número ${i} com múltiplas propriedades textuais e parâmetros operacionais.`, 7, 'projetos', undefined, undefined, {
       pinned: i <= 10,
       source: i <= 10 ? 'explicit' : 'heuristic',
     });
@@ -166,7 +168,8 @@ async function runTests() {
   };
 
   const noDualWriteService = new MemoryCompressorService();
-  noDualWriteService.upsertAtom('teste_dual_write', 'Valor para checagem de dual-write', 8, 'sistema');
+  await noDualWriteService.ready;
+  await noDualWriteService.upsertAtom('teste_dual_write', 'Valor para checagem de dual-write', 8, 'sistema');
   assert(
     localStorageWriteAttempted === false,
     'saveLocal NÃO deve mais gravar em localStorage (dual-write removido)!'
@@ -176,7 +179,7 @@ async function runTests() {
   // 7. Subida do Limite de Caracteres de 160 para 400 (E6)
   console.log('\n--- 7. Limite de Caracteres do Fato (400 chars) (E6) ---');
   const longFact350 = 'A'.repeat(350);
-  noDualWriteService.upsertAtom('fato_longo_350', longFact350, 9, 'sistema', undefined, undefined, {
+  await noDualWriteService.upsertAtom('fato_longo_350', longFact350, 9, 'sistema', undefined, undefined, {
     pinned: true,
     source: 'explicit',
   });
@@ -185,14 +188,12 @@ async function runTests() {
   assert(atom350?.v.length === 350, 'Fato de 350 chars NÃO deve ser truncado em 160 chars!');
 
   const longFact450 = 'B'.repeat(450);
-  noDualWriteService.upsertAtom('fato_longo_450', longFact450, 9, 'sistema', undefined, undefined, {
+  await noDualWriteService.upsertAtom('fato_longo_450', longFact450, 9, 'sistema', undefined, undefined, {
     pinned: true,
     source: 'explicit',
   });
   const atom450 = noDualWriteService.getAllAtoms().find((a) => a.k === 'fato_longo_450');
-  assert(atom450 !== undefined, 'Átomo deve ter sido inserido');
-  assert(atom450?.v.length === 400, 'Fato que excede 400 chars é truncado exatamente em 400 chars (e não 160)!');
-  console.log('  ✅ [PASS] Limite de caracteres do fato foi expandido para 400 caracteres com sucesso');
+  assert(atom450 === undefined, 'Rejeitar valor acima do limite sem gravar conteúdo truncado');
 
   // 8. Fato explícito "lembre que X" sobrevive a reinício (E6)
   console.log('\n--- 8. Fato explícito "lembre que X" sobrevive a reinício (E6) ---');
@@ -221,7 +222,7 @@ async function runTests() {
 
   // Turno 2: Reinício do aplicativo (nova instância de serviço carregando do disco)
   const restartedMemService = new MemoryCompressorService();
-  await restartedMemService.loadFromDiskOrMigrate();
+  await restartedMemService.ready;
 
   const persistedAtom = restartedMemService
     .getAllAtoms()
@@ -244,7 +245,7 @@ async function runTests() {
   (globalThis as any).window = {
     dispatchEvent: () => {},
     electronAPI: {
-      memoryLoad: () => loadPromise,
+      memoryLoad: () => lastSavedPayload ? Promise.resolve({success:true,data:lastSavedPayload}) : loadPromise,
       memorySave: async (data: any) => {
         memorySaveCalls++;
         lastSavedPayload = data;

@@ -98,8 +98,6 @@ const DEFAULT_NATIVE_THRESHOLD = 0.80;
 const DEFAULT_NEURAL_THRESHOLD = 0.68;
 const MIN_SCORE_MARGIN = 0.05;
 const MAX_F0_DIFF_HZ = 35;
-const OWNER_EMA_CONFIDENCE_THRESHOLD = 0.84;
-const OWNER_EMA_ALPHA = 0.05;
 const DEFAULT_THRESHOLD = DEFAULT_NATIVE_THRESHOLD;
 const EMBEDDING_DIM = 192;
 
@@ -800,6 +798,8 @@ const DEFAULT_CLUSTER_CONFIG: UnknownClusterConfig = {
 export class SpeakerAuthEngine {
   private profiles: Map<string, VoiceprintProfile> = new Map();
   private isLoaded = false;
+  // undefined significa leitura inconclusiva. Nunca substituir o arquivo nesse estado.
+  private persisted?: string | null;
   private onnxSession: any = null;
   private ortModule: any = null;
   private sherpaSpeakerExtractor: any = null;
@@ -934,19 +934,22 @@ export class SpeakerAuthEngine {
 
   public loadFromDisk(): boolean {
     const filePath = getVoiceprintsFilePath(this.userDataDir);
+    this.persisted=undefined;
     try {
       if (fs.existsSync(filePath)) {
         const raw = fs.readFileSync(filePath, 'utf-8');
         try {
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.profiles)) {
-            this.profiles.clear();
+            const profiles=new Map<string,VoiceprintProfile>();
             for (const p of parsed.profiles) {
-              if (p && p.id && Array.isArray(p.centroid) && p.centroid.length >= 64) {
-                p.vault_id ??= p.id;
-                this.profiles.set(p.id, p);
-              }
+              if (!p?.id || profiles.has(p.id) || !Array.isArray(p.centroid) ||
+                  p.centroid.length<64 || !p.centroid.every(Number.isFinite)) throw Error('Assinatura inválida.');
+              p.vault_id ??= p.id;
+              profiles.set(p.id,p);
             }
+            this.profiles=profiles;
+            this.persisted=raw;
             this.isLoaded = true;
             return true;
           } else {
@@ -957,9 +960,10 @@ export class SpeakerAuthEngine {
           const corruptPath = path.join(dir, `jarvis_voiceprints.corrupt-${Date.now()}.json`);
           try {
             fs.renameSync(filePath, corruptPath);
-            console.error(`[SpeakerAuth] Arquivo de biometria corrompido! Quarentena: ${corruptPath}`, parseErr?.message || parseErr);
+            this.persisted=null;
+            console.error('[SpeakerAuth] Assinaturas inválidas isoladas em quarentena.');
           } catch (renameErr) {
-            console.error('[SpeakerAuth] Falha ao colocar arquivo corrompido em quarentena:', renameErr);
+            console.error('[SpeakerAuth] Falha ao isolar assinaturas inválidas.');
           }
           this.profiles.clear();
           this.isLoaded = true;
@@ -967,11 +971,12 @@ export class SpeakerAuthEngine {
         }
       } else {
         this.profiles.clear();
+        this.persisted=null;
         this.isLoaded = true;
         return true;
       }
     } catch (e: any) {
-      console.error('[SpeakerAuth] Erro ao ler voiceprints:', e?.message || e);
+      console.error('[SpeakerAuth] Erro ao ler assinaturas.');
       this.profiles.clear();
       this.isLoaded = true;
       return false;
@@ -992,11 +997,28 @@ export class SpeakerAuthEngine {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      fs.writeFileSync(tmpPath, JSON.stringify(storage, null, 2), 'utf-8');
+      const previous=this.persisted;
+      if (previous===undefined || previous!==(fs.existsSync(filePath)?fs.readFileSync(filePath,'utf8'):null)) return false;
+      const content=JSON.stringify(storage,null,2);
+      fs.writeFileSync(tmpPath,content,{encoding:'utf-8',flush:true});
+      if (fs.readFileSync(tmpPath,'utf-8')!==content) throw Error('Assinatura não confirmada.');
       fs.renameSync(tmpPath, filePath);
+      try {
+        if (fs.readFileSync(filePath,'utf8')!==content) throw Error();
+      } catch {
+        this.persisted=undefined;
+        if (previous===null) fs.unlinkSync(filePath);
+        else {
+          fs.writeFileSync(tmpPath,previous,{encoding:'utf8',flush:true});
+          fs.renameSync(tmpPath,filePath);
+        }
+        this.persisted=previous;
+        return false;
+      }
+      this.persisted=content;
       return true;
-    } catch (e: any) {
-      console.error('[SpeakerAuth] Falha ao persistir voiceprints atomicamente:', e?.message || e);
+    } catch {
+      console.error('[SpeakerAuth] Falha ao persistir assinaturas.');
       if (fs.existsSync(tmpPath)) {
         try { fs.unlinkSync(tmpPath); } catch {}
       }
@@ -1263,7 +1285,8 @@ export class SpeakerAuthEngine {
     profileName: string,
     role: 'owner' | 'family' | 'guest' = 'guest',
     relation?: string,
-    vaultId?: string
+    vaultId?: string,
+    current:()=>boolean=()=>true
   ): Promise<{ success: boolean; profile?: VoiceprintProfile; error?: string }> {
     if (!this.isLoaded) this.loadFromDisk();
 
@@ -1330,16 +1353,21 @@ export class SpeakerAuthEngine {
         : `guest_${slug}`);
 
     const stored = this.profiles.get(profileId);
+    if (vaultId && (stored || !current() || (vaultId==='owner')!==(role==='owner') ||
+        [...this.profiles.values()].some(p=>p.vault_id===vaultId))) {
+      return {success:false,error:'Identidade já vinculada ou cadastro cancelado.'};
+    }
     const existing = stored?.engine && stored.engine !== this.engineType ? undefined : stored;
     if (vaultId) {
       if (validEmbeddings.length !== samplesBuffers.length ||
           validEmbeddings.some(e => e.length !== dim || !e.every(Number.isFinite) ||
             cosineSimilarity(e, batchNormalized) < this.verifyThreshold ||
-            (existing && existing.centroid.length === dim && cosineSimilarity(e, existing.centroid) < this.verifyThreshold))) {
+            validEmbeddings.some(other=>cosineSimilarity(e,other)<this.verifyThreshold))) {
         return { success: false, error: 'Amostras inconsistentes. Grave novamente em ambiente silencioso.' };
       }
       for (const p of this.profiles.values()) {
-        if (p.id !== profileId && p.centroid.length === dim && cosineSimilarity(p.centroid,batchNormalized) >= this.verifyThreshold)
+        if (p.id !== profileId && p.centroid.length === dim &&
+            [batchNormalized,...validEmbeddings].some(e=>cosineSimilarity(p.centroid,e)>=this.verifyThreshold))
           return { success:false, error:'Voz semelhante à de outro perfil. Confira o cadastro.' };
       }
     }
@@ -1379,34 +1407,13 @@ export class SpeakerAuthEngine {
     };
 
     this.profiles.set(profileId, profile);
-    if (role === 'owner') {
-      for (const [otherId, otherProfile] of Array.from(this.profiles.entries())) {
-        if (otherId === 'owner' || vaultId) continue;
-        const sim =
-          otherProfile.centroid?.length === updatedCentroid.length
-            ? cosineSimilarity(updatedCentroid, otherProfile.centroid)
-            : 0;
-        const otherNormName = (otherProfile.name || '')
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase();
-        const isOwnerAliasLeak =
-          /\b(?:ricardo|dono|criador|desenvolvedor|voce\s+esta)\b/.test(otherNormName);
-        if (sim >= 0.80 || isOwnerAliasLeak) {
-          this.profiles.delete(otherId);
-          console.log(
-            `[SpeakerAuth] Perfil conflitante removido ao cadastrar owner: ${otherProfile.name} (${otherId}, sim=${sim.toFixed(3)})`
-          );
-        }
-      }
-    }
-    this.removeMatchingUnknownClusters(updatedCentroid);
     if (!this.saveToDisk()) {
       if (stored) this.profiles.set(profileId,stored);
       else this.profiles.delete(profileId);
       return { success:false, error:'Falha ao salvar a assinatura de voz.' };
     }
 
+    this.removeMatchingUnknownClusters(updatedCentroid);
     this.lastSpeaker = profileName;
     this.lastScore = 1.0;
 
@@ -1514,30 +1521,7 @@ export class SpeakerAuthEngine {
     const isMatch = thresholdOk && marginOk && f0Consistent && bestProfile !== null;
     const isOwnerMatch = isMatch && bestProfile?.role === 'owner';
 
-    // Etapa 14.8: Adaptação suave (EMA 5%) do centroide do owner quando reconhecido com confiança alta (>= 0.84)
-    if (
-      isOwnerMatch &&
-      bestProfile &&
-      bestScore >= OWNER_EMA_CONFIDENCE_THRESHOLD &&
-      bestProfile.centroid.length === embedding.length
-    ) {
-      const adapted = new Array<number>(embedding.length);
-      for (let i = 0; i < embedding.length; i++) {
-        adapted[i] = bestProfile.centroid[i] * (1 - OWNER_EMA_ALPHA) + embedding[i] * OWNER_EMA_ALPHA;
-      }
-      bestProfile.centroid = l2Normalize(adapted);
-      if (voiceChars.f0Hz > 0 && bestProfile.f0HzAvg && bestProfile.f0HzAvg > 0) {
-        bestProfile.f0HzAvg =
-          Math.round((bestProfile.f0HzAvg * (1 - OWNER_EMA_ALPHA) + voiceChars.f0Hz * OWNER_EMA_ALPHA) * 10) / 10;
-      }
-      bestProfile.updatedAt = now;
-      this.saveToDisk();
-    }
-
-    console.log(
-      `[SpeakerAuth] score=${bestScore.toFixed(3)} threshold=${this.verifyThreshold.toFixed(2)} f0=${voiceChars.f0Hz}Hz -> ${isMatch && bestProfile ? bestProfile.name : 'DESCONHECIDO'}`
-    );
-
+    // Reconhecimento e autorização são somente leitura. Apenas cadastro explícito grava a assinatura.
     this.lastScore = Math.max(0, Math.round(bestScore * 100) / 100);
     this.lastSpeaker = isMatch && bestProfile ? bestProfile.name : 'Desconhecido';
 
@@ -1558,7 +1542,7 @@ export class SpeakerAuthEngine {
       };
     }
 
-    // Regra de ouro: se ownerEnrolled === true e abaixo do limiar/margem, NUNCA cai para Ricardo/owner
+    // Regra de ouro: se ownerEnrolled === true e abaixo do limiar/margem, NUNCA cai para owner
     if (options?.skipClusterRegistration) {
       return {
         verified: false,

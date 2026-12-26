@@ -6,7 +6,7 @@ import { OrbDiagnostics } from './orbDiagnostics';
 export type {Delegate,DesktopResult} from './liveCoordinator';
 
 export type LiveNotice = { type: 'ready'|'reconnecting'|'interrupted'|'finished'|'limit'|'closed'|'error' }
-  | {type:'audio'|'caption', data:string};
+  | {type:'audio'|'caption'|'identity', data:string};
 type Options = Services & {
   sessionId?:string;
   key:string;
@@ -14,7 +14,8 @@ type Options = Services & {
   observe?:(event:unknown)=>void;
   vocabulary:()=>Promise<string>;
   emit:(event:LiveNotice)=>void;
-  verify:(audio:ArrayBuffer)=>Promise<boolean>;
+  verify:(audio:ArrayBuffer)=>Promise<boolean|string>;
+  isolate?:boolean;
   open?:(url:string, key:string)=>WebSocket;
 };
 const endpoint='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
@@ -45,7 +46,7 @@ export class GeminiConversation {
   private authorizing=0;
   private readonly seen=new Set<string>();
   private pending:{reply:Reply;turn:number}[]=[];
-  private speech?:{at:number; result:Promise<boolean>; resolve:(ok:boolean)=>void; sealed:boolean; used:boolean; text:string;logged:boolean};
+  private speech?:{at:number; result:Promise<boolean>; resolve:(ok:boolean)=>void; sealed:boolean; used:boolean; text:string;logged:boolean; matched?:boolean};
   constructor(private readonly options:Options) {
     this.session=options.sessionId??randomUUID();
     this.diagnostics=options.diagnostics??new OrbDiagnostics();
@@ -58,14 +59,14 @@ export class GeminiConversation {
     this.diagnostics.live(this.session,turn,task,performance.now()-this.started,stage,data,summary);
   };
   private flushInput(){
-    if(!this.speech?.text || this.speech.logged) return;
+    if(!this.speech?.text || this.speech.logged || (this.options.isolate && !this.speech.matched)) return;
     this.speech.logged=true;
     const text=clean(this.speech.text,500);
     if(text==='[oculto]') this.restricted=true;
     this.log(this.turn,'','usuário',text);
   }
   private flushOutput(){
-    if(this.output && this.outputEnabled && this.diagnostics.liveOutput)
+    if(this.output && this.outputEnabled && this.diagnostics.liveOutput && (!this.options.isolate || this.speech?.matched))
       this.log(this.turn,'','resposta falada',this.restricted?'[oculto]':clean(this.output,800));
     this.output='';
   }
@@ -161,7 +162,16 @@ export class GeminiConversation {
     this.log(this.turn,'','fala.fim');
     if(!wav || wav.byteLength<12800 || wav.byteLength>1100000) return speech.resolve(false);
     speech.at=Date.now();
-    void this.options.verify(wav).then(ok=>speech.resolve(ok),()=>speech.resolve(false));
+    const finish=(match:boolean|string)=>{
+      if (this.ended || this.speech!==speech) return;
+      speech.matched=match===true;
+      speech.resolve(match===true);
+      if (match!==true && this.options.isolate) {
+        this.options.emit({type:'identity',data:typeof match==='string'?match:'guest'});
+        this.stop();
+      }
+    };
+    void this.options.verify(wav).then(finish,()=>finish(false));
   }
   private receive(event:any) {
     this.options.observe?.(event);
@@ -193,8 +203,10 @@ export class GeminiConversation {
       this.output=(this.output+content.outputTranscription.text).slice(0,3001);
     if(content?.inputTranscription?.text) {
       this.failures=0;
-      if(this.speech) this.speech.text=(this.speech.text+String(content.inputTranscription.text)).slice(0,4001);
-      this.options.emit({type:'caption',data:String(content.inputTranscription.text).slice(0,500)});
+      const speech=this.speech;
+      const data=String(content.inputTranscription.text);
+      if(speech) speech.text=(speech.text+data).slice(0,4001);
+      this.emitForSpeaker({type:'caption',data:data.slice(0,500)});
     }
     if(!content?.interrupted) for(const part of content?.modelTurn?.parts??[]) {
       const chunk=part.inlineData;
@@ -203,7 +215,7 @@ export class GeminiConversation {
           this.media.add('recebido');
           this.log(this.turn,'','áudio.recebido');
         }
-        this.options.emit({type:'audio',data:chunk.data});
+        this.emitForSpeaker({type:'audio',data:chunk.data});
       }
     }
     for(const id of event.toolCallCancellation?.ids??[]) {
@@ -219,6 +231,13 @@ export class GeminiConversation {
     if(event.goAway) this.retry();
   }
   private readonly cancelled=new Set<string>();
+  private emitForSpeaker(event:LiveNotice) {
+    if (!this.options.isolate) return this.options.emit(event);
+    const speech=this.speech;
+    void speech?.result.then(ok=>{
+      if (ok && !this.ended && this.speech===speech) this.options.emit(event);
+    });
+  }
   private callTag(id:string) {
     return createHash('sha256').update(id).digest('hex').slice(0,10);
   }

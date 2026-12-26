@@ -125,7 +125,23 @@ async function runSpeakerAuthTests() {
     const restarted = new SpeakerAuthEngine(tmpDir);
     const status = restarted.getVoiceStatus();
     assert(status.ownerEnrolled && status.profilesCount===1 && status.profiles[0].samplesCount===3, 'Assinatura com três amostras persiste após reinício');
+    const original = fs.readFileSync(testVoiceFilePath);
     assert((await restarted.verifySpeaker(batch[0])).verified,'Reconhece o proprietário após reinício');
+    assert(!(await restarted.enrollMultipleSamples(batch,'Outro','owner',undefined,'owner')).success,'Sem substituição do proprietário');
+    assert(!(await restarted.enrollMultipleSamples(batch,'Homônimo','guest',undefined,'outro')).success,'Sem duplicação da mesma voz');
+    assert(!(await restarted.enrollMultipleSamples([batch[0],wavImpostor,batch[1]],'Teste','guest',undefined,'novo')).success,'Troca de locutor interrompe cadastro');
+    assert(original.equals(fs.readFileSync(testVoiceFilePath)),'A assinatura original permanece idêntica');
+    const read=fs.readFileSync;
+    let reads=0;
+    try {
+      fs.readFileSync=((file:any,...args:any[])=>{
+        if(file===testVoiceFilePath && ++reads===2) throw Error('Falha de releitura simulada');
+        return (read as any)(file,...args);
+      }) as typeof read;
+      const rejected=await restarted.enrollMultipleSamples([wavImpostor,wavImpostor,wavImpostor],'Outro','guest',undefined,'teste');
+      assert(!rejected.success && reads===2,'Falha na confirmação não produz sucesso');
+    } finally { fs.readFileSync=read; }
+    assert(original.equals(fs.readFileSync(testVoiceFilePath)) && restarted.getVoiceStatus().profilesCount===1,'Releitura inválida preserva estado e arquivo anterior');
     engine.resetVoiceprints();
 
     // Cadastro do Senhor

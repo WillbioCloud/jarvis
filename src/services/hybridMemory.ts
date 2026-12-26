@@ -1,18 +1,16 @@
 import type { MemoryAtom } from './memoryCompressor';
+import { isActiveAtom } from './memoryCategories';
+import { safeAtom } from './memoryQuery';
 import { vaults, isConversationFact } from './vaults';
 
 export async function hybridMemory(facts: MemoryAtom[], query: string, lexical: MemoryAtom[]) {
   const active = vaults.active;
   const search = typeof window !== 'undefined' && window.electronAPI?.engineSearch;
+  // Live reconhece a busca lexical pela identidade da lista de resultados.
+  const visible = (a: MemoryAtom) => isActiveAtom(a) && (!a.vault_id || a.vault_id === active.vault_id) && safeAtom(a);
+  if (!lexical.every(visible)) lexical = lexical.filter(visible);
   if (!search || active === vaults.guest) return lexical;
-  const eligible = facts.filter(
-    (a) =>
-      isConversationFact(a) &&
-      a.c !== 'biometria' &&
-      a.source !== 'biometric' &&
-      (!a.vault_id || a.vault_id === active.vault_id) &&
-      (!a.expiresAt || a.expiresAt > Date.now()),
-  );
+  const eligible = facts.filter(a=>isConversationFact(a) && visible(a));
   try {
     const request = search({ vault: active.vault_id, query, rows: eligible.map((a) => ({ id: a.k, text: a.v })) });
     // Indexing may continue in the main process while a cold model loads.

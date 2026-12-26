@@ -96,30 +96,26 @@ async function runTests() {
     );
     console.log('  ✅ [PASS] Arquivo corrompido movido para quarentena sem exceção não tratada');
 
-    // Integração com MemoryCompressorService: inicialização com sementes padrão sem sobrescrever quarentena
+    // Uma quarentena não cria fatos pessoais.
     (globalThis as any).window = {
       dispatchEvent: () => {},
       electronAPI: {
-        memoryLoad: async () => corruptLoadRes,
+        memoryLoad: async () => fs.existsSync(testMemoryPath) ? loadMemoryFromDisk() : corruptLoadRes,
         memorySave: async (data: any) => saveMemoryToDisk(data),
       },
     };
 
     const compressor = new MemoryCompressorService();
-    await compressor.loadFromDiskOrMigrate();
+    await compressor.ready;
 
     const atomsAfterCleanInit = compressor.getAllAtoms();
-    assert(atomsAfterCleanInit.length >= 2, 'Iniciou com as sementes padrão limpas');
-    assert(
-      atomsAfterCleanInit.some((a) => a.k === 'tom_de_voz'),
-      'Semente padrão "tom_de_voz" presente'
-    );
+    assert.strictEqual(atomsAfterCleanInit.length,0,'Inicialização sem fatos fictícios');
 
     // Salva novo estado e verifica que o arquivo em quarentena permanece intacto (nenhum overwrite)
-    compressor.upsertAtom('novo_fato', 'Gravado após quarentena', 9, 'ferramentas');
+    assert(await compressor.upsertAtom('novo_fato', 'Gravado após quarentena', 9, 'ferramentas'));
     assert(fs.existsSync(testMemoryPath), 'Novo jarvis_memory.json recriado');
     assert(fs.existsSync(quarantineFilePath), 'Arquivo em quarentena permanece intacto (nenhum overwrite)');
-    console.log('  ✅ [PASS] Serviço reinicializado com sementes e quarentena protegida contra overwrite');
+    console.log('  ✅ [PASS] Serviço reinicializado com zero fatos e quarentena protegida contra overwrite');
 
     // 4. Save Interrompido Não Deixa Arquivo Truncado (Atomicidade e Resiliência)
     console.log('\n--- 4. Save Interrompido Não Deixa Arquivo Truncado (G1) ---');

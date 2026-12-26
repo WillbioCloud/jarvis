@@ -9,7 +9,9 @@ import { systemOneClient } from './systemOneClient';
 import { isAnyTtsSpeaking, getLastTtsEndedAt } from './ttsSink';
 
 export interface WakeWordCallbacks {
-  onWakeDetected: (commandRemainder?: string, speakerVerification?: any) => void;
+  onWakeDetected: (commandRemainder?: string, speakerVerification?: any, sample?:ArrayBuffer) => void;
+  registeringVoice?: () => boolean;
+  cancelRegistration?: () => void;
   onError?: (err: any) => void;
   interruptionTurn?: () => number | undefined;
   onCorrection?: (text:string,auth:any,turn:number) => void;
@@ -539,7 +541,7 @@ export class WakeWordService {
    * Avalia uma transcrição contra o gatilho "Jarvis" e suas variações fonéticas.
    * Etapa 14.8: Preserva 100% da frase completa (predicado + sujeito) ao enviar para o LLM.
    */
-  public evaluateWakeWord(transcript: string, speakerVerification?: any): boolean {
+  public evaluateWakeWord(transcript: string, speakerVerification?: any, sample?:ArrayBuffer): boolean {
     const { match, remainder, fullTranscript } = evaluateWakeWordMatch(transcript);
     if (match) {
       console.log(`[WakeWord] Palavra-chave detectada (${transcript.length} chars)`);
@@ -548,7 +550,7 @@ export class WakeWordService {
       if (this.callbacks?.onWakeDetected) {
         // Se há predicado além do vocativo, envia a frase completa (100% preservada); se foi só "Jarvis", envia ''
         const commandToDispatch = remainder ? fullTranscript : '';
-        this.callbacks.onWakeDetected(commandToDispatch, speakerVerification);
+        this.callbacks.onWakeDetected(commandToDispatch, speakerVerification,sample);
       }
       return true;
     }
@@ -596,15 +598,17 @@ export class WakeWordService {
   public async handleAmbientTranscript(
     transcript: string,
     speakerVerification?: any,
-    now: number = Date.now()
+    now: number = Date.now(),
+    sample?:ArrayBuffer
   ): Promise<{ isWake: boolean; ingestedPassively: boolean; isFollowUp?: boolean; conversationClosed?: boolean }> {
 
     if (isConversationClosingPhrase(transcript)) {
+      this.callbacks?.cancelRegistration?.();
       this.conversationMuted = true;
       this.closeActiveConversationWindow();
       return {isWake:false, ingestedPassively:false, conversationClosed:true};
     }
-    const isWake = this.evaluateWakeWord(transcript, speakerVerification);
+    const isWake = this.evaluateWakeWord(transcript, speakerVerification,sample);
     if (isWake) {
       this.conversationMuted = false;
       return { isWake: true, ingestedPassively: false, isFollowUp: false };
@@ -618,12 +622,16 @@ export class WakeWordService {
         return { isWake: false, ingestedPassively: false, isFollowUp: false, conversationClosed: true };
       }
 
-      if (isValidFollowUpUtterance(transcript)) {
+      const registering=this.callbacks?.registeringVoice?.();
+      // A janela de outro locutor não torna uma fala ambiente um pedido de cadastro.
+      if (!registering && speakerVerification?.ownerEnrolled && !speakerVerification.vault_id && !speakerVerification.verified)
+        return {isWake:false,ingestedPassively:false};
+      if (isValidFollowUpUtterance(transcript) || (registering && transcript.trim())) {
         const cleanFollowUp = (transcript || '').trim();
         console.log(`[WakeWord] Follow-up em conversa ativa (${cleanFollowUp.length} chars) — enviando sem exigir "Jarvis".`);
         this.openActiveConversationWindow(this.activeConversationWindowMs, now);
         if (this.callbacks?.onWakeDetected) {
-          this.callbacks.onWakeDetected(cleanFollowUp, speakerVerification);
+          this.callbacks.onWakeDetected(cleanFollowUp, speakerVerification,sample);
         }
         return { isWake: true, ingestedPassively: false, isFollowUp: true };
       }
@@ -881,7 +889,10 @@ export class WakeWordService {
       if (wavBuffer && wavBuffer.byteLength > 10000) {
         if (window.electronAPI?.transcribeAudio) {
           const tStart = performance.now();
-          const res = await window.electronAPI.transcribeAudio(wavBuffer, this.conversationMuted && correctionTurn === undefined ? 'ambient' : 'active');
+          const registration=this.callbacks?.registeringVoice?.();
+          const res = await window.electronAPI.transcribeAudio(wavBuffer,
+            !registration && this.conversationMuted && correctionTurn === undefined ? 'ambient' : 'active',
+            registration ? {id:'guest',words:[],localOnly:true} : undefined);
           if (this.isPaused || epoch !== this.captureEpoch) return;
           const elapsedMs = Math.round(performance.now() - tStart);
           const chars = res?.text ? res.text.length : 0;
@@ -904,7 +915,7 @@ export class WakeWordService {
             if (this.isInAntiEchoWindow() && !this.shouldAllowBargeIn(this._lastVolume, res.text)) {
               return;
             }
-            const outcome = await this.handleAmbientTranscript(res.text, res.speakerVerification);
+            const outcome = await this.handleAmbientTranscript(res.text,res.speakerVerification,Date.now(),wavBuffer);
             if (outcome.isWake) {
               this.pcmRingBuffers = [];
             }

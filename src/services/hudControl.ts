@@ -1,6 +1,8 @@
 import {hybridMemory} from './hybridMemory';
-import {memoryCompressor, type MemoryCategory, type MemoryAtom} from './memoryCompressor';
-import {memoryInventory, categoryLabels} from './memoryCategories';
+import {memoryCompressor} from './memoryCompressor';
+import {categoryLabels, type MemoryInventory} from './memoryCategories';
+import { fold, safeAtom, selectInventory, titleOf, type InventoryQuery } from './memoryQuery';
+export type { InventoryQuery } from './memoryQuery';
 import { vaults } from './vaults';
 import { voiceChoice } from './voiceChoice';
 
@@ -35,7 +37,6 @@ export function observeEngine(kind: keyof typeof observations, vaultId: string, 
   if (value) observations[kind] = { vaultId, value };
 }
 
-export type InventoryQuery = {category:MemoryCategory|'all'; projects:boolean; list:boolean};
 export type HudQuery =
   | {kind:'memory'; context:boolean; topic?:string;analyze?:boolean;preferences?:boolean;profile?:boolean;verify?:boolean;inventory?:InventoryQuery}
   | { kind: 'panels' | 'appearance' | 'notes' }
@@ -47,43 +48,40 @@ function engine(label: string, selected?: string, observed?: string) {
     (observed ? '. Última execução: ' + observed : '. Sem execução observada neste perfil') + '.';
 }
 
-const fold=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
 function readable(s:string){
   return !!s.trim() && !/\[\[|<action|\b(?:senha|password|segredo|credencial|api[ _-]?key|chave (?:da |de )?api|bearer|token|pin|biometria)\b|(?:nvapi-|sk-|AIza)[a-z0-9_-]{8}/i.test(s);
 }
-function readableAtom(a:MemoryAtom) {
-  return a.c!=='biometria' && a.source!=='biometric' &&
-    readable([a.k,a.title,a.v,...a.tags||[]].join(' ').replace(/_/g,' '));
-}
-
-function inventoryReport(query:InventoryQuery, vaultId:string) {
-  const {atoms,groups}=memoryInventory(memoryCompressor.getAllAtoms(),vaultId);
+export function inventoryReport(query:InventoryQuery, snapshot:MemoryInventory) {
   const {category,projects,list}=query;
-  console.info('[Memória] Contagem local · '+category+' · '+(category==='all'?atoms.length:groups.get(category)!.length));
+  if (query.unknown) return 'Não encontrei essa categoria, senhor.';
+  const {total,historical,visible,byCategory,projects:identified}=selectInventory(snapshot,query);
+  const {auditId,revision}=snapshot.version;
+  console.info('[Memória] Inventário',{perfil:auditId,revisao:revision,total,compartilhaveis:visible.length});
+  if (query.profiles) return 'Senhor, há '+total+(total===1?' perfil pessoal cadastrado':' perfis pessoais cadastrados')+
+    '. Visitante é um modo temporário e fica fora do cadastro.';
+  const number=total+(total===1?' registro':' registros');
+  if (query.both) return 'Senhor, há '+number+(total===1?' ativo':' ativos')+' e '+historical+(historical===1?' histórico.':' históricos.');
+  if (query.historical) return 'Senhor, há '+number+(total===1?' arquivado.':' arquivados.');
+  const limited=visible.length<total?' Conteúdo compartilhável em '+visible.length+'.':'';
+  if (query.title || query.id) {
+    const answer='Senhor, encontrei '+number+'.'+limited;
+    return list ? [answer,...visible.slice(0,15).map(a=>'• '+titleOf(a)+' — '+a.v.slice(0,400))].join('\n') : answer;
+  }
   if(category==='all') {
-    const counts=[...groups].map(([c,rows])=>categoryLabels[c]+' ('+rows.length+')');
-    return 'Senhor, há '+atoms.length+(atoms.length===1?' registro':' registros')+' na memória deste perfil.\n'+counts.join(', ')+'.';
+    const counts=[...byCategory].map(([c,n])=>categoryLabels[c]+' ('+n+')');
+    return 'Senhor, há '+number+' na memória deste perfil.'+limited+'\n'+counts.join(', ')+'.';
   }
-  const rows=groups.get(category)!;
-  const total=rows.length+(rows.length===1?' registro':' registros');
-  let answer='Senhor, há '+total+' na categoria '+categoryLabels[category]+'.';
-  if(!projects && !list) return answer;
-
-  // Uma anotação técnica pode estar em Projetos sem representar outro projeto.
-  const names=new Map<string,string>();
-  for(const a of rows.filter(readableAtom)) {
-    if(projects && a.source!=='project_auditor' && !/^(?:proj|projeto)_/i.test(a.k) &&
-        !/^projeto\s*:/i.test(a.title||'') && !a.tags?.includes('projeto')) continue;
-    const name=(a.title?.trim() || a.k).replace(/^projeto\s*:\s*/i,'');
-    if(name) names.set(projects ? name.toLowerCase() : a.k,name);
+  let answer='Senhor, há '+number+' na categoria '+categoryLabels[category]+'.'+limited;
+  if (projects) {
+    const n=identified.names.length;
+    answer+=' Nos registros compartilháveis, identifiquei '+n+(n===1?' projeto pelo nome.':' projetos pelos nomes.');
+    if (identified.candidates) answer+=identified.candidates===1?' Há 1 candidato apenas da auditoria.':
+      ' Há '+identified.candidates+' candidatos apenas da auditoria.';
+    answer+=' Os nomes não confirmam quantos projetos pessoais distintos existem.';
   }
-  if(projects && rows.length) {
-    const identified=names.size ? 'Identifiquei '+names.size+(names.size===1?' projeto':' projetos')+' pelo nome.' :
-      'Não encontrei nomes de projetos que pudesse confirmar.';
-    answer='Senhor, a categoria Projetos contém '+total+'. '+identified;
-  }
-  if(!list || !names.size) return answer;
-  return [answer,...[...names.values()].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true})).map(name=>'• '+name)].join('\n');
+  const names=projects ? identified.names.map(name=>name+(identified.candidateKeys.has(fold(name))?' (candidato da auditoria)':'')) : visible.map(titleOf);
+  if(!list || !names.length) return answer;
+  return [answer,...names.map(name=>'• '+name)].join('\n');
 }
 
 async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:string[]){
@@ -91,14 +89,14 @@ async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:strin
   if(profile===vaults.guest)return 'A memória pessoal não está disponível no modo visitante, senhor.';
   await memoryCompressor.ready;
   if(profile!==vaults.active || !memoryCompressor.isLoaded)return 'Não consegui conferir a memória deste perfil, senhor.';
-  if(query.inventory) return inventoryReport(query.inventory,profile.vault_id);
-  const all=memoryCompressor.getAllAtoms().filter(a=>
-    (!a.vault_id||a.vault_id===profile.vault_id)&&(!a.expiresAt||a.expiresAt>Date.now())&&
+  const snapshot=memoryCompressor.inventory();
+  if(query.inventory) return inventoryReport(query.inventory,snapshot);
+  const all=snapshot.atoms.filter(a=>
     (!query.profile || a.c==='perfil') &&
     (!query.preferences || (a.c!=='perfil' && a.c!=='relacoes')) &&
     (!query.preferences || a.type === 'behavioral' || a.k === 'lembrar_sempre_importante' ||
       fold(a.c||'')==='preferencias' || /\b(?:prefiro|prefere|gosto de|gosta de|preferencia)\b/.test(fold(a.v))) &&
-    readableAtom(a));
+    safeAtom(a));
   const words=fold(query.topic||'').split(/\s+/).filter(w=>w.length>1&&!['de','da','do','minha','meu'].includes(w));
   const matches=(s:string)=>words.every(w=>fold(s).includes(w));
   const exact=all.filter(a=>matches([a.title,a.k,a.v,a.c,...a.tags||[]].join(' '))).sort((a,b)=>b.t-a.t);
@@ -107,12 +105,8 @@ async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:strin
       window.electronAPI?.memoryReceipt?.('missing');
       return 'Não consegui confirmar esse registro na memória do perfil ativo, senhor.';
     };
-    if (profile.vault_id !== 'owner') return failure();
-    const disk = await window.electronAPI?.memoryLoad?.().catch(() => undefined);
-    if (profile !== vaults.active || !disk?.success || !Array.isArray(disk.data?.atoms)) return failure();
-    const verified = exact.filter(a => a.source === 'explicit' && disk.data.atoms.some(
-      (row: typeof a) => row.vault_id === profile.vault_id && row.k === a.k && row.v === a.v &&
-        (!row.expiresAt || row.expiresAt > Date.now())));
+    const verified=await memoryCompressor.verify(snapshot.version,exact);
+    if (!memoryCompressor.current(snapshot.version)) return '';
     if (!verified.length) return failure();
     window.electronAPI?.memoryReceipt?.('found');
     const heading = query.topic ? 'Registros encontrados no arquivo de memória, senhor.' :
@@ -122,10 +116,10 @@ async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:strin
   let facts=exact;
   if(words.length&&query.topic&&!query.preferences){
     const ranked=await hybridMemory(all,query.topic,exact);
-    if(profile!==vaults.active)return '';
+    if(!memoryCompressor.current(snapshot.version))return '';
     facts=exact.length?[...ranked.filter(x=>exact.includes(x)),...exact.filter(x=>!ranked.includes(x))]:ranked;
   }
-  console.info('[Memória] Consulta local · '+facts.length+' registros encontrados');
+  console.info('[Memória] Consulta',{perfil:snapshot.version.auditId,revisao:snapshot.version.revision,total:snapshot.total,retornados:facts.length});
   if(query.profile){
     const details = [...new Set(facts.map(a=>a.v.trim()))];
     return ['Perfil de '+profile.name,readable(profile.description)?profile.description:'',
@@ -139,9 +133,8 @@ async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:strin
   }
   const lines:string[]=[];
   if(query.analyze&&facts.length){
-    const counts=new Map<string,number>();
-    for(const a of facts){const group=a.c||'outros';counts.set(group,(counts.get(group)||0)+1);}
-    lines.push('Distribuição por categoria — '+[...counts].sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+' ('+n+')').join(', '));
+    const counts=selectInventory(snapshot,{category:'all',list:false,projects:false}).byCategory;
+    lines.push('Distribuição por categoria — '+[...counts].filter(([,n])=>n).map(([k,n])=>k+' ('+n+')').join(', '));
     const related=[...new Set(facts.flatMap(a=>a.tags||[]))].filter(tag=>facts.filter(a=>a.tags?.includes(tag)).length>1);
     if(related.length)lines.push('Temas compartilhados — '+related.slice(0,8).join(', '));
   }
@@ -153,8 +146,10 @@ async function memoryReport(query:Extract<HudQuery,{kind:'memory'}>,recent:strin
     const notes=(profile.orbDecisions||[]).filter(n=>readable(n.text)&&matches(n.text)).slice(-3);
     if(notes.length)lines.push('Decisões recentes — '+notes.map(n=>n.text.slice(0,180)).join(' · '));
   }
-  if(facts.length){
-    lines.push('Grafo do perfil ativo — '+facts.length+(facts.length===1?' registro':' registros')+(facts.length>15?' (15 mais recentes)':''));
+  if(facts.length || (!words.length && snapshot.total)){
+    const total=words.length?facts.length:snapshot.total;
+    lines.push('Grafo do perfil ativo — '+total+(total===1?' registro':' registros')+
+      (facts.length<total?' ('+facts.length+' compartilháveis)':'')+(facts.length>15?' (15 mais recentes)':''));
     const labels=new Map(all.map(a=>[a.k,a.title||a.k.replace(/_/g,' ')]));
     for(const a of facts.slice(0,15)){
       const parent=a.parentKey&&labels.get(a.parentKey);

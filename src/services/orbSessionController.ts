@@ -288,6 +288,17 @@ export class OrbSessionController {
     const off=api.onGeminiEvent!((session,event)=>{
       if(session!==id || !current()) return;
       switch(event.type) {
+        case 'identity': {
+          const next=vaults.items.find(v=>v.vault_id===event.data)??vaults.guest;
+          finish('Identidade alterada. A sessão anterior foi encerrada.');
+          jarvisStreamService.activateVault(next,'Voz');
+          if (next===vaults.guest) {
+            void jarvisStreamService.processSpeakerOnboardingTurn('Jarvis',undefined,
+              {verified:false,speaker:'Desconhecido',ownerEnrolled:true},{direct:true,speak:false});
+            this.setTemporaryHint('Visitante · Como se chama? Ative o microfone e diga o nome ou cancele.',10000);
+          }
+          break;
+        }
         case 'ready': connected=true; listen(); break;
         case 'reconnecting':
           connected=false; stopAudio(); segment++;
@@ -323,7 +334,7 @@ export class OrbSessionController {
     });
     const memoryOff=api.onLiveMemory?.(async(session,goal)=>{
       if(session!==id || !current() || !connected) return;
-      const result=await liveMemory(profile,goal);
+      const result=await liveMemory(profile,goal,true);
       return current() && connected ? result : undefined;
     });
     const approvalOff=api.onDesktopApproval?.(card=>{
@@ -413,14 +424,15 @@ export class OrbSessionController {
           if(this.isGenValid(myGen)) this.stopSession();
           return false;
         }
-        if(settings?.geminiLive) return this.startGemini(myGen,profile);
+        if(settings?.geminiLive && profile!=='guest') return this.startGemini(myGen,profile);
       }
       let streamingStt = false;
       let previewTimer: ReturnType<typeof setTimeout> | undefined;
       const unsubscribe = vaults.subscribe(() => {
         if (!this.isGenValid(myGen) || profile === vaults.active.vault_id) return;
         this.speechEpoch++;
-        if (streamingStt) this.stopSession();
+        this.previewId=undefined;
+        if (streamingStt && (this.streamId || vaults.source!=='Voz')) this.stopSession();
         else profile = vaults.active.vault_id;
       });
       const unlisten = api?.onOrbSttPreview?.((id,text) => {
@@ -477,7 +489,7 @@ export class OrbSessionController {
           if (api?.orbSttPcm && !this.streamId && !this.streamService.awaitingDesktopApproval) {
             void api.voicePreferences?.().then(settings => {
               if (epoch !== this.speechEpoch || !this.isGenValid(myGen)) return;
-              streamingStt = !!settings.streamingStt && !settings.live;
+              streamingStt = !!settings.streamingStt && !settings.live && !jarvisStreamService.getPendingSpeakerOnboarding();
               if (!streamingStt || this.streamService.awaitingDesktopApproval) return;
               this.previewId = this.streamId = id;
               first = true;

@@ -8,6 +8,33 @@ import {LiveCoordinator,type Reply,type TaskContext} from '../../electron/engine
 import {OrbDiagnostics} from '../../electron/engines/orbDiagnostics';
 import { GeminiConversation, type LiveNotice, type DesktopResult } from '../../electron/engines/geminiConversation';
 
+test('isolamento Live encerra a sessão anterior sem devolver áudio nem memória após troca',async()=>{
+  for (const match of [false,'outro']) {
+    const notices:LiveNotice[]=[];
+    const socket=Object.assign(new EventEmitter(),{readyState:1,send:()=>{},close:()=>socket.emit('close',1000)});
+    let reads=0;
+    const session=new GeminiConversation({
+      key:'fake',open:()=>socket as unknown as WebSocket,isolate:true,verify:async()=>match,
+      vocabulary:async()=>'',emit:e=>notices.push(e),execute:async()=> 'failed',
+      memory:async()=>{reads++;return undefined;},
+    });
+    const emit=(event:any)=>socket.emit('message',JSON.stringify(event));
+    await session.start();
+    socket.emit('open');
+    emit({setupComplete:{}});
+    session.beginSpeech();
+    emit({serverContent:{inputTranscription:{text:'Consulte a memória'},
+      modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm',data:'AA=='}}]}}});
+    emit({toolCall:{functionCalls:[{id:'q',name:'consultar_memoria',args:{pedido:'Consulte a memória'}}]}});
+    session.endSpeech(new ArrayBuffer(32044));
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(reads,0);
+    assert(!notices.some(n=>n.type==='audio' || n.type==='caption'));
+    assert(notices.some(n=>n.type==='identity' && n.data===(match || 'guest')));
+    assert.equal(notices.at(-1)?.type,'closed');
+  }
+});
+
 test('Gemini Live · espera do agente não expira como silêncio, ociosidade volta após resposta',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const socket=Object.assign(new EventEmitter(),{readyState:1,send:()=>{},close:()=>socket.emit('close',1000)});
@@ -58,10 +85,14 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
     const emit=(event:any)=>socket.emit('message',JSON.stringify(event));
     let calls=0;
     const session=new GeminiConversation({
-      key:'key-internal',diagnostics,open:()=>socket as unknown as WebSocket,
+      key:'key-internal',diagnostics,isolate:true,open:()=>socket as unknown as WebSocket,
       vocabulary:async()=>'',verify:async()=>true,emit:event=>notices.push(event),
       canObserve:()=>true,memory:async goal=>queryLiveAtoms([
         {k:'cafe',v:'Prefere café',w:3,t:1,c:'preferencias'},
+        {k:'bio',v:'MARCADOR_BIO_PRIVADO',c:'biometria',w:8,t:1,source:'biometric'},
+        {k:'proj_a',title:'Projeto: Órbita',c:'projetos',v:'Primeira pista',source:'project_auditor',w:4,t:1},
+        {k:'proj_b',title:'orbita',c:'projetos',v:'Segunda pista',source:'project_auditor',w:4,t:1},
+        {k:'stack',title:'Stack',c:'projetos',v:'Tecnologias',w:4,t:1},
         {k:'secret',v:'senha falsa 123456',w:10,t:1,c:'comportamento'},
         {k:'lembrar_sempre_importante',title:'Início de sessão',c:'comportamento',
           v:'Resumo reservado à abertura.',pinned:true,w:10,t:1},
@@ -102,7 +133,8 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
     const memory=await turn('c','consultar_memoria','Como gosto de café?');
     assert.equal(memory.memoria.registros[0].conteudo,'Prefere café');
     const first=await turn('m1','consultar_memoria','Liste os comportamentos');
-    assert.equal(first.memoria.total,4);
+    assert.equal(first.memoria.total,5);
+    assert.equal(first.memoria.compartilhaveis,4);
     assert.equal(first.memoria.registros.length,3);
     assert.equal(first.memoria.proximaPagina,2);
     const second=await turn('m2','consultar_memoria','Próxima página');
@@ -122,6 +154,16 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
     assert.equal(count.memoria.compartilhaveis,4);
     assert.deepEqual(count.memoria.registros,[]);
     assert.equal(count.verificado,true);
+    const profiles=await turn('m6','consultar_memoria','Quantos perfis cadastrados?');
+    assert.equal(profiles.memoria.metrica,'perfis_cadastrados');
+    assert.equal(profiles.memoria.total,1);
+    assert.doesNotMatch(JSON.stringify(profiles),/profileTag|vault_id|diskRevision/);
+    const projects=await turn('m7','consultar_memoria','Quantos projetos tenho na memória?');
+    assert.equal(projects.memoria.metrica,'projetos_identificados');
+    assert.equal(projects.memoria.total,3);
+    assert.equal(projects.memoria.projetosIdentificados,1);
+    assert.equal(projects.memoria.candidatosAuditoria,1);
+    assert.doesNotMatch(JSON.stringify(projects),/Órbita|Primeira pista|Segunda pista/);
     assert.doesNotMatch(JSON.stringify(frames),/123456|lembrar_sempre_importante/);
     assert.match(lines.join(''),/consulta de memória.*elegiveis.*retornados.*metodo.*ids.*ms/);
     assert.doesNotMatch(lines.join(''),/Resumo reservado|Prefere café|lembrar_sempre_importante/);
@@ -143,6 +185,7 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
     for(const marker of ['Descreva a tela','provedor modelo','Painel aberto','áudio.agendado','fim verified','fim denied','sessão encerrada'])
       assert(log.includes(marker),marker);
     assert.doesNotMatch(log,/ultrassecreto|123456|key-internal|frase sem diagnóstico|inlineData|audio\/pcm|senha arbitrária/);
+    assert.doesNotMatch(log+JSON.stringify(frames),/MARCADOR_BIO_PRIVADO|centroid|samplesCount|voiceHint|lastScore/);
     lines.length=0;
   }
 });

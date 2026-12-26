@@ -7,8 +7,8 @@
  * 3) save_note usando lastContent apenas se vazio + intenção; aceitando notas curtas sem sobrescrever.
  * 4) workingMemory removendo toolPrefixMessage; teto 3000 chars; regex sem "isso"/"lembr" soltos.
  * 5) memoryCompressor: heurísticas source:heuristic, pinned:false, w<=7, TTL; negações ignoradas;
- *    dedupe na mesma source >=0.8; nunca sobrescreve pinned; teto 80 fixados.
- * 6) Refatoração do H6 com 40 fatos DISTINTOS provando evicção e sobrevivência de fixados.
+ *    protege fixados e preserva chaves diferentes.
+ * 6) Retenção de todos os fixados e voláteis.
  * 7) Gemini effectiveGeminiTokens >= 2048.
  * 8) list_directory e open_folder protegidos por isPathAllowed; launch_app validando pid com spawn mockado.
  */
@@ -157,9 +157,9 @@ async function runTestSuite() {
   assert(workingMemory.hasSaveIntent('isso é interessante') === false, 'NÃO detecta falso positivo em "isso é interessante"');
 
   // =========================================================================
-  // 5) memoryCompressor: heurísticas, negações, TTL, dedupe e teto
+  // 5) memoryCompressor: heurísticas, negações, TTL, retenção
   // =========================================================================
-  console.log('\n--- 5) memoryCompressor heurísticas, negações, dedupe e limites ---');
+  console.log('\n--- 5) memoryCompressor heurísticas, negações, retenção ---');
 
   memoryCompressor.clearAll();
 
@@ -180,7 +180,7 @@ async function runTestSuite() {
     assert(typeof heuristicAtom.expiresAt === 'number' && heuristicAtom.expiresAt > Date.now(), 'Heurística possui TTL / expiresAt definido');
   }
 
-  // Deduplicação: só deduplica na MESMA source com similaridade >= 0.8
+  // Proteção de fixados
   memoryCompressor.upsertAtom(
     'stack_core_exp',
     'Usuário programa em TypeScript e Node.js diariamente',
@@ -206,7 +206,7 @@ async function runTestSuite() {
   assert(!!expAtom, 'Átomo explícito preservado');
   assert(expAtom?.pinned === true && expAtom?.source === 'explicit' && expAtom?.w === 10, 'Heurístico NÃO sobrescreve nem degrada explícito fixado');
 
-  // Dois heurísticos muito similares da MESMA source se deduplicam
+  // O mesmo texto pode ocorrer sob chaves diferentes.
   const countBeforeDupHeu = memoryCompressor.store.atoms.length;
   memoryCompressor.upsertAtom(
     'heu_backend_alpha',
@@ -230,9 +230,9 @@ async function runTestSuite() {
     { pinned: false, source: 'heuristic' }
   );
   const countAfterSecondHeu = memoryCompressor.store.atoms.length;
-  assert(countAfterSecondHeu === countAfterFirstHeu, 'Deduplicação unificou heurísticos idênticos da mesma source');
+  assert(countAfterSecondHeu === countAfterFirstHeu + 1, 'Chaves distintas preservadas');
 
-  // Teto de 80 fixados
+  // Mais de 80 fixados
   memoryCompressor.clearAll();
   for (let i = 0; i < 85; i++) {
     memoryCompressor.upsertAtom(
@@ -246,7 +246,7 @@ async function runTestSuite() {
     );
   }
   const pinnedCount = memoryCompressor.store.atoms.filter((a) => a.pinned || a.source === 'explicit').length;
-  assert(pinnedCount <= 80, `Teto de 80 fixados respeitado rigorosamente (atual: ${pinnedCount})`);
+  assert(pinnedCount === 85, 'Todos os 85 fixados foram mantidos');
 
   // =========================================================================
   // 6) H6 REFEITO COM 40 FATOS DISTINTOS E SOBREVIVÊNCIA DE FIXADOS
@@ -331,7 +331,7 @@ async function runTestSuite() {
     );
   }
 
-  // Inserir mais 10 heurísticas para ultrapassar o teto total de 50 átomos e forçar evicção
+  // Adiciona mais dez registros com textos semelhantes.
   for (let i = 40; i < 50; i++) {
     memoryCompressor.upsertAtom(
       `distinct_topic_${i + 1}`,
@@ -344,12 +344,11 @@ async function runTestSuite() {
     );
   }
 
-  // Verificar que a evicção limitou o total a <= 50
-  assert(memoryCompressor.store.atoms.length <= 50, `Capacidade máxima respeitada após evicção (total: ${memoryCompressor.store.atoms.length} <= 50)`);
+  assert(memoryCompressor.store.atoms.length === 55, '5 fixados e 50 voláteis preservados');
 
   // Verificar que TODOS os 5 fatos explícitos e fixados sobreviveram intactos
   const survivingExplicit = memoryCompressor.store.atoms.filter((a) => a.pinned && a.source === 'explicit');
-  assert(survivingExplicit.length === 5, `Todos os 5 fatos explícitos/fixados sobreviveram à evicção (${survivingExplicit.length}/5)`);
+  assert(survivingExplicit.length === 5, `Todos os 5 fatos explícitos/fixados foram preservados (${survivingExplicit.length}/5)`);
 
   for (const exp of explicitFacts) {
     const exists = memoryCompressor.store.atoms.find((a) => a.k === exp.k);

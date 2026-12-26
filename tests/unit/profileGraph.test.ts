@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {computeStaticNeuralLayout,CATEGORY_CONFIG} from '../../src/components/neuralGraphLayout';
 import {categories,organizeAtom} from '../../src/services/memoryCategories';
 import type {MemoryAtom} from '../../src/services/memoryCompressor';
-import {recognizedProfile,vaults} from '../../src/services/vaults';
 
 const make=(k:string,v:string,c='sistema'):MemoryAtom=>({k,v,t:1,w:8,c:c as MemoryAtom['c'],vault_id:'owner'});
 const records=[
@@ -41,6 +40,12 @@ for(const a of records){
   assert.equal(a.v,migrated.v);
   assert.deepEqual(organizeAtom({...migrated}),migrated);
 }
+async function identity() {
+const db=new Map<string,string>();
+Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+  getItem:(k:string)=>db.get(k)??null, setItem:(k:string,v:string)=>db.set(k,v),
+}});
+const {recognizedProfile,vaults}=await import('../../src/services/vaults');
 const second=vaults.create('Teste','','family_test');
 assert.equal(recognizedProfile({vault_id:'owner',role:'owner',verified:true}),vaults.items[0]);
 assert.equal(recognizedProfile({vault_id:'owner',role:'owner',verified:false}),undefined);
@@ -49,3 +54,5 @@ assert.equal(recognizedProfile({vault_id:'family_test',role:'family',verified:fa
 assert.equal(recognizedProfile({vault_id:'missing',role:'guest',verified:false}),undefined);
 assert.equal(recognizedProfile({vault_id:'family_test',role:'unknown',verified:false}),undefined);
 console.log('Grafo, classificação, integridade e associação por perfil OK');
+}
+void identity();

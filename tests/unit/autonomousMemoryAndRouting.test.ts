@@ -54,8 +54,8 @@ async function runTests() {
   assert.equal(voiceDecision.recommendedMaxTokens, 1024);
   console.log('  ✅ [PASS] Perfil fast_voice_chat roteado para nvidia/nemotron-3.5-lightning-30b-a3b (fallback 120B VL)');
 
-  // --- 2. Espelhamento da Biometria Vocal no Grafo Cognitivo (Pilar 2) ---
-  console.log('\n--- 2. Espelhamento Automático da Biometria Vocal no Grafo ---');
+  // O cadastro de voz não insere fatos na memória pessoal.
+  const beforeVoice=memoryCompressor.getAllAtoms();
   memoryCompressor.syncBiometricProfileAtom({
     enrolled: true,
     speaker: 'Senhor',
@@ -64,14 +64,7 @@ async function runTests() {
     engine: 'ECAPA-TDNN',
   });
 
-  const bioAtom = memoryCompressor.getAllAtoms().find((a) => a.k === 'bio_perfil_vocal_senhor');
-  assert(bioAtom, 'Átomo bio_perfil_vocal_senhor deve ser criado');
-  assert.equal(bioAtom.c, 'biometria', 'Categoria deve ser biometria');
-  assert.equal(bioAtom.pinned, true, 'Perfil biométrico deve ser fixado (pinned: true)');
-  assert.equal(bioAtom.source, 'biometric', 'Origem deve ser biometric');
-  assert(bioAtom.hierarchyPath && bioAtom.hierarchyPath.length === 3, 'Deve conter hierarchyPath multi-nível');
-  assert.deepEqual(bioAtom.hierarchyPath, ['Senhor', 'Biometria', 'Voz Autorizada']);
-  console.log('  ✅ [PASS] Perfil biométrico sincronizado com hierarchyPath e pinned: true');
+  assert.deepEqual(memoryCompressor.getAllAtoms(),beforeVoice);
 
   // --- 3. Extrator Cognitivo Autônomo (Pilar 2 & 3) ---
   console.log('\n--- 3. Extrator Cognitivo Autônomo de Conversa ---');
@@ -165,41 +158,9 @@ async function runTests() {
   assert.equal(extracted.cleanText.trim(), '', 'cleanText deve ser vazio quando só houver tag tool');
   console.log('  ✅ [PASS] extractActionTags processa <tool name="verify_voice_status"> e limpa o texto');
 
-  // 5.3 Higienização de speaker em syncBiometricProfileAtom
-  memoryCompressor.deleteAtom('bio_perfil_vocal_senhor');
-  memoryCompressor.syncBiometricProfileAtom({
-    enrolled: false,
-    speaker: 'Não cadastrado',
-  });
-  const uncalibratedAtom = memoryCompressor.getAllAtoms().find((a) => a.k === 'bio_perfil_vocal_senhor');
-  assert(uncalibratedAtom, 'bio_perfil_vocal_senhor deve existir');
-  assert(
-    !uncalibratedAtom.v.includes('Não cadastrado ainda não cadastrado'),
-    'Não deve gerar frase redundante "Não cadastrado ainda não cadastrado"'
-  );
-  assert(
-    uncalibratedAtom.v.includes('Perfil vocal do Senhor ainda não calibrado'),
-    'Deve higienizar para "Perfil vocal do Senhor ainda não calibrado"'
-  );
-
-  // Não deve sobrescrever perfil já calibrado de volta para não calibrado
-  memoryCompressor.syncBiometricProfileAtom({
-    enrolled: true,
-    speaker: 'Senhor',
-    score: 0.98,
-    samplesCount: 5,
-    engine: 'ECAPA-TDNN',
-  });
-  const calibratedBefore = memoryCompressor.getAllAtoms().find((a) => a.k === 'bio_perfil_vocal_senhor')!.v;
-  assert(calibratedBefore.includes('Perfil vocal cadastrado'), 'Deve estar cadastrado');
-
-  memoryCompressor.syncBiometricProfileAtom({
-    enrolled: false,
-    speaker: 'Desconhecido',
-  });
-  const calibratedAfter = memoryCompressor.getAllAtoms().find((a) => a.k === 'bio_perfil_vocal_senhor')!.v;
-  assert.equal(calibratedAfter, calibratedBefore, 'Perfil já calibrado NÃO deve ser revertido para descalibrado');
-  console.log('  ✅ [PASS] syncBiometricProfileAtom higieniza speaker e protege perfil calibrado contra reversão');
+  const beforeStatus=memoryCompressor.getStore();
+  memoryCompressor.syncBiometricProfileAtom({enrolled:false,speaker:'Desconhecido'});
+  assert.deepEqual(memoryCompressor.getStore(),beforeStatus);
 
   // 5.4 detectLocalToolIntent para comandos de biometria vocal e fechamento de imagem
   const statusIntent1 = await jarvisStreamService.detectLocalToolIntent('Verifica se minha voz está guardada na memória do JARVIS.');

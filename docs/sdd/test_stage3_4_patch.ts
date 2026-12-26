@@ -6,8 +6,7 @@
  *    no bloco conciso, se search_result, NÃO instruir useLastContent:true.
  *    Fluxo: "pesquise receita de bolo" -> "gostei, vou fazer sábado" injeta conteúdo e instrui compor Markdown.
  * 2) launch_app: apps testados no Windows real.
- * 3) memoryCompressor: MAX_TOTAL = 80 fixados + 40 voláteis; dedupe por similaridade só entre heurísticos.
- *    Teste do teto com 85 fatos distintos.
+ * 3) memoryCompressor: retenção de chaves distintas e mais de 80 fixados.
  * 4) Testes corrigidos (gemini_live, TTS chunks, etc).
  */
 
@@ -151,7 +150,7 @@ Bata tudo no liquidificador por 3 minutos e asse por 40 min em forno médio.`;
   // Restaura spawn original
   setSpawnImplForTesting(undefined);
 
-  console.log('\n--- 3) memoryCompressor: limites 80 fixados + 40 voláteis e dedupe restrito ---');
+  console.log('\n--- 3) memoryCompressor: retenção de fixados e voláteis ---');
   const { memoryCompressor } = await import('../../src/services/memoryCompressor');
   memoryCompressor.clearAll();
 
@@ -172,7 +171,7 @@ Bata tudo no liquidificador por 3 minutos e asse por 40 min em forno médio.`;
     assert.ok(exp2, 'Segundo explícito deve existir sem ser dedupicado');
   });
 
-  test('Dedupe por similaridade funciona entre heurísticos da mesma categoria', () => {
+  test('Heurísticos semelhantes com chaves distintas coexistem', () => {
     memoryCompressor.upsertAtom('heu_stack_vue1', 'Desenvolvendo frontend com Vue e Vite', 7, 'projetos', 'Vue 1', undefined, {
       pinned: false,
       source: 'heuristic',
@@ -183,10 +182,10 @@ Bata tudo no liquidificador por 3 minutos e asse por 40 min em forno médio.`;
     });
 
     const vues = memoryCompressor.store.atoms.filter((a) => a.v.includes('Vue e Vite'));
-    assert.strictEqual(vues.length, 1, 'Heurísticos muito similares devem ser dedupicados para 1 único átomo');
+    assert.strictEqual(vues.length, 2, 'As duas chaves devem existir');
   });
 
-  test('Teto de 80 fixados com 85 fatos realmente distintos', () => {
+  test('Retenção de 85 fixados distintos', () => {
     memoryCompressor.clearAll();
 
     // 85 tópicos totalmente distintos para garantir chaves e vocabulários distintos
@@ -221,7 +220,7 @@ Bata tudo no liquidificador por 3 minutos e asse por 40 min em forno médio.`;
     }
 
     const pinnedCount = memoryCompressor.store.atoms.filter((a) => a.pinned || a.source === 'explicit').length;
-    assert.strictEqual(pinnedCount, 80, `Teto de fixados deve ser estritamente 80 (atual: ${pinnedCount})`);
+    assert.strictEqual(pinnedCount, 85);
   });
 
   test('Voláteis ainda entram e coexistem quando há 55 fixados', () => {

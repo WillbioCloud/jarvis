@@ -472,13 +472,16 @@ async function runTests() {
   vaults.active.description='Trabalho com ilustração.';
   const stamp=Date.now();
   const item={k:'projeto',title:'Ilustração',v:'Pintura com aquarela',t:stamp,w:5,vault_id:'owner'};
-  memoryCompressor.store={atoms:[item,
+  const initialLoad=api.memoryLoad;
+  api.memoryLoad=async()=>({success:true,data:{atoms:[item,
     {...item,k:'tinta',title:'Cor',parentKey:'projeto',v:'Azul ultramarino',tags:['papel']},
     {...item,k:'secret',v:'Senha: NUNCA'},
     {...item,k:'exp',v:'NUNCA',expiresAt:stamp-1},
     {...item,k:'biometria',v:'NUNCA',c:'biometria'},
     {...item,k:'another',v:'NUNCA',vault_id:'guest'},
-  ],episodicDigest:[]};
+  ],episodicDigest:[]}});
+  await memoryCompressor.loadFromDiskOrMigrate();
+  api.memoryLoad=initialLoad;
   try {
     for(const prompt of ['O que tem na memória de contexto?','Jarvis, me diga o que você tem na sua memória de contexto.', 'Leia o grafo da memória', 'O que está salvo na memória?']){
       const report=await askHud(prompt);
@@ -528,7 +531,9 @@ async function runTests() {
       assert.ok(!memoryCompressor.store.atoms.some((a:any)=>a.v.includes('gosto de')));
     } finally {Object.assign(api,original);}
   } finally {
-    memoryCompressor.store=previousStore;
+    api.memoryLoad=async()=>({success:true,data:previousStore});
+    await memoryCompressor.loadFromDiskOrMigrate();
+    api.memoryLoad=initialLoad;
     vaults.active.description=savedDescription;
   }
   assert.deepEqual(directDesktop('abre o Bloco de Notas do Windows'), {kind:'launch_app', appName:'Bloco de Notas do Windows'});

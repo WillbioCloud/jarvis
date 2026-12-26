@@ -1,7 +1,7 @@
 import type { ChatHistorySearchResult } from './chatHistoryService';
 
 import type { HudPanel, HudQuery, InventoryQuery } from './hudControl';
-import { categories } from './memoryCategories';
+import { inspectInventory, parseMemoryQuery } from './memoryQuery';
 import { parseOrbNote } from './orbMemory';
 
 export type HudChatIntent =
@@ -84,35 +84,6 @@ export function evaluateChatDestination(
   return { ambiguous: false };
 }
 
-// Só aceitar pedidos de inventário sem filtros ou ações adicionais. Uma pasta,
-// a tela ou um critério como "em andamento" exigem uma consulta diferente.
-function inspectInventory(spoken:string):InventoryQuery|undefined {
-  const counting = /\b(?:quant[oa]s|quantidade|total|numero|contagem|cont[ae]r?|recont[ae])\b/g;
-  const listing = /\b(?:quais|nomes?|list[ae]r?|mostr[ae]|enumere|cite)\b/g;
-  const count = !!spoken.match(counting);
-  const list = !!spoken.match(listing);
-  if (!count && !list) return;
-  const scoped = /\b(?:memorias?|grafo|categoria|categorias|atomos)\b/.test(spoken);
-  const words = new Set(spoken.split(' '));
-  const category = categories.find(c=>words.has(c));
-  if (!count && category!=='projetos') return;
-  const all = /\b(?:cada categoria|por categoria|todas as categorias)\b/.test(spoken);
-  if (!category && !all && !(scoped && count && /\b(?:atomos|registros|memorias|nos)\b/.test(spoken))) return;
-  if (!scoped && category!=='projetos') return;
-  if (!scoped && !/\b(?:meus|tenho|temos|salvos|registrados|cadastrados|guardados)\b/.test(spoken)) return;
-  const rest = spoken
-    .replace(/\b(?:com base|basead[oa]|de acordo com|a partir|de novo|mais uma vez|de contexto|de longo prazo|do usuario|perfil ativo)\b/g,' ')
-    .replace(/\b(?:analis[ae]|consult[ae]|verifique|confira|leia|veja|olhe|procure|busque|segundo|usando|considerando|diga|diz|dizer|fal[ae]|informe|quero saber|quero ver|qual)\b/g,' ')
-    .replace(counting,' ').replace(listing,' ')
-    .replace(/\b(?:ha|existem|tem|temos|tenho|constam|sao|estao|salv[oa]s?|registrad[oa]s?|cadastrad[oa]s?|guardad[oa]s?|armazenad[oa]s?|atualmente|ao todo|ai|novamente)\b/g,' ')
-    .replace(/\b(?:memorias?|grafo|categorias?|atomos|registros|itens|elementos|nos|contextual|cada|tod[oa]s|por|sobre)\b/g,' ')
-    .replace(/\b(?:eu|voce|me|meus?|minhas?|suas?|seus?|d?el[ae]s|que|e|[dn]?[oa]s?|em|de)\b/g,' ')
-    .trim();
-  if (rest !== (category || '')) return;
-  const projects = category==='projetos' && !/\b(?:atomos|registros|categoria|itens|elementos|nos)\b/.test(spoken);
-  return {category:category || 'all',projects,list};
-}
-
 export function inventoryFollowUp(raw:string, previous:InventoryQuery):HudChatIntent|null {
   const text=normalizeAccents(raw).replace(/[,;:.!?]+/g,' ').replace(/\s+/g,' ').trim()
     .replace(/^(?:(?:jarvis|por favor|agora|e|entao|me) )+/,'').replace(/ por favor$/,'');
@@ -134,6 +105,12 @@ function inspectMemory(q:string):HudQuery|undefined{
     .replace(/\b(memorias?|grafo) (?:do (?:meu )?perfil(?: ativo)?|do jarvis)(?= sobre |$)/,'$1');
   // A segunda oração pode especificar o resultado da leitura, sem ser uma nova ação.
   const spoken = read.replace(/[,;:.!?]+/g,' ').replace(/\s+/g,' ').trim();
+  const ref=parseMemoryQuery(read);
+  if ((ref.title || ref.id) && !/\b(?:abra|grave|salve|adicione|apague|remova|edite|exclua|altere|nota|notas|arquivo|pasta)\b/.test(spoken)
+      && (/\b(?:memoria|grafo|atomo|registro|categoria)\b/.test(spoken) || /^(?:titulo|id)\b/.test(spoken))) {
+    return {kind:'memory',context:false,inventory:{category:ref.category??'all',projects:false,
+      list:!ref.count,title:ref.title,id:ref.id,unknown:ref.unknown}};
+  }
   const inventory = inspectInventory(spoken);
   if (inventory) return {kind:'memory',context:false,inventory};
   const scopeMentioned = /\b(?:memorias?|grafo)\b/.test(spoken) &&

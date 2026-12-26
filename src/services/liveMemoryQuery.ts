@@ -1,88 +1,47 @@
 import { pageSize, shareable, type MemoryLookup, type MemoryPage } from '../../electron/engines/liveMemory';
-import { behavioralPreference, categories, categoryLabels, memoryInventory } from './memoryCategories';
-import type { MemoryAtom, MemoryCategory } from './memoryCompressor';
+import { behavioralPreference, categories, categoryLabels, memoryInventory, type MemoryInventory } from './memoryCategories';
+import type { MemoryAtom } from './memoryCompressor';
+import { addressWords, fold, parseMemoryQuery, selectInventory, styleWords, titleKey, titleOf } from './memoryQuery';
 import { rank } from './vaults';
 import { hybridMemory } from './hybridMemory';
 
-const fold=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
-  .replace(/[^a-z0-9]+/g,' ').trim();
-const titleOf=(a:MemoryAtom)=>a.title || a.k.replace(/_/g,' ');
-const titleKey=(s:string)=>fold(s).replace(/\bd[oa]s?\b/g,'de');
-const aliases=new Map<string,MemoryCategory>();
-for(const c of categories) {
-  const word=fold(c);
-  aliases.set(word,c);
-  if(!word.endsWith('s')) aliases.set(word.endsWith('l') ? word.slice(0,-1)+'is' : word+'s',c);
-  aliases.set(word.replace(/oes$/,'ao').replace(/s$/,''),c);
-  aliases.set(fold(categoryLabels[c]),c);
-}
-aliases.set('comportamental','comportamento');
-aliases.set('comportamentais','comportamento');
-const categoryWords=[...aliases.keys()].sort((a,b)=>b.length-a.length).join('|');
-const categoryPattern=new RegExp('\\b('+categoryWords+')\\b');
-const explicitCategory=new RegExp('^('+categoryWords+')\\b');
-const addressWords=/\b(?:tratamento|me (?:cham|trat)\w*|se dirigir a mim|chamad[oa]|se referir a mim)\b/;
-const styleWords=/\b(?:tratamento|formalidade|tom de voz|me (?:cham|trat)\w*|se dirigir a mim|falar comigo|estilo de (?:resposta|conversa)|preferencias? de (?:conversa|comunicacao))\b/;
 const byPriority=(a:MemoryAtom,b:MemoryAtom)=>Number(!!b.pinned)-Number(!!a.pinned)||b.w-a.w||b.t-a.t||a.k.localeCompare(b.k);
 
-function parse(query:string) {
-  const text=fold(query);
-  const page=text.match(/\bpagina (?:numero )?(\d+|um|uma|dois|duas|tres)\b/)?.[1];
-  const pagina=page ? Number(page)||({um:1,uma:1,dois:2,duas:2,tres:3} as Record<string,number>)[page]||1 : 1;
-  const q=text.replace(/\bpagina (?:numero )?\w+\b/g,'').replace(/ por favor$/,'').trim();
-  const named=q.match(/\b(?:titulo(?: exato)?|intitulad[oa]|chamad[oa]) (.+?)(?= (?:e |da |na |em |de |a )*categoria\b|$)/);
-  const title=named?.[1];
-  const scope=named ? q.replace(named[0],'') : q;
-  const explicit=scope.match(/\bcategoria(?: de| do| da)? (.+)/);
-  const category=explicit ? aliases.get(explicit[1].match(explicitCategory)?.[1]||'') :
-    aliases.get(scope.match(categoryPattern)?.[1]||'');
-  const grouped=/\b(?:por categoria|cada categoria|todas as categorias)\b/.test(scope);
-  const inventory=grouped||/\binventario\b/.test(scope);
-  const count=/\b(?:quant[oa]s?|contagem|quantidade|total|numero de|conte|contar)\b/.test(scope);
-  const style=!title && (styleWords.test(q)||addressWords.test(q));
-  return {q,pagina,title,category,unknown:!!explicit&&!category&&!grouped,inventory,count,style};
-}
-
-function safeAtom(a:MemoryAtom) {
-  const metadata=[a.k,...a.tags||[]].join(' ');
-  return titleOf(a).length<=120 && shareable(a.v) && shareable(titleOf(a)) &&
-    !/(?:^|\s)(?:sk-|gsk_|ghp_|nvapi-|ci_live_|AIza)/i.test(metadata) &&
-    shareable(metadata.replace(/[_-]/g,' ').replace(/\d+/g,' '));
-}
-
-function projectCount(rows:MemoryAtom[]) {
-  // Match the HUD's distinction between project names and supporting notes.
-  return new Set(rows.filter(a=>a.source==='project_auditor'||/^(?:proj|projeto)_/i.test(a.k)||
-    /^projeto\s*:/i.test(a.title||'')||a.tags?.includes('projeto'))
-    .map(a=>titleOf(a).trim().replace(/^projeto\s*:\s*/i,'').toLowerCase()).filter(Boolean)).size;
-}
-
-export async function queryLiveAtoms(source:MemoryAtom[],profile:string,query:string,
+export async function queryLiveAtoms(source:MemoryAtom[]|MemoryInventory,profile:string,query:string,
   greeting:(a:MemoryAtom)=>boolean, preference:(a:MemoryAtom)=>boolean, persona:string):Promise<MemoryLookup> {
-  const {q,pagina,title,category,unknown,inventory,count,style}=parse(query);
-  const pool=memoryInventory(source,profile).atoms.filter(a=>a.c!=='biometria' && a.source!=='biometric');
-  const scope=unknown ? [] : pool.filter(a=>!category || a.c===category);
-  const exact=title ?? (!category && scope.some(a=>titleKey(titleOf(a))===titleKey(q)) ? q : undefined);
-  const auditTitle=exact && shareable(exact) ? {title:exact.slice(0,120)} : {};
-  const aggregate=inventory||count;
-  // Count using the HUD inventory before applying text-sharing restrictions.
-  const matches=exact ? scope.filter(a=>titleKey(titleOf(a))===titleKey(exact)) : scope;
-  if(aggregate) {
-    const page:MemoryPage={metodo:inventory?'inventario':'contagem',total:matches.length,
-      compartilhaveis:matches.filter(safeAtom).length,pagina:1,porPagina:pageSize,proximaPagina:null,registros:[]};
-    if(category && category!=='biometria') page.categoria=categoryLabels[category];
-    if(inventory) page.porCategoria=Object.fromEntries(categories.filter(c=>c!=='biometria' && (!category||category===c))
-      .map(c=>[categoryLabels[c],matches.filter(a=>a.c===c).length]));
-    if(category==='projetos') page.projetosIdentificados=projectCount(matches);
-    return {page,eligible:pool.length,...auditTitle};
+  const snapshot=Array.isArray(source) ? memoryInventory(source,profile) : source;
+  const {q,pagina,id,title,category,profiles,projects,historical,both,unknown,inventory,count,style}=parseMemoryQuery(query);
+  const {version}=snapshot;
+  const audit={revision:version.revision,session:version.session,profileTag:version.auditId};
+  const exact=title ?? (!category && !id && snapshot.atoms.some(a=>titleKey(titleOf(a))===titleKey(q)) ? q : undefined);
+  const stats=selectInventory(snapshot,{category:category??'all',projects,
+    list:false,profiles,historical,both,title:exact,id});
+  const blocked=unknown || !q || snapshot.version.profile!==profile || profile==='guest';
+  const eligible=blocked ? 0 : profiles?snapshot.profiles:historical?snapshot.historical:snapshot.total;
+  if(inventory||count||historical||both) {
+    const page:MemoryPage={metodo:inventory?'inventario':'contagem',total:blocked?0:stats.total,
+      metrica:profiles?'perfis_cadastrados':historical?'historicos':'registros',
+      compartilhaveis:blocked?0:stats.visible.length,pagina:1,porPagina:pageSize,proximaPagina:null,registros:[]};
+    if(!blocked && !profiles) {
+      if(both) page.historicos=stats.historical;
+      if(category && category!=='biometria') page.categoria=categoryLabels[category];
+      if(inventory) page.porCategoria=Object.fromEntries(categories.filter(c=>c!=='biometria' && (!category||category===c))
+        .map(c=>[categoryLabels[c],stats.byCategory.get(c)!]));
+      if(category==='projetos' && !historical) {
+        if(projects) page.metrica='projetos_identificados';
+        page.projetosIdentificados=stats.projects.names.length;
+        page.candidatosAuditoria=stats.projects.candidates;
+      }
+    }
+    return {page,eligible,...audit};
   }
-  let rows=matches.filter(safeAtom);
-  const eligible=rows.length;
+  let rows=blocked ? [] : stats.visible;
   let metodo:MemoryPage['metodo']='categoria';
+  const topical=category && /\b(?:sobre|a respeito de) /.test(q);
   let estiloDaPersona:string|undefined;
-  if(exact) {
-    metodo='titulo';
-  } else if(style && !unknown) {
+  if(exact || id) {
+    metodo=id?'id':'titulo';
+  } else if(style && !blocked) {
     metodo='preferencia';
     rows=rows.filter(a=>!greeting(a) && a.c!=='perfil' && a.c!=='relacoes' &&
       (addressWords.test(q) ? addressWords.test(fold(titleOf(a)+' '+a.v)) :
@@ -91,10 +50,10 @@ export async function queryLiveAtoms(source:MemoryAtom[],profile:string,query:st
       const line=persona.split(/[\n.]/).find(s=>/^\s*(?:formalidade:|tratamento\b)/i.test(s));
       if(line && shareable(line)) estiloDaPersona=line.trim().slice(0,180);
     }
-  } else if(category && /\b(?:sobre|a respeito de) /.test(q)) {
+  } else if(topical) {
     const topic=q.split(/\b(?:sobre|a respeito de) /).pop()!;
     rows=rank(rows,topic,rows.length);
-  } else if(!category && !unknown) {
+  } else if(!category && !blocked) {
     // Never use fuzzy matches to relax a title or category constraint.
     metodo='lexical';
     const topic=q.replace(/\b(?:consulte|busque|procure|cite|leia|memorias?|atomos?|registros?|contexto|diga|salvo|salva)\b/g,' ').trim();
@@ -108,15 +67,19 @@ export async function queryLiveAtoms(source:MemoryAtom[],profile:string,query:st
   if(metodo!=='lexical' && metodo!=='hibrida') rows.sort(byPriority);
   const porPagina=/\b(?:cite|diga|mostre|leia|fale|apenas|somente) (?:um|uma)\b/.test(q)?1:pageSize;
   const selected=rows.slice((pagina-1)*porPagina,pagina*porPagina);
+  // A paginação percorre apenas o conteúdo compartilhável, sem alterar o total local.
+  const total=!blocked && (exact || id || (category && metodo==='categoria' && !topical))
+    ? stats.total : rows.length;
   const page:MemoryPage={
-    metodo,total:rows.length,pagina,porPagina,proximaPagina:pagina*porPagina<rows.length ? pagina+1 : null,
+    metodo,total,compartilhaveis:rows.length,pagina,porPagina,proximaPagina:pagina*porPagina<rows.length ? pagina+1 : null,
     registros:selected.map(a=>({
-      titulo:titleOf(a),categoria:categoryLabels[a.c!],conteudo:a.v.trim().slice(0,400),
+      titulo:a.title || 'Registro',categoria:categoryLabels[a.c!],conteudo:a.v.trim().slice(0,400),
       prioridade:a.w,pinned:!!a.pinned,parcial:a.v.trim().length>400,
+      ...(a.source==='project_auditor'?{candidatoAuditoria:true as const}:{}),
       ...(greeting(a)?{uso:'abertura' as const}:preference(a)&&behavioralPreference(a.v)?{uso:'estilo' as const}:{}),
     })),
   };
   if(category && category!=='biometria') page.categoria=categoryLabels[category];
   if(estiloDaPersona) page.estiloDaPersona=estiloDaPersona;
-  return {page,eligible,...auditTitle};
+  return {page,eligible,...audit};
 }

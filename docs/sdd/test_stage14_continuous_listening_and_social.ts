@@ -27,7 +27,7 @@ import {
   resetPassiveListeningGuardForTesting,
 } from '../../electron/hardwareMonitor';
 import { executeModeAwareStt } from '../../electron/ambientSttTracker';
-import { saveMemoryToDisk, loadMemoryFromDisk, setMemoryPathForTesting, HARD_MAX_TOTAL_ATOMS } from '../../electron/memory';
+import { saveMemoryToDisk, loadMemoryFromDisk, setMemoryPathForTesting } from '../../electron/memory';
 import { TtsSink } from '../../src/services/ttsSink';
 import { MemoryCompressorService, AmbientObservationBuffer } from '../../src/services/memoryCompressor';
 import { WakeWordService } from '../../src/services/wakeWordService';
@@ -563,9 +563,9 @@ async function runStage14Tests() {
     console.log('  ✅ [PASS] Permissões owner vs family vs guest validadas em todas as categorias críticas');
 
     // =========================================================================
-    // TESTE 5: Funil Anti-Bloat (50 Falas Banais, Teto 150 Átomos) & Guarda de RAM >= 88%
+    // TESTE 5: Funil Anti-Bloat (50 Falas Banais, Retenção de átomos) & Guarda de RAM >= 88%
     // =========================================================================
-    console.log('\n--- TESTE 5: Funil Anti-Bloat (50 Falas Banais, Teto 150 Átomos), STT Split & Guarda de RAM ---');
+    console.log('\n--- TESTE 5: Funil Anti-Bloat (50 Falas Banais, Retenção de átomos), STT Split & Guarda de RAM ---');
     const bloatMem = new MemoryCompressorService();
     bloatMem.isLoaded = true;
     bloatMem.clearAll();
@@ -616,7 +616,7 @@ async function runStage14Tests() {
       `8 observações do mesmo tema devem fundir em 1 átomo consolidado e não 8 duplicatas (atual: ${bloatMem.getAllAtoms().length})`
     );
 
-    // 5.3 Teto rígido absoluto de 150 átomos em jarvis_memory.json no SSD (< 2 MB)
+    // 5.3 Uma gravação volumosa conserva todos os registros.
     const oversizedAtoms = Array.from({ length: 195 }, (_, idx) => ({
       k: `atom_bulk_${idx}`,
       title: `Átomo ${idx}`,
@@ -631,11 +631,7 @@ async function runStage14Tests() {
     const saveRes = saveMemoryToDisk({ atoms: oversizedAtoms, episodicDigest: [] }, tmpDir);
     assert.strictEqual(saveRes.success, true);
     const loadedDisk = loadMemoryFromDisk(tmpDir);
-    assert.strictEqual(
-      loadedDisk.data.atoms.length,
-      HARD_MAX_TOTAL_ATOMS,
-      `jarvis_memory.json deve respeitar estritamente o teto máximo de ${HARD_MAX_TOTAL_ATOMS} átomos (atual: ${loadedDisk.data.atoms.length})`
-    );
+    assert.deepStrictEqual(loadedDisk.data.atoms, oversizedAtoms);
     const memoryFileSizeBytes = fs.statSync(memoryFile).size;
     assert.ok(
       memoryFileSizeBytes < 2 * 1024 * 1024,
@@ -724,7 +720,7 @@ async function runStage14Tests() {
     assert.strictEqual(passiveUnderHighRam.ingestedPassively, false, 'Não deve ingerir fala ambiente sob RAM >= 94%');
 
     console.log(
-      `  ✅ [PASS] 50 falas banais filtradas, teto SSD de ${HARD_MAX_TOTAL_ATOMS} átomos (${(memoryFileSizeBytes / 1024).toFixed(1)} KB) e Guarda de RAM (>=94% / <88%) homologados`
+      `  ✅ [PASS] 50 falas banais filtradas, ${oversizedAtoms.length} átomos preservados (${(memoryFileSizeBytes / 1024).toFixed(1)} KB) e Guarda de RAM (>=94% / <88%) homologados`
     );
 
     console.log('\n================================================================================');

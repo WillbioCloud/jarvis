@@ -19,6 +19,7 @@ import {
 import { WakeWordService } from '../../src/services/wakeWordService';
 import { computeStaticNeuralLayout } from '../../src/components/neuralGraphLayout';
 import { memoryCompressor, MemoryAtom } from '../../src/services/memoryCompressor';
+import {vaults} from '../../src/services/vaults';
 
 function createHarmonicWav(
   f0Hz: number,
@@ -65,12 +66,12 @@ async function runStage14_6Tests() {
   const origWindow = (globalThis as any).window;
   const origLocalStorage = (globalThis as any).localStorage;
   const memStorage: Record<string, string> = {};
-  (globalThis as any).localStorage = {
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
     getItem: (k: string) => (k in memStorage ? memStorage[k] : null),
     setItem: (k: string, v: string) => { memStorage[k] = String(v); },
     removeItem: (k: string) => { delete memStorage[k]; },
     clear: () => { for (const k of Object.keys(memStorage)) delete memStorage[k]; },
-  };
+  }});
 
   try {
     // =========================================================================
@@ -135,7 +136,8 @@ async function runStage14_6Tests() {
     assert.strictEqual(step2OwnerClaim.handled, true);
     assert.strictEqual(step2OwnerClaim.ownerClaimDetected, true, 'Deve detectar claim de dono no AWAITING_NAME');
     assert.strictEqual(guestEnrollCalled, false, 'NUNCA deve cadastrar dono como guest');
-    assert.ok(ownerEvents.length >= 1, 'Deve emitir pedido de confirmação no HUD');
+    assert.strictEqual(ownerEvents.length,0,'Autodeclaração não abre fluxo de substituição de voz');
+    assert.equal(vaults.active,vaults.guest);
 
     // Mesmo se passar com nome neutro (ex: "Carlos") e depois responder "Seria o seu criador" no AWAITING_RELATION
     await jarvisStreamService.processSpeakerOnboardingTurn(
@@ -146,7 +148,7 @@ async function runStage14_6Tests() {
     );
     await jarvisStreamService.processSpeakerOnboardingTurn(
       'Carlos',
-      null,
+      new ArrayBuffer(40044),
       { verified: false, speaker: 'Desconhecido', role: 'unknown', score: 0.3, ownerEnrolled: true },
       { speak: false }
     );
@@ -164,17 +166,17 @@ async function runStage14_6Tests() {
       'Nunca deve criar nó em Visitantes para claim do dono'
     );
 
-    // SpeakerAuthEngine removeVoiceProfile + limpeza automática ao cadastrar owner
+    // Um conflito vocal não pode remover a assinatura já cadastrada.
     setVoiceprintsPathForTesting(path.join(tmpDir, 'vp.json'));
     const auth = new SpeakerAuthEngine(tmpDir);
     const ownerWav = createHarmonicWav(120, 16000, 700, [[2, 0.45], [3, 0.30]]);
     await auth.enrollMultipleSamples([ownerWav], 'Você Está', 'guest', 'Visitante');
     assert.strictEqual(auth.getVoiceStatus().profilesCount, 1);
 
-    await auth.enrollMultipleSamples([ownerWav], 'Ricardo', 'owner');
-    const stAfterOwner = auth.getVoiceStatus();
-    assert.strictEqual(stAfterOwner.profilesCount, 1, 'Perfil guest conflitante deve ser expurgado ao cadastrar owner');
-    assert.strictEqual(stAfterOwner.profiles[0].id, 'owner');
+    const conflict=await auth.enrollMultipleSamples([ownerWav], 'Teste', 'owner',undefined,'owner');
+    assert(!conflict.success);
+    assert.equal(auth.getVoiceStatus().profilesCount,1);
+    assert.equal(auth.getVoiceStatus().profiles[0].role,'guest');
 
     const extraWav = createHarmonicWav(240, 16000, 700, [[5, 0.5], [9, 0.4]]);
     await auth.enrollMultipleSamples([extraWav], 'Visitante Temporário', 'guest');
@@ -204,8 +206,11 @@ async function runStage14_6Tests() {
       onToken: () => {},
       onComplete: () => {},
     });
-    assert.strictEqual(jarvisStreamService.lastSpeakerVerification?.role, 'owner', 'Comando digitado deve restaurar role="owner"');
-    assert.strictEqual(jarvisStreamService.lastSpeakerVerification?.verified, true);
+    assert.equal(jarvisStreamService.lastSpeakerVerification?.role,'guest');
+    assert.equal(jarvisStreamService.lastSpeakerVerification?.verified,false);
+    jarvisStreamService.activateVault(vaults.items[0]);
+    await jarvisStreamService.streamQuery('Qual é o status?', {});
+    assert.equal(jarvisStreamService.lastSpeakerVerification?.verified,true);
     (jarvisStreamService as any).getStreamResponse = origGetStream;
 
     const cleanDenyMsg = jarvisStreamService.formatFriendlyToolError(
@@ -214,7 +219,7 @@ async function runStage14_6Tests() {
     );
     assert.strictEqual(
       cleanDenyMsg,
-      'Desculpe, mas apenas o Ricardo tem permissão para alterar a minha memória.'
+      'Desculpe, mas apenas o proprietário tem permissão para alterar a minha memória.'
     );
     assert.ok(!cleanDenyMsg.includes('save_memory'), 'Nunca deve expor nome técnico snake_case');
     console.log('  ✅ [PASS] Teclado mantém owner e erros de permissão saem em português limpo.');
@@ -319,7 +324,7 @@ async function runStage14_6Tests() {
     const layout2 = computeStaticNeuralLayout(sampleAtoms, 1000, 700);
 
     assert.strictEqual(layout1.nodes.length, layout2.nodes.length);
-    const root = layout1.nodes.find((n) => n.id === 'root')!;
+    const root = layout1.nodes.find((n) => n.id === 'person:owner')!;
     assert.strictEqual(root.x, 500);
     assert.strictEqual(root.y, 350);
 
@@ -354,7 +359,7 @@ async function runStage14_6Tests() {
     setVoiceprintsPathForTesting(null);
     jarvisStreamService.clearPendingSpeakerOnboarding();
     (globalThis as any).window = origWindow;
-    (globalThis as any).localStorage = origLocalStorage;
+    Object.defineProperty(globalThis,'localStorage',{configurable:true,value:origLocalStorage});
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}

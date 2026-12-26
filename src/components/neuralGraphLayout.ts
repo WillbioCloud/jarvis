@@ -191,7 +191,8 @@ export function computeStaticNeuralLayout(
   rawAtoms: MemoryAtom[],
   width: number,
   height: number,
-  profileName?: string
+  profileName = 'Proprietário',
+  profileId = 'owner'
 ): { nodes: GraphNode[]; links: GraphLink[]; radius:number } {
   const radius = Math.max(340, Math.sqrt(rawAtoms.length)*47);
   const centerX = width / 2;
@@ -200,8 +201,8 @@ export function computeStaticNeuralLayout(
   const links: GraphLink[] = [];
 
   const rootNode: GraphNode = {
-    id: 'root',
-    label: 'Núcleo Central',
+    id: 'person:'+profileId,
+    label: profileName || 'Proprietário',
     sublabel: `${rawAtoms.length} Fatos Sinápticos`,
     type: 'root',
     category: 'all',
@@ -226,7 +227,7 @@ export function computeStaticNeuralLayout(
   activeCats.forEach((cat, cIdx) => {
     const config = CATEGORY_CONFIG[cat];
     const personal = cat==='biometria' || cat==='relacoes';
-    const parentId = personal ? 'cat_perfil' : 'root';
+    const parentId = personal ? 'cat_perfil' : rootNode.id;
     const catId = `cat_${cat}`;
 
     const catAtoms = rawAtoms
@@ -235,7 +236,7 @@ export function computeStaticNeuralLayout(
 
     const catNode: GraphNode = {
       id: catId,
-      label: cat==='perfil' && profileName ? 'Perfil · '+profileName.split(' ')[0] : config.label,
+      label: config.label,
       sublabel: `${catAtoms.length} fatos`,
       type: 'category',
       category: cat,

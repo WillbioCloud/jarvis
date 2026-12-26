@@ -84,7 +84,9 @@ export class DesktopCycle {
       const answer=query.replace(/^(?:meu usu[aá]rio (?:é|e)|meu perfil (?:é|e))\s+/i,'');
       const target=requestedSite(pending.query);
       if(target && !isUiRequest(query) && !/^(sim|nao|ok|obrigad[oa]|confirmo|cancelar?)$/i.test(norm(answer)) && profileUrl(target.host,answer)){
-        memoryCompressor.upsertAtom(accountKey(pending.site),answer,9,'preferencias','Perfil em '+pending.site,[],{source:'explicit'});
+        const saved=await memoryCompressor.upsertAtom(accountKey(pending.site),answer,9,'preferencias','Perfil em '+pending.site,[],{source:'explicit'});
+        if (!current() || pending.vault!==vaults.active) return failed();
+        if (!saved) return failed('Não consegui confirmar a gravação do perfil na memória, senhor.');
         query=pending.query;
         ctx.profile=pending.profile;
       }
@@ -100,7 +102,7 @@ export class DesktopCycle {
     if(site){
       await memoryCompressor.ready;
       if(!current())return failed();
-      const atoms=memoryCompressor.getAllAtoms();
+      const {atoms}=memoryCompressor.inventory();
       const value=atoms.find(a=>a.k===accountKey(site.site))?.v ||
         atoms.filter(a=>a.source==='explicit' && norm(a.v).split(/\s+/).includes(site.site))
           .map(a=>a.v.match(/(?:^|\s)@([\w.-]+)/)?.[1]).find(Boolean);

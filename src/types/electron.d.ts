@@ -219,8 +219,8 @@ export interface ElectronAPI {
   getLogsSummary?: () => Promise<any>;
   diagnoseFailure?: () => Promise<{ hasFailure: boolean; error?: string; probableCause: string; suggestion: string }>;
   getRuntimeStatus?: () => Promise<any>;
-  memoryLoad?: () => Promise<{ success: boolean; data?: any; needMigration?: boolean; corrupted?: boolean; error?: string }>;
-  memorySave?: (data: any) => Promise<{ success: boolean; error?: string }>;
+  memoryLoad?: () => Promise<{ success: boolean; data?: any; needMigration?: boolean; corrupted?: boolean; diskRevision?: string; error?: string }>;
+  memorySave?: (data: any, expectedRevision?: string) => Promise<{ success: boolean; error?: string }>;
   memoryReceipt?: (status: 'verified' | 'failed' | 'missing' | 'found' | 'clarify' | 'too-long' | 'restricted' | 'denied') => void;
   voiceEnroll?: (
     wavBuffer: ArrayBuffer,
@@ -244,12 +244,13 @@ export interface ElectronAPI {
   voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings & {engineStt?:boolean;live?:boolean;geminiLive?:boolean;streamingTts?:boolean;streamingStt?:boolean}>;
   saveVoicePreferences?: (patch: Partial<import('../../electron/voicePreferences').VoicePreferences>) =>
     Promise<import('../../electron/voicePreferences').VoiceSettings>;
-  voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
+  voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; vault_id?:string; role?:'owner'|'guest'|'family'|'unknown'; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
   localAction?: (action: import('../../electron/localTypes').LocalAction | {kind:'review'|'cancel'|'send'}) =>
     Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'|'verified'|'notFound'> | null>;
   dismissLocal?: () => void;
   checkWhisper?: () => Promise<string>;
-  enrollVault?: (id: string, name: string, buffers: ArrayBuffer[]) => Promise<{success:boolean;error?:string;samplesCount?:number;engine?:string}>;
+  enrollVault?: (id: string, name: string, buffers: ArrayBuffer[],approval?:ArrayBuffer) => Promise<{success:boolean;vault_id?:string;error?:string;samplesCount?:number;engine?:string}>;
+  cancelVoiceRegistration?:(id:string)=>Promise<boolean>;
   voiceStatus?: () => Promise<{ engine: string; modelLoaded: boolean; ownerEnrolled: boolean; profilesCount: number; profiles: any[]; lastSpeaker?: string; lastScore?: number; verifyThreshold: number }>;
   voiceReset?: (profileId?: string) => Promise<{ success: boolean; deletedCount: number }>;
   voiceRemoveProfile?: (nameOrId: string) => Promise<{ success: boolean; removed: string[] }>;

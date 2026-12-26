@@ -167,7 +167,7 @@ export function registerEngines(
   let live: {id:string; session?:GeminiConversation; close:()=>void} | undefined;
   const closeConversation=()=>live?.close();
   app.once('before-quit',closeConversation);
-  function enableConversation(execute:Delegate,verify:(wav:ArrayBuffer,profile:string)=>Promise<boolean>,
+  function enableConversation(execute:Delegate,verify:(wav:ArrayBuffer,profile:string)=>Promise<boolean|string>,
     capabilities?:()=>{desktop:boolean;screen:boolean}) {
     ipcMain.handle('gemini:open',async(e,id:string,profile:string,hasMemory=false)=>{
       const model=store.selected('realtime');
@@ -200,7 +200,7 @@ export function registerEngines(
           search:(request,signal)=>search.search(profile,request,signal),
           canDesktop:()=>profile==='owner' && !!capabilities?.().desktop,
           canObserve:()=>profile==='owner' && !!capabilities?.().screen,
-          memory:profile==='owner' && hasMemory===true ? (goal,signal)=>new Promise(resolve=>{
+          memory:profile!=='guest' && hasMemory===true ? (goal,signal)=>new Promise(resolve=>{
             const request=crypto.randomUUID();
             const finish=(values?:MemoryLookup)=>{
               clearTimeout(timer);
@@ -219,8 +219,8 @@ export function registerEngines(
             if(signal.aborted || live?.close!==close || sender.isDestroyed())return abort();
             sender.send('gemini:memory',id,request,goal);
           }):undefined,
-          key,execute,verify:wav=>verify(wav,profile),
-          vocabulary:async()=>vocabulary ? vocabulary(true) : '',
+          key,execute,verify:wav=>verify(wav,profile),isolate:true,
+          vocabulary:async()=>profile==='owner' && vocabulary ? vocabulary(true) : '',
           emit:event=>{
             if(live?.close!==close || sender.isDestroyed()) return;
             if(event.type==='limit' && notice?.exitCode!==null) {

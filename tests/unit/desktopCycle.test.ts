@@ -45,18 +45,24 @@ function fixture(fail = '') {
 test('Live memory uses the active profile service and excludes other vaults, secrets, expired and biometric atoms',async()=>{
   const {liveMemory}=await import('../../src/services/memoryFirst');
   const old=memoryCompressor.store, loaded=memoryCompressor.isLoaded, profile=vaults.active;
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'window');
+  async function fixture(atoms:typeof old.atoms) {
+    Object.defineProperty(globalThis,'window',{configurable:true,writable:true,value:{electronAPI:{
+      memoryLoad:async()=>({success:true,data:{atoms,episodicDigest:[]}}),
+    }}});
+    await memoryCompressor.loadFromDiskOrMigrate();
+  }
   try{
-    memoryCompressor.isLoaded=true;
-    memoryCompressor.store={episodicDigest:[],atoms:[
+    await fixture([
       {k:'cafe',v:'Café com leite',w:2,t:1,vault_id:'owner'},
       {k:'cafe_guest',v:'Café curto',w:3,t:2,vault_id:'guest'},
       {k:'cafe_pass',v:'senha do café',w:2,t:3},
       {k:'cafe_bio',v:'Café vocal',w:3,t:3,source:'biometric'},
       {k:'cafe_old',v:'Café gelado',w:3,t:3,expiresAt:1},
-    ]};
+    ]);
     const read=async(query:string)=>(await liveMemory('owner',query))!.page;
     assert.deepEqual((await read('Como gosto de café?')).registros.map(a=>a.conteudo),['Café com leite']);
-    memoryCompressor.store.atoms.push(
+    await fixture([...memoryCompressor.store.atoms,
       {k:'lembrar_sempre_importante',title:'Início de sessão',c:'comportamento',v:'Saudar somente ao iniciar.',pinned:true,w:10,t:1},
       {k:'tom_de_voz',title:'Tratamento',c:'preferencias',v:'Me chame de senhor.',pinned:true,w:9,t:3},
       {k:'outra',title:'Início da sessão',c:'preferencias',v:'Outra categoria.',w:3,t:1},
@@ -67,12 +73,13 @@ test('Live memory uses the active profile service and excludes other vaults, sec
       {k:'old',title:'Outro',c:'projetos',v:'Projeto antigo',w:6,t:1,expiresAt:1},
       {k:'segredo',title:'Oculto',c:'comportamento',v:'senha de teste',w:10,t:1},
       {k:'bio_voz',title:'Voz',c:'biometria',v:'Amostras',w:10,t:1,source:'biometric'},
-    );
+    ]);
     const before=JSON.stringify(memoryCompressor.store);
     const {startupGreeting}=await import('../../src/services/memoryFirst');
     assert.equal(startupGreeting(),'Saudar somente ao iniciar.');
     const behavior=await read('Cite um comportamento');
-    assert.equal(behavior.total,1);
+    assert.equal(behavior.total,2);
+    assert.equal(behavior.compartilhaveis,1);
     assert.deepEqual(behavior.registros,[{titulo:'Início de sessão',categoria:'Comportamento',
       conteudo:'Saudar somente ao iniciar.',prioridade:10,pinned:true,parcial:false,uso:'abertura'}]);
     for(const q of ['título Início da sessão, categoria Comportamento',
@@ -106,7 +113,13 @@ test('Live memory uses the active profile service and excludes other vaults, sec
     vaults.active=vaults.guest;
     assert.equal(await pending,undefined);
     assert.equal(await liveMemory('owner','café'),undefined);
-  }finally{vaults.active=profile;memoryCompressor.store=old;memoryCompressor.isLoaded=loaded}
+  }finally{
+    vaults.active=profile;
+    await fixture(old.atoms);
+    memoryCompressor.isLoaded=loaded;
+    if(previous) Object.defineProperty(globalThis,'window',previous);
+    else Reflect.deleteProperty(globalThis,'window');
+  }
 });
 
 test('Live memory keeps style separate from atoms and reserves embeddings for topical lookup',async()=>{
@@ -546,14 +559,33 @@ test('perfil usa somente diretórios locais e a pergunta pelo usuário é feita 
     Default:{name:'Pessoal'},'Profile 3':{name:'Trabalho'},'../fora':{name:'Inválido'},'Profile 9':{},
   }}}),[{directory:'Default',name:'Pessoal'},{directory:'Profile 3',name:'Trabalho'}]);
   const f=fixture();
+  let disk=memoryCompressor.getStore();
+  Object.assign(window.electronAPI!,{
+    memoryLoad:async()=>({success:true,data:structuredClone(disk)}),
+    memorySave:async(data:typeof disk)=>{disk=structuredClone(data);return {success:true};},
+  });
   const visit='vá ao meu perfil em exemplo.org';
   await f.ask(visit);
   assert.match(f.replies.at(-1)!,/@usuário/);
   assert.equal(f.calls.length,0);
   await f.ask('@marfim');
+  await memoryCompressor.loadFromDiskOrMigrate();
   await f.ask(visit);
   assert.deepEqual(f.calls.map(c=>c.args.url),['https://exemplo.org/marfim','https://exemplo.org/marfim']);
   assert.equal(f.replies.filter(s=>s.includes('@usuário')).length,1);
+});
+
+test('falha na gravação de perfil de site não confirma nem publica a alteração',async()=>{
+  const f=fixture();
+  Object.assign(window.electronAPI!,{
+    memoryLoad:async()=>({success:true,data:memoryCompressor.getStore()}),
+    memorySave:async()=>({success:false}),
+  });
+  await f.ask('vá ao meu perfil em exemplo.com');
+  await f.ask('@naosalvo');
+  assert.match(f.replies.at(-1)!,/não consegui confirmar/i);
+  assert(!memoryCompressor.inventory().atoms.some(a=>a.v==='@naosalvo'));
+  assert.equal(f.calls.length,0);
 });
 
 test('roteador nativo e JSON validado usam a mesma ferramenta e rejeitam injeção',async()=>{

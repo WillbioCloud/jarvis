@@ -112,7 +112,7 @@ export function evaluateSpeakerToolPermission(
     return {
       allowed: false,
       errorCode: 'SPEAKER_PERMISSION_DENIED',
-      reason: `Acesso restrito ao Ricardo (owner): o perfil familiar não possui permissão para executar '${norm}'.`,
+      reason: `Acesso restrito ao proprietário (owner): o perfil familiar não possui permissão para executar '${norm}'.`,
     };
   }
 
@@ -173,7 +173,7 @@ export function evaluateShellCommandPolicy(
       isCatastrophic: false,
       isReadOnlyOrDev: false,
       errorCode: 'SPEAKER_PERMISSION_DENIED',
-      reason: `Execução de comandos no terminal é exclusiva do Ricardo (owner). Perfil '${role}' bloqueado.`,
+      reason: `Execução de comandos no terminal é exclusiva do proprietário (owner). Perfil '${role}' bloqueado.`,
     };
   }
 

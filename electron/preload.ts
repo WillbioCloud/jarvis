@@ -553,7 +553,7 @@ const electronAPI = {
   // Persistência Centralizada de Memória (Etapa 4.4 - D6)
   memoryLoad: (): Promise<any> => ipcRenderer.invoke('memory:load'),
   memoryReceipt: (status: string) => ipcRenderer.send('memory:receipt', status),
-  memorySave: (data: any): Promise<any> => ipcRenderer.invoke('memory:save', data),
+  memorySave: (data: any, expectedRevision?: string): Promise<any> => ipcRenderer.invoke('memory:save', data, expectedRevision),
 
   // Biometria Vocal (Etapa 5.5 / Etapa 14)
   voiceEnroll: (
@@ -581,7 +581,8 @@ const electronAPI = {
   localAction: (action: unknown) => ipcRenderer.invoke('local:action',action),
   dismissLocal: () => ipcRenderer.send('local:dismiss'),
   checkWhisper: () => ipcRenderer.invoke('voice:check-whisper'),
-  enrollVault: (id: string, name: string, buffers: ArrayBuffer[]) => ipcRenderer.invoke('voice:vault',id,name,buffers),
+  enrollVault: (id:string,name:string,buffers:ArrayBuffer[],approval?:ArrayBuffer)=>ipcRenderer.invoke('voice:vault',id,name,buffers,approval),
+  cancelVoiceRegistration:(id:string)=>ipcRenderer.invoke('voice:cancel-registration',id),
   voiceStatus: (): Promise<any> =>
     ipcRenderer.invoke('voice:status'),
   voiceReset: (profileId?: string): Promise<any> =>

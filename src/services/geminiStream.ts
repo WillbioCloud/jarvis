@@ -72,8 +72,9 @@ export {
 export type { TurnTelemetry, SpeakerRole };
 
 export interface PendingSpeakerOnboarding {
-  state: 'AWAITING_NAME' | 'AWAITING_RELATION';
-  originalQuery: string;
+  state: 'AWAITING_NAME' | 'AWAITING_RELATION' | 'CONSENT' | 'OWNER' | 'SAVING';
+  relation?: string;
+  registrationId?: string;
   name?: string;
   samples: ArrayBuffer[];
   startedAt: number;
@@ -86,8 +87,8 @@ const INVALID_PERSON_NAME_TOKENS = new Set([
   'meu', 'minha', 'teu', 'tua', 'seu', 'sua', 'nome', 'chamo', 'chamar',
   'pode', 'me', 'te', 'ele', 'ela', 'nos', 'eles', 'elas', 'que', 'quem',
   'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas', 'de', 'da', 'do', 'dos', 'das',
-  'sim', 'nao', 'bom', 'boa', 'dia', 'tarde', 'noite', 'jarvis', 'ricardo',
-  'will', 'willbio', 'dono', 'proprietario', 'senhor', 'criador', 'desenvolvedor',
+  'sim', 'nao', 'bom', 'boa', 'dia', 'tarde', 'noite', 'jarvis',
+  'dono', 'proprietario', 'senhor', 'criador', 'desenvolvedor',
 ]);
 
 /**
@@ -98,12 +99,11 @@ export function isOwnerIdentityClaim(rawInput: string): boolean {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
-  return /\b(?:ricardo|will|willbio|dono|proprietari[oa]|senhor|criador|desenvolvedor)\b/.test(norm);
+  return /(?:^|\b(?:sou|seria|aqui e) |,\s*)(?:(?:o|a|seu|sua) )*(?:don[oa]|proprietari[oa]|criadora?|desenvolvedora?)\b/.test(norm);
 }
 
 /**
  * Extrai o nome próprio limpo da resposta à 1ª pergunta de identificação social
- * (ex: "Você está falando comigo, Ricardo, o dono" -> "Ricardo"; "Sou a Patrícia" -> "Patrícia").
  */
 export function extractCleanPersonName(rawInput: string): string {
   let clean = (rawInput || '')
@@ -135,7 +135,7 @@ export function extractCleanPersonName(rawInput: string): string {
     const n = w.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     return (
       w.length >= 2 &&
-      (!INVALID_PERSON_NAME_TOKENS.has(n) || n === 'ricardo' || n === 'will')
+      !INVALID_PERSON_NAME_TOKENS.has(n)
     );
   };
 
@@ -168,7 +168,7 @@ export function classifySpeakerRelation(rawInput: string): {
       /^(?:seria\s+(?:o|a)?|eu\s+sou\s+(?:o|a)?|sou\s+(?:o|a)?|(?:o|a)\s+)?(?:seu|sua)?\s*/i,
       ''
     )
-    .replace(/\s+(?:do\s+ricardo|da\s+casa|do\s+senhor|da)\b.*$/i, '')
+    .replace(/\s+(?:da\s+casa|do\s+senhor|da)\b.*$/i, '')
     .trim();
 
   const norm = clean
@@ -228,7 +228,7 @@ export function classifySpeakerRelation(rawInput: string): {
 
   const stripped = clean
     .replace(/^(?:eu\s+sou\s+(?:o|a|um|uma)?|sou\s+(?:o|a|um|uma)?|[eé]\s+(?:o|a)?)\s*/i, '')
-    .replace(/\s+(?:do\s+ricardo|dele|da\s+casa|aqui).*$/i, '')
+    .replace(/\s+(?:dele|da\s+casa|aqui).*$/i, '')
     .trim();
   const fallbackWord = stripped.split(/\s+/)[0] || 'Visita';
   const capitalized = fallbackWord.charAt(0).toUpperCase() + fallbackWord.slice(1).toLowerCase();
@@ -240,6 +240,7 @@ export interface ConsultationAuditEntry {
   timestamp: number;
   channel: 'orb' | 'hud' | 'system';
   vaultId: string;
+  revision: number;
   stages: string[];
   counts: {
     sessionTurns: number;
@@ -1108,7 +1109,7 @@ export class JarvisStreamService {
   private lastLlmProvider = 'local-intent';
   private lastLlmModel = 'local-intent';
   private pendingSpeakerOnboarding: PendingSpeakerOnboarding | null = null;
-  private pendingOwnerVoiceSamples: ArrayBuffer[] = [];
+  private onboardingTimer?:ReturnType<typeof setTimeout>;
   private onboardingTimeoutMs = 25000; // Trava de escape: 25 segundos
 
   public setOnboardingTimeoutMsForTesting(ms: number) {
@@ -1116,11 +1117,17 @@ export class JarvisStreamService {
   }
 
   public getPendingSpeakerOnboarding(): PendingSpeakerOnboarding | null {
-    return this.pendingSpeakerOnboarding;
+    const p=this.pendingSpeakerOnboarding;
+    return p ? {...p,samples:[]} : null;
   }
 
   public clearPendingSpeakerOnboarding(): void {
-    this.pendingSpeakerOnboarding = null;
+    clearTimeout(this.onboardingTimer);
+    const pending=this.pendingSpeakerOnboarding;
+    this.pendingSpeakerOnboarding=null;
+    if (pending?.registrationId && typeof window!=='undefined')
+      void window.electronAPI?.cancelVoiceRegistration?.(pending.registrationId).catch(()=>false);
+    for(const sample of pending?.samples??[]) new Uint8Array(sample).fill(0);
   }
 
   public getLastTurnTelemetry(): TurnTelemetry | null {
@@ -1131,13 +1138,7 @@ export class JarvisStreamService {
     this.telemetryTurnCounter += 1;
     const sv = this.lastSpeakerVerification;
     const resolvedRole = partial.speakerRole || resolveSpeakerRole(sv);
-      const resolvedSpeaker =
-        partial.speaker ||
-        (sv?.ownerEnrolled === true && sv?.verified === false
-          ? sv?.speaker || 'Desconhecido'
-          : sv?.speaker && sv.speaker !== 'Não cadastrado' && sv.speaker !== 'Silêncio'
-          ? sv.speaker
-          : 'Ricardo');
+    const resolvedSpeaker = resolvedRole==='owner'?'Proprietário':'Visitante';
 
     const ttsPlay = this.ttsSink.getLastPlaybackResult();
     const ttsProviderRaw = partial.ttsProvider || ttsPlay?.provider || 'none';
@@ -1175,57 +1176,11 @@ export class JarvisStreamService {
   }
 
   public async confirmOwnerVoiceRecalibration(): Promise<{ success: boolean; message: string }> {
-    const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
-    const samples = [...this.pendingOwnerVoiceSamples];
-    this.pendingOwnerVoiceSamples = [];
-    this.pendingSpeakerOnboarding = null;
-
-    if (typeof api?.voiceRemoveProfile === 'function') {
-      try {
-        await api.voiceRemoveProfile('Você Está');
-        await api.voiceRemoveProfile('Ricardo');
-      } catch {}
-    }
-
-    let ok = false;
-    if (samples.length > 0 && typeof api?.voiceEnrollMultiple === 'function') {
-      const res = await api.voiceEnrollMultiple(samples, 'Ricardo', 'owner');
-      ok = Boolean(res?.success);
-    } else if (typeof api?.voiceEnroll === 'function') {
-      const res = await api.voiceEnroll(samples[0] || this.lastAudioBuffer || (null as any), 'Ricardo', 'owner');
-      ok = Boolean(res?.success);
-    } else {
-      // Ambiente sem IPC completo: atualiza estado de verificação para owner
-      ok = true;
-    }
-
-    this.lastSpeakerVerification = {
-      verified: true,
-      speaker: 'Ricardo',
-      role: 'owner',
-      score: 1.0,
-      ownerEnrolled: true,
-    };
-
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
-      try {
-        window.dispatchEvent(new CustomEvent('jarvis:owner-voice-confirmed', { detail: { success: ok } }));
-      } catch {}
-    }
-
-    return {
-      success: ok,
-      message: ok
-        ? 'Perfeito, senhor Ricardo. Recalibrei a sua assinatura vocal de proprietário e removi perfis conflitantes.'
-        : 'Não havia amostra recente suficiente no microfone. Por favor, pressione o botão de voz e diga uma frase para recalibrar seu perfil de dono, senhor.',
-    };
+    this.clearPendingSpeakerOnboarding();
+    return {success:false,message:'Use Memória > Voz. Uma declaração verbal não substitui a assinatura cadastrada.'};
   }
 
-  /**
-   * Máquina de Estados de Identificação Social em 2 Perguntas (Etapa 14 — Parte D.1 / Etapa 14.6):
-   * Dispara SOMENTE quando voz desconhecida (ownerEnrolled === true && verified === false && speaker === 'Desconhecido')
-   * fala diretamente com o Jarvis. Inclui trava de escape de 25s e proteção anti-rebaixamento do Dono.
-   */
+  // Exclusivo para turnos diretos. O cadastro não executa o pedido que iniciou a conversa.
   public async processSpeakerOnboardingTurn(
     transcript: string,
     audioBuffer: ArrayBuffer | null | undefined,
@@ -1244,27 +1199,13 @@ export class JarvisStreamService {
       now?: number;
       speak?: boolean;
       callbacks?: StreamCallbacks;
+      direct?: boolean;
+      current?: ()=>boolean;
     }
   ): Promise<{ handled: boolean; reply?: string; completedProfile?: any; ownerClaimDetected?: boolean }> {
     const now = options?.now ?? Date.now();
     const cleanText = (transcript || '').trim();
     if (!cleanText) return { handled: false };
-
-    // 1. Trava de Escape por Timeout (25s sem resposta descarta amostras temporárias em RAM sem sujar o disco)
-    if (
-      this.pendingSpeakerOnboarding &&
-      now - this.pendingSpeakerOnboarding.updatedAt > this.onboardingTimeoutMs
-    ) {
-      this.pendingSpeakerOnboarding = null;
-    }
-
-    // 2. Trava de Escape do Proprietário: se o próprio Ricardo (owner) falar no meio, cancela onboarding imediatamente
-    if (speakerVerification?.vault_id || speakerVerification?.verified === true || speakerVerification?.role === 'owner') {
-      if (this.pendingSpeakerOnboarding) {
-        this.pendingSpeakerOnboarding = null;
-      }
-      return { handled: false };
-    }
 
     const deliverOnboardingReply = async (reply: string) => {
       if (!options?.callbacks) return;
@@ -1280,7 +1221,7 @@ export class JarvisStreamService {
         wrappedCallbacks.onToken?.(reply, reply);
         // Etapa 14.8: Sinaliza onComplete ANTES do TTS para que turnActiveRef seja falso quando onAudioEnd disparar,
         // eliminando o loop infinito em 'thinking' no HUD.
-        wrappedCallbacks.onComplete?.(reply, cleanText);
+        wrappedCallbacks.onComplete?.(reply);
         if (options.speak !== false) {
           await this.speakTextFallback(reply, wrappedCallbacks);
         }
@@ -1291,153 +1232,76 @@ export class JarvisStreamService {
       }
     };
 
-    const handleOwnerClaim = async (collectedSamples: ArrayBuffer[]) => {
-      if (audioBuffer && audioBuffer.byteLength > 0) {
-        collectedSamples.push(audioBuffer);
-      }
-      this.pendingOwnerVoiceSamples = collectedSamples;
-      this.pendingSpeakerOnboarding = null;
-
-      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
-        try {
-          window.dispatchEvent(
-            new CustomEvent('jarvis:owner-voice-confirm-request', {
-              detail: { transcript: cleanText, samplesCount: collectedSamples.length },
-            })
-          );
-        } catch {}
-      }
-
-      const reply =
-        'Entendi que é o Ricardo, meu criador, mas sua voz ainda não atingiu a confiança biométrica suficiente neste microfone. Por segurança, confirme pelo botão "Confirmar e Atualizar Voz do Dono" no HUD ou digite /recadastrar-voz no teclado para atualizar o perfil do proprietário.';
-      await deliverOnboardingReply(reply);
-      return { handled: true, reply, ownerClaimDetected: true };
+    const respond=async(reply:string)=>{
+      if (!options?.current || options.current()) await deliverOnboardingReply(reply);
+      return {handled:true,reply};
     };
-
-    // 3. Se já existe onboarding ativo em andamento (Estado 2 ou Conclusão)
-    if (this.pendingSpeakerOnboarding) {
-      const current = this.pendingSpeakerOnboarding;
-
-      if (current.state === 'AWAITING_NAME') {
-        if (isOwnerIdentityClaim(cleanText)) {
-          return handleOwnerClaim([...current.samples]);
-        }
-
-        const personName = extractCleanPersonName(cleanText);
-        if (isOwnerIdentityClaim(personName)) {
-          return handleOwnerClaim([...current.samples]);
-        }
-        if (audioBuffer && audioBuffer.byteLength > 0) {
-          current.samples.push(audioBuffer);
-        }
-        current.name = personName;
-        current.state = 'AWAITING_RELATION';
-        current.updatedAt = now;
-
-        const reply = `Prazer, ${personName}. E ${personName} seria o quê do Ricardo?`;
-        await deliverOnboardingReply(reply);
-        return { handled: true, reply };
-      }
-
-      if (current.state === 'AWAITING_RELATION') {
-        if (isOwnerIdentityClaim(cleanText) || isOwnerIdentityClaim(current.name || '')) {
-          return handleOwnerClaim([...current.samples]);
-        }
-
-        const { relation, role } = classifySpeakerRelation(cleanText);
-        if (audioBuffer && audioBuffer.byteLength > 0) {
-          current.samples.push(audioBuffer);
-        }
-        const name = current.name || 'Visitante';
-        const samplesToEnroll = [...current.samples];
-        const originalQuery = current.originalQuery;
-
-        // Limpa estado em RAM imediatamente antes de persistir o centroide final
-        this.pendingSpeakerOnboarding = null;
-
-        let enrolledProfile: any = null;
-        const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
-        if (typeof api?.voiceEnrollMultiple === 'function') {
-          const enrollRes = await api.voiceEnrollMultiple(samplesToEnroll, name, role, relation);
-          enrolledProfile = enrollRes?.profile;
-        } else if (typeof api?.voiceEnroll === 'function' && samplesToEnroll.length > 0) {
-          for (const s of samplesToEnroll) {
-            const r = await api.voiceEnroll(s, name, role, relation);
-            enrolledProfile = r?.profile;
-          }
-        }
-
-        // Cria nó fixado em ['Senhor', 'Relações', 'Família' | 'Visitantes', 'Nome (Relação)']
-        if (enrolledProfile?.vault_id && !vaults.items.some(v => v.vault_id === enrolledProfile.vault_id))
-          vaults.create(name, relation, enrolledProfile.vault_id);
-        if (vaults.active.vault_id === 'owner') memoryCompressor.registerSocialRelationNode(name, relation, role, samplesToEnroll.length || 3);
-
-        this.lastSpeakerVerification = {
-          verified: false,
-          speaker: name,
-          role,
-          relation,
-          score: 1.0,
-          ownerEnrolled: true,
-        };
-
-        let reply = `Perfeito, ${name}, já salvei a sua voz aqui.`;
-
-        // Tenta atender o pedido original se permitido para o nível da pessoa
-        const strippedOriginal = (originalQuery || '')
-          .replace(/^(?:(?:oi|ol[aá]|ei|ok|fala|bom\s+dia|boa\s+tarde|boa\s+noite)[,\s]+)*(?:jarvis[,\s:?!.-]*)/i, '')
-          .trim();
-
-        if (strippedOriginal.length >= 3) {
-          const detected = await this.detectLocalToolIntent(strippedOriginal);
-          if (detected) {
-            const perm = evaluateSpeakerToolPermission(role, detected.toolName);
-            if (!perm.allowed) {
-              const cleanDeny = this.formatFriendlyToolError(detected.toolName, perm.reason || 'Acesso restrito ao Ricardo');
-              reply += ` Quanto ao seu pedido anterior, ${cleanDeny.charAt(0).toLowerCase()}${cleanDeny.slice(1)}`;
-            } else if (detected.toolName === 'get_system_time') {
-              const spokenTime = this.formatSpokenTime().replace(/,\s*senhor\.?$/i, '.');
-              reply += ` ${spokenTime}`;
-            } else {
-              const toolRes = await this.executeOsTool(detected.toolName, detected.args, 'user');
-              if (toolRes.ok && toolRes.message) {
-                reply += ` ${toolRes.message.slice(0, 180)}`;
-              }
-            }
-          }
-        }
-
-        await deliverOnboardingReply(reply);
-        return { handled: true, reply, completedProfile: enrolledProfile };
-      }
+    const cancel=async(message='Cadastro cancelado. Nenhum perfil foi criado.')=>{
+      this.clearPendingSpeakerOnboarding();
+      return respond(message);
+    };
+    const p=this.pendingSpeakerOnboarding;
+    const known=recognizedProfile(speakerVerification);
+    const text=cleanText.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[.,!?]+/g,' ').trim().replace(/\s+/g,' ');
+    if (options?.direct===false) return {handled:false};
+    if (p && now-p.updatedAt>=this.onboardingTimeoutMs) return cancel('O prazo de cadastro terminou.');
+    if (p && /^(?:nao|cancelar?|cancele|pare|parar|desisto|deixa pra la|nao autorizo|nao aceito)\b/.test(text)) return cancel();
+    if (p?.state==='SAVING') return cancel();
+    if (known) {
+      if (!p) return {handled:false};
+      if (p.state!=='OWNER' || known!==vaults.items[0] || !/^autorizo (?:o )?cadastro(?: desta pessoa)?$/.test(text) ||
+          !audioBuffer || vaults.active!==vaults.guest) return cancel();
+      p.state='SAVING';
+      const id=p.registrationId=crypto.randomUUID();
+      const version=memoryCompressor.inventory().version;
+      const valid=()=>this.pendingSpeakerOnboarding===p && memoryCompressor.current(version) && (options?.current?.()??true);
+      try {
+        const created=await vaults.registerVoice(p.name!,p.relation,p.samples,audioBuffer,valid,id);
+        if (this.pendingSpeakerOnboarding!==p) return {handled:true};
+        p.registrationId=undefined;
+        this.clearPendingSpeakerOnboarding();
+        return respond(created?'Perfil e assinatura confirmados. A próxima fala será identificada pelo cadastro.':
+          'Não consegui confirmar o cadastro. Continue como visitante.');
+      } catch { return cancel('Falha ao confirmar o cadastro. Nenhum acesso foi liberado.'); }
     }
-
-    // 4. Disparo Inicial (Estado 1 — AWAITING_NAME):
-    // SOMENTE quando ownerEnrolled === true && verified === false && speaker === 'Desconhecido'
-    if (
-      speakerVerification &&
-      speakerVerification.ownerEnrolled === true &&
-      speakerVerification.verified === false &&
-      speakerVerification.speaker === 'Desconhecido'
-    ) {
-      if (isOwnerIdentityClaim(cleanText)) {
-        return handleOwnerClaim(audioBuffer && audioBuffer.byteLength > 0 ? [audioBuffer] : []);
-      }
-
-      this.pendingSpeakerOnboarding = {
-        state: 'AWAITING_NAME',
-        originalQuery: cleanText,
-        samples: audioBuffer && audioBuffer.byteLength > 0 ? [audioBuffer] : [],
-        startedAt: now,
-        updatedAt: now,
-      };
-
-      const reply = 'Ainda não reconheço a sua voz. Com quem estou falando?';
-      await deliverOnboardingReply(reply);
-      return { handled: true, reply };
+    if (!speakerVerification?.ownerEnrolled || speakerVerification.verified || speakerVerification.vault_id ||
+        speakerVerification.role==='owner' || speakerVerification.speaker!=='Desconhecido') {
+      if(p) return cancel();
+      return {handled:false};
     }
-
-    return { handled: false };
+    if (!p && !options?.direct && !/^(?:(?:oi|ola|ei) )?jarvis\b/.test(text)) return {handled:false};
+    if (vaults.active!==vaults.guest) this.activateVault(vaults.guest,'Voz');
+    if (isOwnerIdentityClaim(cleanText)) return { ...await cancel('A identificação do proprietário exige a voz cadastrada. Nenhum acesso foi liberado.'), ownerClaimDetected:true };
+    if (p?.state==='OWNER') return cancel();
+    const ask=(state:PendingSpeakerOnboarding,reply:string)=>{
+      state.updatedAt=now;
+      this.pendingSpeakerOnboarding=state;
+      clearTimeout(this.onboardingTimer);
+      this.onboardingTimer=setTimeout(()=>this.clearPendingSpeakerOnboarding(),this.onboardingTimeoutMs);
+      return respond(reply);
+    };
+    if (!p) return ask({state:'AWAITING_NAME',startedAt:now,updatedAt:now,samples:[]},
+      'Você está como visitante. Se quiser um perfil local, diga seu nome em uma frase ou diga cancelar. Como se chama?');
+    if (!audioBuffer || audioBuffer.byteLength<32044 || audioBuffer.byteLength>960044)
+      return cancel('Amostra insuficiente para um cadastro seguro. Continue como visitante.');
+    p.samples.push(audioBuffer.slice(0));
+    if (p.state==='AWAITING_NAME') {
+      const name=extractCleanPersonName(cleanText);
+      if (name==='Visitante' || !/^[\p{L} '-]{2,60}$/u.test(name)) return cancel();
+      p.name=name;
+      p.state='AWAITING_RELATION';
+      return ask(p,'Qual é sua relação com a pessoa proprietária? Se preferir, diga que deseja pular esta pergunta.');
+    }
+    if (p.state==='AWAITING_RELATION') {
+      if (!/\b(?:pular|pulo|prefiro nao|sem relacao|nenhuma)\b/.test(text))
+        p.relation=classifySpeakerRelation(cleanText).relation;
+      p.state='CONSENT';
+      return ask(p,'Você consente em salvar seu nome, a relação informada e uma assinatura vocal local para reconhecimento? Diga “aceito o cadastro” ou “cancelar”.');
+    }
+    if (p.state!=='CONSENT' || !/^(?:sim )?(?:eu )?(?:aceito|autorizo|consinto com) (?:o |meu )?cadastro(?: local)?$/.test(text))
+      return cancel();
+    p.state='OWNER';
+    return ask(p,'Agora o proprietário deve dizer “autorizo o cadastro” com a voz cadastrada. Deseja autorizar?');
   }
 
   private pendingCapturedSelection: { text: string; windowTitle: string; charCount: number } | null = null;
@@ -1638,6 +1502,8 @@ export class JarvisStreamService {
    */
   public resetSessionConversationBoundary(now = Date.now()) {
     this.sessionEpoch += 1;
+    this.clearPendingSpeakerOnboarding();
+    memoryCompressor.endSession();
     this.sessionConversationBoundaryAt = now;
     this.lastMemoryMutationAt = 0;
     this.orbWorking.clear();
@@ -2027,7 +1893,8 @@ export class JarvisStreamService {
       turnId,
       timestamp: Date.now(),
       channel,
-      vaultId,
+      vaultId:routing.version.auditId,
+      revision:routing.version.revision,
       stages,
       counts: {
         sessionTurns,
@@ -2043,7 +1910,7 @@ export class JarvisStreamService {
       this.consultationAuditLog.splice(0, this.consultationAuditLog.length - 50);
     }
     console.info(
-      `[ConsultAudit] turn=#${turnId} channel=${channel} vault=${vaultId} stages=${stages.join('->')} session=${sessionTurns} decisions=${routing.recentDecisionsCount} hits=${routing.hits.length}/${routing.totalAtoms} route=${routing.route}`
+      `[ConsultAudit] turn=#${turnId} vault=${entry.vaultId} revision=${entry.revision} session=${sessionTurns} decisions=${routing.recentDecisionsCount} hits=${routing.hits.length}/${routing.totalAtoms}`
     );
   }
 
@@ -2251,11 +2118,17 @@ export class JarvisStreamService {
       this.stopCurrent();
       this.segments = [];
       this.lastSpeakerVerification = undefined;
-      this.pendingSpeakerOnboarding = null;
+      this.clearPendingSpeakerOnboarding();
     }
     const changed = v !== vaults.active || v === vaults.guest;
     if (changed && typeof window !== 'undefined') window.electronAPI?.dismissLocal?.();
     if (changed) {
+      this.clearPendingSpeakerOnboarding();
+      this.segments=[];
+      this.lastSpeakerVerification=undefined;
+      this.lastAudioBuffer=undefined;
+      this.currentQuery=this.currentSpokenAnswer='';
+      this.ttsSink.audibleText='';
       if(typeof window!=='undefined')window.electronAPI?.clearDesktopContext?.();
       this.desktop.reset();
       this.sessionEpoch += 1;
@@ -2829,7 +2702,7 @@ export class JarvisStreamService {
     }
     if (intent?.kind === 'inspect') {
       const memory=intent.query.kind==='memory';
-      if(memory && (activeVault===vaults.guest || (activeVaultId==='owner'&&!owner) || (voice&&!owner&&!this.isManualVoiceSessionTurn))){
+      if(memory && (activeVault===vaults.guest || (activeVaultId==='owner'&&!owner) || (voice&&!owner&&recognizedProfile(this.lastSpeakerVerification)!==activeVault))){
         await finishWithReply('Confirme sua identidade no perfil ativo para consultar a memória, senhor.');
         return 'handled';
       }
@@ -3471,7 +3344,7 @@ export class JarvisStreamService {
       /(?:salv[ae]|guard[ae])\s+(?:a\s+)?(?:minha\s+voz|meu\s+perfil\s+vocal)/i.test(text) ||
       /(?:calibrar\s+voz|cadastrar\s+voz|gravar\s+minha\s+voz|registrar\s+voz)/i.test(text)
     ) {
-      return { toolName: 'enroll_voice', args: { profileName: 'Senhor', role: 'owner' } };
+      return { toolName: 'enroll_voice', args: {} };
     }
 
     // === NOTAS: abrir painel ===
@@ -5425,11 +5298,11 @@ export class JarvisStreamService {
     };
     const actionDesc = FRIENDLY_TOOL_ACTIONS[toolName] || toolName.replace(/_/g, ' ');
     const isPermissionDenial =
-      /acesso restrito|apenas o ricardo|visitantes s[oó] podem|perfil familiar n[aã]o possui permiss[aã]o|SPEAKER_PERMISSION_DENIED/i.test(
+      /acesso restrito|apenas o proprietario|visitantes s[oó] podem|perfil familiar n[aã]o possui permiss[aã]o|SPEAKER_PERMISSION_DENIED/i.test(
         rawError || ''
       );
     if (isPermissionDenial) {
-      return `Desculpe, mas apenas o Ricardo tem permissão para ${actionDesc}.`;
+      return `Desculpe, mas apenas o proprietário tem permissão para ${actionDesc}.`;
     }
 
     const errDetail = (rawError || '')
@@ -5861,7 +5734,7 @@ export class JarvisStreamService {
         score: 1.0,
         ownerEnrolled: status?.ownerEnrolled,
       };
-      this.pendingSpeakerOnboarding = null;
+      this.clearPendingSpeakerOnboarding();
 
       const intent = this.parseTurnIntent(prompt);
       if (isProfileMemoryIntent(intent)) {
@@ -6613,7 +6486,7 @@ export class JarvisStreamService {
         const res = await window.electronAPI.transcribeAudio(audioBufferToSend, 'active', {
           id: requestVault,
           words: options?.skipSpeakerAuth ? [] : vocabulary(),
-          localOnly: options?.localOnly,
+          localOnly: this.pendingSpeakerOnboarding ? true : options?.localOnly,
           skipSpeakerAuth: options?.skipSpeakerAuth,
           passiveSpeakerCheck: options?.passiveSpeakerCheck,
           streamId: options?.streamId,
@@ -6744,6 +6617,7 @@ export class JarvisStreamService {
     wake?: {
       text: string;
       auth?: JarvisStreamService['lastSpeakerVerification'];
+      sample?:ArrayBuffer;
       manualSession?: boolean;
       localOnly?: boolean;
       wasBargeIn?: boolean;
@@ -6868,7 +6742,7 @@ export class JarvisStreamService {
         : {verified:false,role:'guest',speaker:'Visitante'};
       this.lastAudioBuffer = undefined;
       this.currentQuery = '';
-      this.pendingSpeakerOnboarding = null;
+      this.clearPendingSpeakerOnboarding();
       this.segments = [];
     }
     this.isManualVoiceSessionTurn = isManualSession;
@@ -6877,10 +6751,10 @@ export class JarvisStreamService {
       this.currentQuery = '';
       this.lastAudioBuffer = undefined;
     }
-    if (wake?.text) this.segments = [{ seq: this.nextSeq++, text: wake.text, auth: wake.auth }];
+    if (wake?.text) this.segments = [{ seq: this.nextSeq++, text: wake.text, auth: wake.auth, audio:wake.sample }];
     else if (isManualSession) this.segments = [];
 
-    if ((isManualSession || !wake) && preferences?.live && audioBlob) {
+    if ((isManualSession || !wake) && preferences?.live && audioBlob && voiceProfile!==vaults.guest) {
       try {
         if (!api?.engineLive) throw Error('Tempo real indisponível.');
         const wav = await convertBlobTo16kWav(audioBlob);
@@ -6890,8 +6764,16 @@ export class JarvisStreamService {
         if (requireBiometrics) {
           const auth = await api.voiceVerify?.(wav);
           if (!isCurrent()) return;
-          if (!auth || (auth.ownerEnrolled && !auth.verified)) throw Error('Não consegui verificar sua voz.');
-          liveOwner=auth.ownerEnrolled && auth.verified && voiceProfile.vault_id==='owner';
+          const identified=recognizedProfile(auth);
+          if (!identified || identified!==voiceProfile) {
+            this.activateVault(identified??vaults.guest,'Voz');
+            mySessionEpoch=this.sessionEpoch;
+            voiceProfile=vaults.active;
+            const result=await this.processSpeakerOnboardingTurn('Jarvis',wav,auth,{direct:true,callbacks:cb,current:isCurrent});
+            if (!result.handled) cb.onError?.('Identidade alterada. Repita o pedido no perfil ativo.');
+            return;
+          }
+          liveOwner=!!auth?.ownerEnrolled && auth.verified && voiceProfile.vault_id==='owner';
         }
         this.liveInProgress = true;
         this.audioPlayer.setOnEnd(()=>cb.onAudioEnd?.());
@@ -6960,7 +6842,7 @@ export class JarvisStreamService {
           passiveSpeakerCheck: requireBiometrics && isManualSession,
           streamId: wake?.streamId,
         });
-        if (segment.text && (isCurrent() || (!isManualSession && !this.isManualVoiceSessionTurn))) this.segments.push(segment);
+        if (segment.text && isCurrent()) this.segments.push(segment);
       })();
       this.sttInflight.add(p);
       try {
@@ -6987,7 +6869,7 @@ export class JarvisStreamService {
     const last = [...this.segments].sort((a, b) => b.seq - a.seq)[0];
     const recognized = requireBiometrics ? recognizedProfile(last?.auth) : undefined;
     if (last && requireBiometrics) {
-      this.lastAudioBuffer = last.audio;
+      this.lastAudioBuffer = undefined;
       this.lastSpeakerVerification = undefined;
       // Never join a previous speaker's utterance to a different profile.
       this.segments = this.segments.filter(s=>s===last || (recognized && recognizedProfile(s.auth)===recognized));
@@ -7031,6 +6913,24 @@ export class JarvisStreamService {
         passiveSpeaker: requireBiometrics ? authForGate : undefined,
         matchedSecondary: !!recognized && recognized.vault_id!=='owner',
       });
+      // Uma voz distante da assinatura do dono só pode responder ao cadastro local
+      // em primeiro plano. Nenhuma consulta ou comando abaixo é liberado por isso.
+      const metrics=wake?.metrics;
+      const directGuest=gateDecision.reason==='rejected_background' && !recognized &&
+        last?.auth?.ownerEnrolled && last.auth.speaker==='Desconhecido' && metrics &&
+        metrics.activeDb>=-32.5 && metrics.snrOverAmbientDb>=6.5 &&
+        (this.pendingSpeakerOnboarding || /^(?:(?:oi|olá|ei)[, ]+)?jarvis\b/i.test(merged));
+      if (directGuest) {
+        this.segments=[];
+        if (vaults.active!==vaults.guest) {
+          this.activateVault(vaults.guest,'Voz');
+          mySessionEpoch=this.sessionEpoch;
+          voiceProfile=vaults.guest;
+          this.orbChannel=true;
+        }
+        await this.processSpeakerOnboardingTurn(merged,last.audio,last.auth,{direct:true,callbacks:cb,current:isCurrent});
+        return;
+      }
       if (!gateDecision.accept) {
         this.segments = [];
         cb.onAudioEnd?.();
@@ -7039,9 +6939,14 @@ export class JarvisStreamService {
     }
 
     if (last && requireBiometrics && isCurrent()) {
-      const needsIdentity = !isManualSession || !!last.auth?.ownerEnrolled || (!!audioBlob && !last.auth);
+      const needsIdentity = !isManualSession || !!last.auth || !!audioBlob;
+      if (recognized && this.pendingSpeakerOnboarding) {
+        this.lastAudioBuffer=undefined;
+        const result=await this.processSpeakerOnboardingTurn(merged,last.audio,last.auth,{direct:true,callbacks:cb,current:isCurrent});
+        if (result.handled) {this.segments=[];return;}
+      }
       const next = recognized || (needsIdentity ? vaults.guest : voiceProfile);
-      if (next !== voiceProfile || recognized || !isManualSession) {
+      if (next !== voiceProfile || recognized) {
         this.activateVault(next,'Voz');
         // Only the switch caused by this accepted segment continues the same turn.
         mySessionEpoch = this.sessionEpoch;
@@ -7049,9 +6954,11 @@ export class JarvisStreamService {
         this.orbChannel = isManualSession;
       }
       this.lastSpeakerVerification = recognized ? last.auth : undefined;
-      if (isManualSession && needsIdentity && !recognized) {
+      this.lastAudioBuffer=recognized ? last.audio : undefined;
+      if (needsIdentity && !recognized) {
         this.segments=[];
-        await this.unverifiedVoice(merged,cb,isCurrent);
+        const result=await this.processSpeakerOnboardingTurn(merged,last.audio,last.auth,{direct:true,callbacks:cb,current:isCurrent});
+        if (!result.handled && isCurrent()) await this.unverifiedVoice(merged,cb,isCurrent);
         return;
       }
     }
@@ -7094,50 +7001,6 @@ export class JarvisStreamService {
     this.currentSpokenAnswer = '';
     if (isManualSession || this.orbChannel) {
       this.orbSessionMemory.recordUserTurn(vaults.active.vault_id, merged, Date.now());
-    }
-
-    // FASE -2: Máquina de Estados de Identificação Social em 2 Perguntas (apenas fora de sessão manual contínua)
-    if (!isManualSession) {
-      let onboardingHandled = false;
-      let onboardingAudioEndFired = false;
-      const onboardingCallbacks: StreamCallbacks = {
-        ...cb,
-        onAudioEnd: () => {
-          onboardingAudioEndFired = true;
-          cb.onAudioEnd?.();
-        },
-      };
-      try {
-        const onboardingOutcome = await this.processSpeakerOnboardingTurn(
-          merged,
-          this.lastAudioBuffer,
-          this.lastSpeakerVerification,
-          { speak: true, callbacks: onboardingCallbacks }
-        );
-        if (onboardingOutcome.handled) {
-          onboardingHandled = true;
-          const sttElapsed = tSttDone ? tSttDone - tAudioStart : this.lastSttMs;
-          this.emitTurnTelemetry({
-            sttProvider: this.lastSttProvider || 'whisper-local',
-            sttMs: sttElapsed,
-            llmProvider: 'social-onboarding',
-            llmModel: 'speaker-onboarding-fsm',
-            llmFirstTokenMs: 0,
-            firstSpeechMs: tFirstAudio !== null ? tFirstAudio - tAudioStart : performance.now() - tAudioStart,
-          });
-          this.segments = [];
-          return;
-        }
-      } catch (onboardingErr) {
-        console.error('[Onboarding FSM] Erro inesperado no turno de identificação:', onboardingErr);
-        onboardingHandled = true;
-        this.segments = [];
-        return;
-      } finally {
-        if (onboardingHandled && !onboardingAudioEndFired) {
-          cb.onAudioEnd?.();
-        }
-      }
     }
 
     const steps: AgentStep[] = [];
@@ -7324,7 +7187,7 @@ export class JarvisStreamService {
         if (!perm.allowed) {
           const denyMsg =
             perm.reason ||
-            `Por segurança, apenas o Ricardo tem permissão para executar ${localTool.toolName}.`;
+            `Por segurança, apenas o proprietário tem permissão para executar ${localTool.toolName}.`;
           cb.onToken?.(denyMsg, denyMsg);
           await this.speakTextFallback(denyMsg, cb);
           this.emitTurnTelemetry({

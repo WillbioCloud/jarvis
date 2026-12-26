@@ -120,7 +120,6 @@ export interface OrbDiagnosticEntry {
   quietFloorDb?: number;
   ambientSourceDb?: number;
   snrOverAmbientDb?: number;
-  speakerScore?: number;
   serverRunning?: boolean;
 }
 
@@ -418,7 +417,6 @@ export class OrbAudioGate {
       ...(typeof fields.quietFloorDb === 'number' ? { quietFloorDb: fields.quietFloorDb } : {}),
       ...(typeof fields.ambientSourceDb === 'number' ? { ambientSourceDb: fields.ambientSourceDb } : {}),
       ...(typeof fields.snrOverAmbientDb === 'number' ? { snrOverAmbientDb: fields.snrOverAmbientDb } : {}),
-      ...(typeof fields.speakerScore === 'number' ? { speakerScore: fields.speakerScore } : {}),
       ...(typeof fields.serverRunning === 'boolean' ? { serverRunning: fields.serverRunning } : {}),
     };
 
@@ -693,7 +691,6 @@ export class OrbAudioGate {
           charCount: clean.length,
           activeDb: params.metrics?.activeDb,
           snrOverAmbientDb: params.metrics?.snrOverAmbientDb,
-          speakerScore: passive.score,
         });
         this.emit({
           stage: 'post_stt',
@@ -734,7 +731,6 @@ export class OrbAudioGate {
           charCount: clean.length,
           activeDb: m?.activeDb,
           snrOverAmbientDb: m?.snrOverAmbientDb,
-          speakerScore: score,
         });
         this.emit({
           stage: 'post_stt',
@@ -754,7 +750,6 @@ export class OrbAudioGate {
         charCount: clean.length,
         activeDb: m?.activeDb,
         snrOverAmbientDb: m?.snrOverAmbientDb,
-        speakerScore: score,
       });
       this.emit({
         stage: 'post_stt',

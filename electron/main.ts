@@ -1559,14 +1559,12 @@ function setupIPC() {
       const isLocalOnlySession = selected === 'local' || Boolean(hints?.localOnly);
       const { skipSpeakerAuth, passiveSpeakerCheck } = speakerChecks(preferences.requireBiometrics, hints);
 
-      // Armazena o último buffer de áudio capturado; em sessão manual contínua faz apenas checagem passiva sem criar clusters nem pedir identificação
-      if (!skipSpeakerAuth) speakerAuth.setLastAudioBuffer(arrayBuffer);
       let speakerVerification: any = null;
       if (!skipSpeakerAuth) {
         try {
           speakerVerification = await speakerAuth.verifySpeaker(arrayBuffer);
         } catch (authErr) {
-          console.warn('[SpeakerAuth] Exceção na verificação biométrica vocal:', authErr);
+          console.warn('[SpeakerAuth] Falha na verificação vocal.');
         }
       } else if (passiveSpeakerCheck) {
         try {
@@ -1585,7 +1583,7 @@ function setupIPC() {
             };
           }
         } catch (authErr) {
-          console.warn('[SpeakerAuth] Exceção na verificação passiva:', authErr);
+          console.warn('[SpeakerAuth] Falha na verificação passiva.');
         }
       }
 
@@ -1596,13 +1594,9 @@ function setupIPC() {
               vault_id: sv.vault_id,
               speaker: sv.speaker,
               role: sv.role,
-              relation: sv.relation,
-              voiceHint: sv.voiceHint,
               score: sv.score,
               threshold: speakerAuth.getVoiceStatus().verifyThreshold,
               ownerEnrolled: sv.ownerEnrolled,
-              isRecurringHouseholdVoice: sv.isRecurringHouseholdVoice,
-              householdVoiceSummary: sv.householdVoiceSummary,
             }
           : undefined;
 
@@ -1719,8 +1713,9 @@ function setupIPC() {
   engines.enableConversation(delegate,async (wav,profile)=>{
     if (!speakerAuth.getVoiceStatus().ownerEnrolled) return profile==='owner' && !voice.read().requireBiometrics;
     const who=await speakerAuth.verifySpeaker(wav,{skipClusterRegistration:true});
-    if (profile !== 'owner') return who.role==='family' && who.vault_id===profile;
-    return !!who.verified && who.role==='owner';
+    const matched=who.verified && who.role==='owner' && who.vault_id==='owner' ? 'owner' :
+      (who.role==='family' || who.role==='guest') && who.vault_id!=='owner' ? who.vault_id : undefined;
+    return matched && matched===profile ? true : matched || false;
   },()=>{
     const vision=engines.store.selected('vision');
     const model=[vision,engines.store.selected('planner')].find(m=>
@@ -1775,8 +1770,8 @@ function setupIPC() {
     return loadMemoryFromDisk(app.getPath('userData'));
   });
 
-  ipcMain.handle('memory:save', (_e, data: any) => {
-    return saveMemoryToDisk(data, app.getPath('userData'));
+  ipcMain.handle('memory:save', (_e, data: any, expectedRevision?: string) => {
+    return saveMemoryToDisk(data, app.getPath('userData'), false, expectedRevision);
   });
   ipcMain.on('memory:receipt', (event, status: unknown) => {
     if (event.senderFrame !== mainWindow?.webContents.mainFrame) return;
@@ -1793,25 +1788,10 @@ function setupIPC() {
   });
 
   // Biometria Vocal (Etapa 5.5 / Etapa 14)
-  ipcMain.handle(
-    'voice:enroll',
-    async (_e, wavBuffer: ArrayBuffer, profileName?: string, role?: 'owner' | 'family' | 'guest', relation?: string) => {
-      return speakerAuth.enrollVoiceSample(wavBuffer, profileName, role, relation);
-    }
-  );
-
-  ipcMain.handle(
-    'voice:enroll-multiple',
-    async (
-      _e,
-      wavBuffers: ArrayBuffer[],
-      profileName: string,
-      role?: 'owner' | 'family' | 'guest',
-      relation?: string
-    ) => {
-      return speakerAuth.enrollMultipleSamples(wavBuffers, profileName, role || 'guest', relation);
-    }
-  );
+  // Nenhuma ferramenta do modelo cadastra ou substitui uma voz por nome.
+  const requireProfile = () => ({success:false,error:'Use o cadastro do perfil em Memória > Voz.'});
+  ipcMain.handle('voice:enroll',requireProfile);
+  ipcMain.handle('voice:enroll-multiple',requireProfile);
 
   ipcMain.handle('voice:household-summary', () => {
     return speakerAuth.getRecurringHouseholdSummary();
@@ -1822,22 +1802,53 @@ function setupIPC() {
     return speakerAuth.verifySpeaker(wavBuffer);
   });
 
-  ipcMain.handle('voice:vault', async (_e, id: string, name: string, buffers: ArrayBuffer[]) => {
-    if (!/^(owner|[0-9a-f-]{36}|(?:guest|family)_\w+)$/.test(id) || !name.trim() || buffers.length !== 3 ||
-        buffers.some(b => !(b instanceof ArrayBuffer) || b.byteLength < 32044 || b.byteLength > 960044))
-      return {success:false,error:'Grave três amostras de pelo menos um segundo.'};
-    const role = speakerAuth.getVoiceStatus().profiles.find(p=>p.id === id)?.role || (id === 'owner' ? 'owner' : 'guest');
+  const pendingVoice=new Map<string,{cancelled:boolean; committed:boolean}>();
+  ipcMain.handle('voice:cancel-registration',async(event,id:string)=>{
+    if (event.senderFrame!==mainWindow?.webContents.mainFrame) return false;
+    const op=pendingVoice.get(id);
+    if (!op) return false;
+    op.cancelled=true;
+    if (op.committed && !(await speakerAuth.resetVoiceprints(id)).success) return false;
+    pendingVoice.delete(id);
+    return true;
+  });
+  ipcMain.handle('voice:vault',async(event,id:string,name:string,buffers:ArrayBuffer[],approval?:ArrayBuffer)=>{
+    const denied={success:false,error:'Não foi possível autorizar ou confirmar o cadastro vocal.'};
+    if (!mainWindow || event.senderFrame!==mainWindow.webContents.mainFrame ||
+        !/^(owner|[0-9a-f-]{36}|(?:guest|family)_\w+)$/.test(id) || typeof name!=='string' || !name.trim() ||
+        !Array.isArray(buffers) || buffers.length!==3 || pendingVoice.has(id) ||
+        buffers.some(b=>!(b instanceof ArrayBuffer) || b.byteLength<32044 || b.byteLength>960044)) return denied;
+    const op={cancelled:false,committed:false};
+    pendingVoice.set(id,op);
+    const deadline=Date.now()+25000;
+    const current=()=>!op.cancelled && Date.now()<deadline && !event.sender.isDestroyed() &&
+      event.senderFrame===mainWindow?.webContents.mainFrame;
     try {
-      const result = await speakerAuth.enrollMultipleSamples(buffers,name,role,undefined,id);
+      if (approval!==undefined) {
+        if (id==='owner' || !(approval instanceof ArrayBuffer) || !voice.read().requireBiometrics) return denied;
+        const auth=await speakerAuth.verifySpeaker(approval,{skipClusterRegistration:true});
+        if (!auth.verified || auth.role!=='owner' || auth.vault_id!=='owner') return denied;
+      } else {
+        const choice=await dialog.showMessageBox(mainWindow,{type:'question',buttons:['Cancelar','Autorizar cadastro'],
+          defaultId:0,cancelId:0,message:'Autorizar a assinatura vocal local de '+name+'?',detail:'Confirme somente com consentimento da pessoa e autorização do proprietário.'});
+        if (choice.response!==1) return denied;
+      }
+      if (!current() || speakerAuth.getVoiceStatus().profiles.some(p=>p.id===id || p.vault_id===id)) return denied;
+      const result=await speakerAuth.enrollMultipleSamples(buffers,name,id==='owner'?'owner':'guest',undefined,id,current);
       if (!result.success) return {success:false,error:result.error};
-      const loaded = speakerAuth.loadFromDisk();
-      const status = speakerAuth.getVoiceStatus();
-      const profile = status.profiles.find(p=>p.id===id);
-      if (!loaded || !profile || profile.samplesCount!==result.profile?.samplesCount || profile.samplesCount<3)
-        return {success:false,error:'Falha ao reler a assinatura em disco.'};
-      return {success:true,samplesCount:profile.samplesCount,engine:status.engine};
+      op.committed=true;
+      const status=speakerAuth.getVoiceStatus();
+      const profile=status.profiles.find(p=>p.id===id && p.vault_id===id);
+      if (!current() || profile?.samplesCount!==3) {
+        await speakerAuth.resetVoiceprints(id);
+        return denied;
+      }
+      return {success:true,vault_id:id,samplesCount:3,engine:status.engine};
     } finally {
       for (const wav of buffers) new Uint8Array(wav).fill(0);
+      if (approval instanceof ArrayBuffer) new Uint8Array(approval).fill(0);
+      if (approval && op.committed) setTimeout(()=>{ if (pendingVoice.get(id)===op) pendingVoice.delete(id); },5000);
+      else pendingVoice.delete(id);
     }
   });
 
@@ -1866,9 +1877,7 @@ function setupIPC() {
     return speakerAuth.resetVoiceprints(profileId);
   });
 
-  ipcMain.handle('voice:remove-profile', (_e, nameOrId: string) => {
-    return speakerAuth.removeVoiceProfile(nameOrId);
-  });
+  ipcMain.handle('voice:remove-profile',requireProfile);
 
   // Motor Sistema 1 (Etapa 5.5 - Sub-tarefa 5.5.2)
   ipcMain.handle('systemone:decide', async (_e, query: string, context?: any) => {

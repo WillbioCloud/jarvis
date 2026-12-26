@@ -241,7 +241,7 @@ export default function App() {
       dictation.cancel();
       setFile(undefined);
       setNotice('');
-      if (orbSessionController.sessionActive) orbSessionController.stopSession();
+      if (orbSessionController.sessionActive && vaults.source!=='Voz') orbSessionController.stopSession();
       liveStepsRef.current = [];
       setLiveSteps([]);
       pendingImagesRef.current = [];
@@ -799,7 +799,9 @@ export default function App() {
         setAssistantState('thinking');
         void runVoicePipeline(null,{text,auth});
       },
-      onWakeDetected: (commandRemainder, auth) => {
+      registeringVoice: () => !!jarvisStreamService.getPendingSpeakerOnboarding(),
+      cancelRegistration: () => jarvisStreamService.clearPendingSpeakerOnboarding(),
+      onWakeDetected: (commandRemainder, auth, sample) => {
         if (wakeWordService.greetingProtected || orbSessionController.sessionActive || dictation.isActive()) return;
         console.log(`[Jarvis Wake] Palavra-chave detectada! Ordem: ${commandRemainder ? `${commandRemainder.length} chars` : '0 chars'}`);
         const wasSpeaking = assistantStateRef.current === 'speaking';
@@ -824,9 +826,11 @@ export default function App() {
 
         // 4. Se o usuário falou uma ordem completa junto ("Jarvis, que horas são"), processa direto
         if (commandRemainder && commandRemainder.trim().length >= 2) {
+          const session=startupMemory.inventory().version.session;
           setTimeout(() => {
+            if (startupMemory.inventory().version.session!==session) return;
             setAssistantState('thinking');
-            void runVoicePipeline(null, {text:commandRemainder.trim(), auth});
+            void runVoicePipeline(null, {text:commandRemainder.trim(), auth, sample});
           }, 400);
           return;
         }
@@ -1171,11 +1175,13 @@ export default function App() {
       setTimeout(async () => {
         try {
         await startupMemory.ready;
+        if (!vaults.items[0].name && vaults.active===vaults.items[0]) {
+          window.dispatchEvent(new Event('jarvis:setup-owner'));
+          return;
+        }
         if ((await window.electronAPI?.voicePreferences?.())?.requireBiometrics === false) return;
         const status = await window.electronAPI?.voiceStatus?.();
         if (!status || !startupMemory.isLoaded) return;
-        const owner = status.profiles.find(p=>p.id==='owner');
-        if (vaults.active.vault_id==='owner') startupMemory.syncBiometricProfileAtom({enrolled:status.ownerEnrolled,speaker:owner?.name,samplesCount:owner?.samplesCount,engine:status.engine});
         if (!status.ownerEnrolled) {
           window.dispatchEvent(new Event('jarvis:setup-owner'));
           return;
@@ -1260,7 +1266,7 @@ export default function App() {
 
   useEffect(() => {
     const setup = () => {
-      if (vaults.active !== vaults.items[0]) jarvisStreamService.activateVault(vaults.items[0]);
+      if (vaults.active !== vaults.items[0]) return;
       setNeedsOwner(true);
       setOwnerSetup(n=>n+1);
       switchToMode('hud');
@@ -1516,7 +1522,7 @@ export default function App() {
         {ownerVoiceConfirmPending && (
           <div className="no-drag mx-4 mt-2 p-2.5 rounded-xl bg-cyan-950/80 border border-cyan-400/50 flex items-center justify-between gap-3 shrink-0 z-10">
             <span className="text-[11px] text-cyan-100">
-              Identificação vocal incerta para Ricardo (Dono). Deseja atualizar o perfil biométrico com as últimas amostras?
+              Atualize o reconhecimento do proprietário na aba Voz da Memória.
             </span>
             <button
               onClick={async () => {

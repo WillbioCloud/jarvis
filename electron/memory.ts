@@ -4,6 +4,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 
 let customMemoryPathForTesting: string | null = null;
 
@@ -22,6 +23,7 @@ export interface MemoryLoadResult {
   success: boolean;
   data: any;
   needMigration: boolean;
+  diskRevision?: string;
   corrupted?: boolean;
   error?: string;
 }
@@ -31,38 +33,21 @@ export interface MemorySaveResult {
   error?: string;
 }
 
-export const HARD_MAX_TOTAL_ATOMS = 150;
-
-/**
- * Impõe o teto rígido absoluto de 150 átomos em jarvis_memory.json no SSD (Etapa 14 — Parte E),
- * evictando primeiro átomos expirados e não-fixados mais fracos/antigos.
- */
-export function enforceHardSsdAtomLimit(atoms: any[], maxTotal = HARD_MAX_TOTAL_ATOMS): any[] {
-  if (!Array.isArray(atoms)) return [];
-  const now = Date.now();
-  let filtered = atoms.filter((a) => a && (!a.expiresAt || a.expiresAt > now));
-  if (filtered.length <= maxTotal) return filtered;
-
-  const nonPinned = filtered.filter((a) => !a.pinned && a.source !== 'explicit');
-  const pinned = filtered.filter((a) => a.pinned || a.source === 'explicit');
-
-  nonPinned.sort((a, b) => (a.w || 5) - (b.w || 5) || (a.t || 0) - (b.t || 0));
-
-  const excess = filtered.length - maxTotal;
-  if (nonPinned.length >= excess) {
-    const keepNonPinned = nonPinned.slice(excess);
-    return [...pinned, ...keepNonPinned].sort((a, b) => (b.w || 5) - (a.w || 5) || (b.t || 0) - (a.t || 0));
+// A revisão fica só no IPC. O JSON continua compatível com os arquivos anteriores.
+const revisionOf = (raw: string) => createHash('sha256').update(raw).digest('hex');
+function diskRevision(file: string) {
+  try { return revisionOf(fs.readFileSync(file, 'utf-8')); }
+  catch (error: any) {
+    if (error?.code === 'ENOENT') return 'missing';
+    throw error;
   }
+}
 
-  // Se até os fixados excederem o teto absoluto de 150, preserva os mais fortes/recentes e sementes críticas
-  pinned.sort((a, b) => {
-    const aCrit = a.k === 'regra_comportamento' || a.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
-    const bCrit = b.k === 'regra_comportamento' || b.k === 'bio_perfil_vocal_senhor' ? 100 : 0;
-    return (aCrit + (a.w || 5)) - (bCrit + (b.w || 5)) || (a.t || 0) - (b.t || 0);
-  });
-  return pinned
-    .slice(pinned.length - maxTotal)
-    .sort((a, b) => (b.w || 5) - (a.w || 5) || (b.t || 0) - (a.t || 0));
+// Preserve campos legados opcionais. Um payload inválido não pode substituir o último JSON válido.
+function validStore(data: any): boolean {
+  return Array.isArray(data?.atoms) && data.atoms.every((a: any) =>
+    typeof a?.k === 'string' && a.k.length > 0 && typeof a.v === 'string'
+    && (a.expiresAt == null || Number.isFinite(a.expiresAt)));
 }
 
 /**
@@ -75,37 +60,26 @@ export function enforceHardSsdAtomLimit(atoms: any[], maxTotal = HARD_MAX_TOTAL_
 export function loadMemoryFromDisk(userDataDir?: string): MemoryLoadResult {
   const memoryFilePath = getMemoryFilePath(userDataDir);
   try {
-    if (fs.existsSync(memoryFilePath)) {
-      const raw = fs.readFileSync(memoryFilePath, 'utf-8');
+    const raw = fs.readFileSync(memoryFilePath, 'utf-8');
+    try {
+      const parsed = JSON.parse(raw);
+      if (!validStore(parsed)) throw new Error('Estrutura inválida');
+      return { success: true, data: parsed, needMigration: false, diskRevision: revisionOf(raw) };
+    } catch {
+      const dir = path.dirname(memoryFilePath);
+      const corruptPath = path.join(dir, `jarvis_memory.corrupt-${Date.now()}.json`);
       try {
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.atoms)) {
-          return { success: true, data: parsed, needMigration: false };
-        } else {
-          throw new Error('Estrutura inválida: propriedade "atoms" deve ser um array.');
-        }
-      } catch (parseErr: any) {
-        const dir = path.dirname(memoryFilePath);
-        const corruptPath = path.join(dir, `jarvis_memory.corrupt-${Date.now()}.json`);
-        try {
-          fs.renameSync(memoryFilePath, corruptPath);
-          console.error(`[Memory IPC] Arquivo de memória corrompido! Movido para quarentena: ${corruptPath}`, parseErr?.message || parseErr);
-        } catch (renameErr) {
-          console.error('[Memory IPC] Falha ao mover arquivo de memória corrompido para quarentena:', renameErr);
-        }
-        return {
-          success: true,
-          data: null,
-          needMigration: false,
-          corrupted: true,
-          error: parseErr?.message || 'JSON inválido',
-        };
+        fs.renameSync(memoryFilePath, corruptPath);
+        console.error('[Memory IPC] Arquivo de memória corrompido! Movido para quarentena.');
+      } catch {
+        return { success: false, data: null, needMigration: false, corrupted: true,
+          error: 'Falha ao isolar memória corrompida. Gravação suspensa.' };
       }
+      return { success: true, data: null, needMigration: false, corrupted: true, diskRevision: 'missing', error: 'JSON de memória inválido' };
     }
-    return { success: true, data: null, needMigration: true };
   } catch (e: any) {
-    console.warn('[Memory IPC] Erro ao carregar memória do disco:', e?.message || e);
-    return { success: false, error: e?.message, data: null, needMigration: true };
+    if (e?.code === 'ENOENT') return { success: true, data: null, needMigration: true, diskRevision: 'missing' };
+    return { success: false, error: 'Falha ao ler memória. Gravação suspensa.', data: null, needMigration: false };
   }
 }
 
@@ -113,25 +87,38 @@ export function loadMemoryFromDisk(userDataDir?: string): MemoryLoadResult {
  * Salva a memória no disco com escrita atômica via arquivo temporário (.tmp) e renameSync.
  * Impede truncamento ou corrupção caso o processo seja interrompido durante a escrita.
  */
-export function saveMemoryToDisk(data: any, userDataDir?: string, injectSaveFailure?: boolean): MemorySaveResult {
+export function saveMemoryToDisk(data: any, userDataDir?: string, injectSaveFailure?: boolean, expectedRevision?: string): MemorySaveResult {
   const memoryFilePath = getMemoryFilePath(userDataDir);
   const dir = path.dirname(memoryFilePath);
   const tempFilePath = path.join(dir, `jarvis_memory.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
 
   try {
-    const sanitizedData =
-      data && Array.isArray(data.atoms)
-        ? { ...data, atoms: enforceHardSsdAtomLimit(data.atoms, HARD_MAX_TOTAL_ATOMS) }
-        : data;
-    const content = JSON.stringify(sanitizedData, null, 2);
+    if (!validStore(data)) throw new Error('Estrutura de memória inválida. Gravação recusada.');
+    const content = JSON.stringify(data, null, 2);
     // Simulação de interrupção abrupta no meio da escrita temporária para testes de resiliência
     if (injectSaveFailure) {
       fs.writeFileSync(tempFilePath, content.slice(0, 15), 'utf-8');
       throw new Error('Falha simulada durante escrita no arquivo temporário');
     }
 
-    fs.writeFileSync(tempFilePath, content, 'utf-8');
-    fs.renameSync(tempFilePath, memoryFilePath);
+    fs.writeFileSync(tempFilePath, content, { encoding: 'utf-8', flag: 'wx', flush: true });
+    const written = fs.readFileSync(tempFilePath, 'utf-8');
+    if (written !== content || !validStore(JSON.parse(written))) {
+      throw new Error('Falha na verificação do arquivo temporário de memória.');
+    }
+    // No Windows, um leitor pode bloquear a troca brevemente. Nunca remova o destino.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (expectedRevision !== undefined && diskRevision(memoryFilePath) !== expectedRevision) {
+          throw new Error('A memória em disco mudou. Recarregue antes de salvar.');
+        }
+        fs.renameSync(tempFilePath, memoryFilePath);
+        break;
+      } catch (e: any) {
+        if (process.platform !== 'win32' || attempt >= 3 || !['EPERM', 'EBUSY'].includes(e?.code)) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 * 2 ** attempt);
+      }
+    }
     return { success: true };
   } catch (e: any) {
     try {
@@ -139,7 +126,9 @@ export function saveMemoryToDisk(data: any, userDataDir?: string, injectSaveFail
         fs.unlinkSync(tempFilePath);
       }
     } catch {}
-    console.error('[Memory IPC] Erro ao salvar memória no disco:', e?.message || e);
-    return { success: false, error: e?.message || 'Falha ao gravar jarvis_memory.json' };
+    const error = e?.code === 'ENOSPC' ? 'Espaço insuficiente para gravar a memória.' :
+      e?.message || 'Falha ao gravar jarvis_memory.json';
+    console.error('[Memory IPC] Erro ao salvar memória no disco.', e?.code || 'Falha de validação ou confirmação.');
+    return { success: false, error };
   }
 }
