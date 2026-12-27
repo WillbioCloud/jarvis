@@ -79,6 +79,18 @@ do {
 } while ($watch.ElapsedMilliseconds -lt 5500)
 `;
 
+// ssfBITBUCKET is a virtual shell folder. Opening it never accepts a path or
+// performs an operation on any item. Confirm its canonical Explorer location.
+export async function openRecycleBin(verify=confirmOpened, open=()=>windows(
+  '(New-Object -ComObject Shell.Application).Open(10)',{})):Promise<LocalResult> {
+  try {
+    await open();
+    if (await verify('folder','::{645FF040-5081-101B-9F08-00AA002F954E}'))
+      return {ok:true,verified:true,message:'Abri a Lixeira, senhor.'};
+  } catch {}
+  return rejected('Não consegui confirmar a Lixeira em primeiro plano, senhor.');
+}
+
 export async function confirmOpened(kind:'folder'|'chrome'|'app'|'package', expected:string) {
   const controller = new AbortController();
   try {

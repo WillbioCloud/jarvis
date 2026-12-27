@@ -1,6 +1,6 @@
 import { BrowserWindow, clipboard, ipcMain, screen } from 'electron';
 import path from 'node:path';
-import { openInstalled, populateComposer } from './windowsApps';
+import { openInstalled, openRecycleBin, populateComposer } from './windowsApps';
 import { desktopFiles, launch_app } from './tools';
 import type { LocalAction, LocalResult } from './localTypes';
 
@@ -191,7 +191,7 @@ export function registerLocalDesktop(getMain: () => BrowserWindow | null) {
         break;
       }
       case 'search_files': case 'create_folder': case 'open_folder':
-        result = await desktopFiles()(action);
+        result = action.kind==='open_folder' && action.folder==='@lixeira' ? await openRecycleBin() : await desktopFiles()(action);
         break;
       default: return null;
     }

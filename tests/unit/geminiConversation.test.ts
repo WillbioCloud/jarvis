@@ -7,6 +7,420 @@ import { queryLiveAtoms } from '../../src/services/liveMemoryQuery';
 import {LiveCoordinator,type Reply,type TaskContext} from '../../electron/engines/liveCoordinator';
 import {OrbDiagnostics} from '../../electron/engines/orbDiagnostics';
 import { GeminiConversation, type LiveNotice, type DesktopResult } from '../../electron/engines/geminiConversation';
+import {bindLiveSpeaker,type LiveVerification} from '../../electron/engines/liveIdentity';
+
+const ownerMatch={verified:true,ownerEnrolled:true,role:'owner' as const,vault_id:'owner',
+  speaker:'NomeAntigo',score:0.98371,voiceHint:'MARCADOR_BIO',centroid:[1,2,3]};
+const otherMatch={...ownerMatch,verified:false,role:'guest' as const,vault_id:'outro-id-local',speaker:'OutroNomeAntigo'};
+async function identityFixture(verify:()=>Promise<LiveVerification>, anonymous=false, inventory=false) {
+  const events:LiveNotice[]=[],frames:any[]=[],lines:string[]=[];
+  const diagnostics=new OrbDiagnostics(line=>lines.push(line));
+  diagnostics.set(true);
+  diagnostics.liveOutput=true;
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send:(s:string,cb?:()=>void)=>{
+    frames.push(JSON.parse(s));cb?.();
+  },close:()=>socket.emit('close',1000)});
+  const emit=(event:any)=>socket.emit('message',JSON.stringify(event));
+  const calls={reads:0,actions:0};
+  const session=new GeminiConversation({
+    key:'fake',open:()=>socket as unknown as WebSocket,verify,isolate:true,anonymous,diagnostics,
+    vocabulary:async()=>'',emit:e=>events.push(e),execute:async()=>{calls.actions++;return 'failed';},
+    memory:async q=>{
+      calls.reads++;
+      if (inventory) return queryLiveAtoms([{k:'proj_a',title:'Projeto: A',v:'Teste',c:'projetos',t:1,w:3}],
+        'owner',q,()=>false,()=>false,'');
+    },
+  });
+  await session.start();
+  socket.emit('open');
+  emit({setupComplete:{}});
+  let seq=0;
+  const ask=(question:string,name='consultar_identidade',pedido=question)=>{
+    session.beginSpeech();
+    emit({serverContent:{inputTranscription:{text:question,finished:true}}});
+    emit({toolCall:{functionCalls:[{id:'q'+(++seq),name,args:{pedido}}]}});
+    session.endSpeech(new ArrayBuffer(32044));
+  };
+  return {session,events,frames,lines,calls,ask,emit};
+}
+const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
+
+test('Live · falha de foco não troca o perfil nem invalida o próximo turno',async t=>{
+  const f=await identityFixture(async()=>bindLiveSpeaker(ownerMatch,'owner','Teste'));
+  t.after(()=>f.session.stop());
+  f.ask('Abra a pasta Azul na Área de Trabalho','executar_no_computador');
+  await settle();
+  assert.equal(f.calls.actions,1);
+  assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.status,'failed');
+  f.ask('Qual o meu perfil ativo?');
+  await settle();
+  assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.identidade.papel,'owner');
+  f.ask('Abra a Lixeira','executar_no_computador');
+  await settle();
+  assert.equal(f.calls.actions,2);
+  assert(!f.events.some(e=>['closed','identity','toolLoop'].includes(e.type)));
+});
+
+test('Live · contagem local do turno confirmado sem depender do modelo nem repetir a leitura',async t=>{
+  const f=await identityFixture(async()=>bindLiveSpeaker(ownerMatch,'owner','Teste'),false,true);
+  t.after(()=>f.session.stop());
+  const q='Total incluindo os registros que não são projetos';
+  f.session.beginSpeech();
+  f.emit({serverContent:{inputTranscription:{text:q,finished:true}}});
+  f.session.endSpeech(new ArrayBuffer(32044));
+  await settle();
+  const last=f.events.at(-1);
+  assert(last?.type==='countHint' && /1 registro ativo.*1 nome identificado/.test(last.data));
+  f.emit({toolCall:{functionCalls:[{name:'consultar_memoria',id:'a',args:{pedido:q}}]}});
+  await settle();
+  assert.equal(f.calls.reads,1);
+  assert.equal(f.events.filter(e=>e.type==='countHint').length,1);
+  f.ask(q,'consultar_memoria','outra pergunta');
+  await settle();
+  assert.equal(f.calls.reads,1);
+  assert.equal(f.events.at(-1)?.type,'toolDenied');
+  f.ask(q,'consultar_memoria');
+  await settle();
+  assert.equal(f.calls.reads,2);
+  assert.equal(f.events.filter(e=>e.type==='countHint').length,2);
+});
+
+test('Live · visitante conversa sem ferramentas e só nova voz cadastrada troca o contexto',async t=>{
+  let result:LiveVerification=false;
+  const f=await identityFixture(async()=>result,true);
+  t.after(()=>f.session.stop());
+  assert(!f.frames[0].setup.tools);
+  assert.deepEqual(f.frames[0].setup.sessionResumption,{});
+  f.ask('Qual é meu perfil ativo?');
+  await settle();
+  assert.deepEqual(f.events.at(-1),{type:'identityHint',identity:{nome:null,papel:null,reconhecimento:'sem_vinculo'}});
+  f.ask('Leia minhas notas','consultar_memoria');
+  await settle();
+  const audio={serverContent:{modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm',data:'pcm'}}]}}};
+  f.emit(audio);
+  await settle();
+  assert.equal(f.events.at(-1)?.type,'audio');
+  result={issue:'technical'};
+  f.ask('Abra a tela','observar_tela');
+  f.emit(audio);
+  await settle();
+  assert.equal(f.events.at(-1)?.type,'voiceUnconfirmed');
+  result=bindLiveSpeaker(ownerMatch,'guest','Visitante');
+  f.ask('Abra a pasta','executar_no_computador');
+  f.emit(audio);
+  await settle();
+  assert.deepEqual(f.events.slice(-2),[{type:'identity',data:'owner'},{type:'closed'}]);
+  assert.deepEqual(f.calls,{reads:0,actions:0});
+  assert.equal(f.frames.filter(e=>e.toolResponse).length,0);
+});
+
+test('Live · descarte, silêncio e ruído suspendem acesso até nova fala, sem depender da geração remota',async t=>{
+  let result:LiveVerification=bindLiveSpeaker(ownerMatch,'owner','Violeta');
+  let checks=0;
+  const f=await identityFixture(async()=>{checks++;return result});
+  t.after(()=>f.session.stop());
+  f.ask('Quem sou eu?');
+  await settle();
+  f.events.length=f.frames.length=0;
+  f.session.beginSpeech();
+  f.session.endSpeech();
+  for(const issue of ['silence','noise','insufficient'] as const) {
+    result={issue};
+    f.ask('Leia minhas notas','consultar_memoria');
+    await settle();
+  }
+  assert.deepEqual(f.events.map(e=>e.type==='voiceUnconfirmed' && e.issue),['discarded','silence','noise','insufficient']);
+  assert.equal(f.frames.length,0);
+  result=bindLiveSpeaker(ownerMatch,'owner','Violeta');
+  f.session.beginSpeech();
+  f.session.endSpeech(new ArrayBuffer(32044));
+  f.emit({serverContent:{inputTranscription:{text:'Qual é o meu perfil ativo, Jarvis?',finished:true}}});
+  await settle();
+  assert.deepEqual(f.events.at(-1),{type:'identityHint',identity:result});
+  assert.equal(checks,5);
+  assert.equal(f.frames.length,0);
+  f.emit({serverContent:{turnComplete:true}});
+  f.ask('Já é visível o meu perfil ativo.','consultar_memoria');
+  await settle();
+  assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.status,'denied');
+  assert.deepEqual(f.events.filter(e=>e.type==='identityHint').map(e=>e.identity.reconhecimento),['voz_confirmada','ambiguo']);
+  assert.deepEqual(f.calls,{reads:0,actions:0});
+});
+
+test('Live · uma voz desconhecida invalida o perfil e a tentativa privada seguinte',async t=>{
+  let checks=0;
+  const f=await identityFixture(async()=>++checks===1?bindLiveSpeaker(ownerMatch,'owner','Violeta'):false);
+  t.after(()=>f.session.stop());
+  f.ask('Quem sou eu?');
+  await settle();
+  f.events.length=f.frames.length=0;
+  f.ask('Qual é o meu perfil ativo?');
+  await settle();
+  f.ask('Leia minhas notas','consultar_memoria');
+  await settle();
+  assert.deepEqual(f.events,[{type:'identity',data:'guest',skipRegistration:true},{type:'closed'}]);
+  assert.deepEqual(f.calls,{reads:0,actions:0});
+  assert.equal(checks,2);
+  assert.equal(f.frames.length,0);
+});
+
+test('Live · fala externa não dirigida não inicia identificação nem autoriza uma ferramenta',async t=>{
+  const f=await identityFixture(async()=>false);
+  t.after(()=>f.session.stop());
+  f.ask('Leia minhas notas','consultar_memoria');
+  await settle();
+  assert.deepEqual(f.events,[{type:'ready'},{type:'identity',data:'guest',skipRegistration:true},{type:'closed'}]);
+  assert.deepEqual(f.calls,{reads:0,actions:0});
+});
+
+test('Live · 111 IDs em duas falas, uma negativa e uma identidade, sem buscas nem ações',async t=>{
+  let checks=0;
+  const f=await identityFixture(async()=>{
+    checks++;
+    return bindLiveSpeaker(ownerMatch,'owner','Violeta');
+  });
+  t.after(()=>f.session.stop());
+  const ids=new Set<string>();
+  const burst=(count:number,name:string,pedido:string)=>{
+    for(let i=0;i<count;i++){
+      const id='retry-'+ids.size;
+      ids.add(id);
+      f.emit({toolCall:{functionCalls:[{id,name,args:{pedido}}]}});
+    }
+  };
+  const replies=()=>f.frames.flatMap(frame=>frame.toolResponse?.functionResponses??[]);
+  f.session.beginSpeech();
+  f.session.endSpeech(new ArrayBuffer(32044));
+  burst(96,'consultar_memoria','Leia todas as minhas notas');
+  await settle();
+  assert.equal(replies().length,0);
+  f.emit({serverContent:{inputTranscription:{text:'Qual é a minha cor favorita?',finished:true}}});
+  await until(()=>replies().length===1);
+  const [denied]=replies();
+  assert.equal(denied.response.status,'denied');
+  assert.equal(denied.scheduling,'SILENT');
+  assert.equal(denied.willContinue,false);
+  assert.match(denied.response.restante,/encerrado/i);
+  assert.equal(f.events.filter(e=>e.type==='toolDenied').length,1);
+  f.session.beginSpeech();
+  f.session.endSpeech(new ArrayBuffer(32044));
+  burst(15,'consultar_identidade','Quem sou eu?');
+  f.emit({serverContent:{inputTranscription:{text:'Qual é o meu ',finished:false}}});
+  await settle();
+  assert.equal(replies().length,1);
+  f.emit({serverContent:{inputTranscription:{text:'perfil ativo?',finished:true}}});
+  await until(()=>replies().length===2);
+  assert.equal(ids.size,111);
+  assert.equal(checks,2);
+  assert.deepEqual(replies().map(r=>[r.id,r.response.status]),[['retry-0','denied'],['retry-96','verified']]);
+  assert.deepEqual(replies()[1].response.identidade,{nome:'Violeta',papel:'owner',reconhecimento:'voz_confirmada'});
+  assert.deepEqual(f.calls,{actions:0,reads:0});
+  assert.equal(f.lines.filter(l=>l.includes('fim denied')).length,1);
+  assert.equal(f.lines.filter(l=>l.includes('transcrição divergente')).length,1);
+  assert.doesNotMatch(f.lines.join(''),/Violeta|score|MARCADOR_BIO|centroid|0\.98371|NomeAntigo/);
+});
+
+test('Live · insistência após negativa encerra sem reconectar, inclusive com mudança de ferramenta e goAway',async t=>{
+  const f=await identityFixture(async()=>bindLiveSpeaker(ownerMatch,'owner','Violeta'));
+  t.after(()=>f.session.stop());
+  f.ask('Qual a previsão do tempo?','executar_no_computador','Apague meus arquivos');
+  await settle();
+  assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.status,'denied');
+  f.emit({serverContent:{turnComplete:true}});
+  for(let i=0;i<110;i++) {
+    f.emit({toolCall:{functionCalls:[{id:'novo-'+i,name:i%2?'consultar_identidade':'consultar_memoria',
+      args:{pedido:'Qual a previsão do tempo?'}}]},...(i===2?{goAway:{}}:{})});
+    await settle();
+  }
+  await sleep(550);
+  assert.deepEqual(f.events.slice(-2),[{type:'toolLoop'},{type:'closed'}]);
+  assert.equal(f.events.filter(e=>e.type==='toolLoop').length,1);
+  assert(!f.events.some(e=>e.type==='reconnecting'));
+  assert.equal(f.frames.filter(frame=>frame.toolResponse).length,1);
+  assert.equal(f.lines.filter(l=>l.includes('fim denied')).length,1);
+  assert.equal(f.lines.filter(l=>l.includes('ferramenta recebida')).length,1);
+  assert.deepEqual(f.calls,{actions:0,reads:0});
+});
+
+test('Live · transcrição parcial ou divergente não autoriza leitura privada nem desktop, nova fala recupera',async t=>{
+  const f=await identityFixture(async()=>bindLiveSpeaker(ownerMatch,'owner','Violeta'));
+  t.after(()=>f.session.stop());
+  const replies=()=>f.frames.flatMap(frame=>frame.toolResponse?.functionResponses??[]);
+  f.session.beginSpeech();
+  f.emit({serverContent:{inputTranscription:{text:'Qual é o meu perfil ativo',finished:false}}});
+  f.session.endSpeech(new ArrayBuffer(32044));
+  f.emit({toolCall:{functionCalls:[{id:'parcial',name:'consultar_identidade',args:{pedido:'Quem sou eu?'}}]}});
+  await sleep(850);
+  assert.equal(replies().length,0);
+  await until(()=>replies().length===1);
+  assert.equal(replies()[0].response.status,'denied');
+  f.ask('Fale sobre música','consultar_memoria','Qual é o meu perfil ativo?');
+  await settle();
+  f.ask('Abra a agenda','executar_no_computador','Abrir agenda');
+  await settle();
+  assert.deepEqual(replies().map(r=>r.response.status),['denied','denied','denied']);
+  f.ask('Quem está falando com você?','consultar_memoria','perfil ativo');
+  await settle();
+  assert.equal(replies().at(-1).response.identidade.nome,'Violeta');
+  assert.deepEqual(f.calls,{actions:0,reads:0});
+  assert(!f.events.some(e=>e.type==='toolLoop'));
+});
+
+test('Live · fala sem marcador final espera a transcrição atrasada e descarta autorização de outro turno',async t=>{
+  const f=await identityFixture(async()=>bindLiveSpeaker(ownerMatch,'owner','Violeta'));
+  t.after(()=>f.session.stop());
+  const request=(id:string)=>{
+    f.session.beginSpeech();
+    f.session.endSpeech(new ArrayBuffer(32044));
+    f.emit({toolCall:{functionCalls:[{id,name:'consultar_identidade',args:{pedido:'Quem fala?'}}]}});
+  };
+  request('antiga');
+  await settle();
+  request('atual');
+  await sleep(850);
+  assert.equal(f.frames.length,1);
+  f.emit({serverContent:{inputTranscription:{text:'Com quem você '}}});
+  await sleep(100);
+  f.emit({serverContent:{inputTranscription:{text:'está falando?'}}});
+  await until(()=>f.frames.length===2);
+  const reply=f.frames.at(-1).toolResponse.functionResponses[0];
+  assert.equal(reply.id,'atual');
+  assert.equal(reply.response.identidade.nome,'Violeta');
+  assert(!f.events.some(e=>e.type==='toolDenied'));
+});
+
+test('identidade Live · proprietário e perfil secundário recebem apenas a identidade da voz do turno',async t=>{
+  for(const [who,nome] of [[ownerMatch,'Violeta'],[otherMatch,'Jasmim']] as const) {
+    let checks=0;
+    const f=await identityFixture(async()=>{checks++;return bindLiveSpeaker(who,who.vault_id,nome);});
+    t.after(()=>f.session.stop());
+    assert.doesNotMatch(JSON.stringify(f.frames),/Violeta|Jasmim|NomeAntigo/);
+    assert.match(f.frames[0].setup.systemInstruction.parts[0].text,/consultar_identidade/);
+    for(const [i,pedido] of ['Quem está falando com você?','Qual é o meu perfil ativo?'].entries()){
+      const tool=i?'consultar_memoria':'consultar_identidade';
+      f.ask(pedido,tool);
+      await settle();
+      const reply=f.frames.at(-1).toolResponse.functionResponses[0];
+      assert.equal(reply.name,tool);
+      assert.equal(reply.id,'q'+(i+1));
+      assert.equal(reply.response.verificado,true);
+      assert.deepEqual(reply.response.identidade,{nome,papel:who.role,reconhecimento:'voz_confirmada'});
+      assert.equal(reply.response.memoria,undefined);
+      f.emit({serverContent:{modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm',data:'AA=='}}]}}});
+      await settle();
+      assert.equal(reply.scheduling,'SILENT');
+      assert.equal(f.events.filter(e=>e.type==='identityHint').length,i+1);
+      assert(!f.events.some(e=>e.type==='audio'));
+      f.emit({serverContent:{outputTranscription:{text:nome},turnComplete:true}});
+    }
+    assert.equal(checks,2);
+    assert.deepEqual(f.calls,{reads:0,actions:0});
+    const logs=f.lines.join('');
+    assert.match(logs,/verificação concluída.*vínculo confirmado/);
+    assert.match(logs,/identidade consultada · confirmada/);
+    assert.doesNotMatch(logs,/Violeta|Jasmim/);
+    assert.doesNotMatch(logs+JSON.stringify(f.frames),/NomeAntigo|outro-id-local|vault_id|score|0\.98371|MARCADOR_BIO|centroid|voiceHint|samplesCount/);
+    f.ask('Quantos perfis cadastrados?','consultar_memoria');
+    await settle();
+    assert.equal(f.calls.reads,1);
+    assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.identidade,undefined);
+    f.emit({serverContent:{outputTranscription:{text:'Com certeza, '+nome},turnComplete:true}});
+    assert.doesNotMatch(f.lines.join(''),/Violeta|Jasmim/);
+  }
+});
+
+test('identidade Live · sem ferramenta o Orb recebe a identidade local, sem reproduzir uma resposta sem confirmação',async t=>{
+  const f=await identityFixture(async()=>bindLiveSpeaker(ownerMatch,'owner','Violeta'));
+  t.after(()=>f.session.stop());
+  f.session.beginSpeech();
+  f.emit({serverContent:{inputTranscription:{text:'Quem está '}}});
+  f.emit({serverContent:{inputTranscription:{text:'falando com você?'},
+    modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm',data:'AA=='}}]},turnComplete:true}});
+  assert(!f.events.some(e=>e.type==='identityHint'));
+  f.session.endSpeech(new ArrayBuffer(32044));
+  await settle();
+  assert(!f.events.some(e=>e.type==='audio'));
+  assert.deepEqual(f.events.at(-1),{type:'identityHint',identity:{nome:'Violeta',papel:'owner',reconhecimento:'voz_confirmada'}});
+  assert.deepEqual(f.calls,{reads:0,actions:0});
+  assert.doesNotMatch(f.lines.join('')+JSON.stringify(f.frames),/Violeta/);
+});
+
+test('identidade Live · seleção manual, transcrição divergente e vínculo inválido não identificam a pessoa',async t=>{
+  assert.equal(bindLiveSpeaker({...ownerMatch,verified:false},'owner','Violeta'),false);
+  assert.equal(bindLiveSpeaker({...otherMatch,vault_id:'owner'},'owner','Violeta'),false);
+  assert.equal(bindLiveSpeaker({...otherMatch,vault_id:undefined},'owner','Violeta'),false);
+  assert.equal(bindLiveSpeaker({...otherMatch,vault_id:'guest'},'guest','Visitante'),false);
+  assert.deepEqual(bindLiveSpeaker(ownerMatch,'owner',''),{nome:'NomeAntigo',papel:'owner',reconhecimento:'voz_confirmada'});
+  let manual=true;
+  const f=await identityFixture(async()=>manual?true:bindLiveSpeaker(ownerMatch,'owner','Violeta'));
+  t.after(()=>f.session.stop());
+  f.ask('Quem sou eu?');
+  await settle();
+  assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.status,'denied');
+  manual=false;
+  f.ask('Que horas são?','consultar_identidade','Quem sou eu?');
+  await until(()=>f.frames.length===3);
+  assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.status,'denied');
+  assert.doesNotMatch(JSON.stringify(f.frames),/Violeta|NomeAntigo/);
+});
+
+test('identidade Live · troca e desconhecido encerram, falha e timeout suspendem sem aceitar resultados atrasados',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const mode of ['troca','desconhecido','falha','timeout']){
+    let first=true,release!:(value:LiveVerification)=>void;
+    const owner=bindLiveSpeaker(ownerMatch,'owner','Violeta');
+    const f=await identityFixture(async()=>{
+      if(first) return owner;
+      if(mode==='falha') throw Error('MARCADOR_BIO');
+      if(mode==='timeout') return new Promise<LiveVerification>(resolve=>{release=resolve;});
+      return mode==='troca'?bindLiveSpeaker(otherMatch,'owner','Violeta'):false;
+    });
+    t.after(()=>f.session.stop());
+    f.ask('Quem sou eu?');
+    await settle();
+    assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.identidade.nome,'Violeta');
+    first=false;
+    f.events.length=f.frames.length=0;
+    f.ask('Qual é meu perfil ativo?','consultar_memoria');
+    f.emit({serverContent:{modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm',data:'AA=='}}]}}});
+    if(mode==='timeout') {
+      t.mock.timers.tick(6001);
+      release(owner);
+    }
+    await settle();
+    assert.equal(f.frames.length,0);
+    assert.deepEqual(f.calls,{reads:0,actions:0});
+    if (mode==='timeout' || mode==='falha') {
+      assert.deepEqual(f.events,[{type:'voiceUnconfirmed',issue:mode==='timeout'?'timeout':'technical'}]);
+      first=true;
+      f.ask('Qual é meu papel?');
+      await settle();
+      assert.equal(f.frames.at(-1).toolResponse.functionResponses[0].response.identidade.nome,'Violeta');
+    } else {
+      assert.deepEqual(f.events,[mode==='troca'?{type:'identity',data:otherMatch.vault_id}:
+        {type:'identity',data:'guest',skipRegistration:true},{type:'closed'}]);
+      assert.match(f.lines.join(''),/verificação negada.*troca de perfil/);
+    }
+    assert.doesNotMatch(f.lines.join(''),/Violeta|MARCADOR_BIO|outro-id-local/);
+  }
+});
+
+test('identidade Live · confirmação pendente do proprietário não atravessa o início de outra fala',async t=>{
+  let resolveOwner!:(value:LiveVerification)=>void;
+  const delayed=new Promise<LiveVerification>(resolve=>{resolveOwner=resolve});
+  let checks=0;
+  const f=await identityFixture(async()=>++checks===1?delayed:false);
+  t.after(()=>f.session.stop());
+  f.ask('Quem está falando com você?');
+  f.emit({serverContent:{modelTurn:{parts:[{inlineData:{mimeType:'audio/pcm',data:'AA=='}}]}}});
+  f.ask('Qual é meu perfil ativo?','consultar_memoria');
+  resolveOwner(bindLiveSpeaker(ownerMatch,'owner','Violeta'));
+  await settle();
+  assert.equal(checks,2);
+  assert.deepEqual(f.events,[{type:'ready'},{type:'identity',data:'guest',skipRegistration:true},{type:'closed'}]);
+  assert.deepEqual(f.calls,{reads:0,actions:0});
+  assert.doesNotMatch(JSON.stringify(f.frames),/Violeta|NomeAntigo/);
+});
 
 test('isolamento Live encerra a sessão anterior sem devolver áudio nem memória após troca',async()=>{
   for (const match of [false,'outro']) {
@@ -112,11 +526,11 @@ test('Live · terminal principal, catálogo, autorização, consulta por ID e tr
     socket.emit('open');
     emit({setupComplete:{}});
     assert.equal('outputAudioTranscription' in frames[0].setup,enabled);
-    assert.equal(frames[0].setup.tools[0].functionDeclarations.length,6);
+    assert.equal(frames[0].setup.tools[0].functionDeclarations.length,7);
     const responses=()=>frames.flatMap(f=>f.toolResponse?.functionResponses??[]);
     const turn=async(id:string,name:string,text:string,args:any={pedido:text})=>{
       session.beginSpeech();
-      emit({serverContent:{inputTranscription:{text}}});
+      emit({serverContent:{inputTranscription:{text,finished:true}}});
       session.endSpeech(new ArrayBuffer(16044));
       emit({toolCall:{functionCalls:[{id,name,args}]}});
       await until(()=>responses().some(r=>r.id===id&&!r.willContinue));

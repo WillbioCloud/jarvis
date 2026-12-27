@@ -1,4 +1,6 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import { hudResult } from '../services/hudResult';
+import { neuralStatus, resetNeuralStatus, subscribeNeural } from '../services/neuralInput';
 import type {
   TtsEnvDefaults,
   TtsProfile,
@@ -160,35 +162,55 @@ function stripPublicMetadata(p: TtsPublicProfile): TtsProfile {
 import type { VoicePreferences, VoiceSettings } from '../../electron/voicePreferences';
 
 function VoiceControls({busy}: {busy: boolean}) {
+  const effective=useSyncExternalStore(subscribeNeural,neuralStatus);
   const [settings, setSettings] = useState<VoiceSettings>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [message,setMessage]=useState('');
   useEffect(() => {
     window.electronAPI?.voicePreferences?.().then(setSettings).catch(() => setError('Não consegui carregar as preferências de voz.'));
   }, []);
   async function save(patch: Partial<VoicePreferences>) {
     setSaving(true);
     setError('');
+    setMessage('');
     try {
       const next = await window.electronAPI?.saveVoicePreferences?.(patch);
-      if (!next) throw Error();
+      if (!next || patch.rnnoise!==undefined && next.rnnoise!==patch.rnnoise ||
+          patch.requireBiometrics!==undefined && next.requireBiometrics!==patch.requireBiometrics) throw Error();
       setSettings(next);
-    } catch { setError('Não consegui salvar. A seleção anterior continua em uso.'); }
+      if (patch.rnnoise!==undefined) resetNeuralStatus();
+      setMessage(hudResult(patch.rnnoise===undefined?'Preferência de voz salva.':
+        next.rnnoise?'RNNoise habilitado para a próxima captura.':'RNNoise desativado para a próxima captura.'));
+    } catch { setError(hudResult('Não consegui salvar. A seleção anterior continua em uso.',true)); }
     finally { setSaving(false); }
   }
   if (!settings) return <p className="text-xs text-slate-300">{error || 'Carregando preferências…'}</p>;
   return <fieldset disabled={busy || saving} className={card + ' space-y-3 text-xs text-slate-200'}>
     <label className="flex items-center gap-2 font-semibold">
+      <input type="checkbox" role="switch" className="accent-cyan-400" checked={!!settings.rnnoise}
+        onChange={e=>void save({rnnoise:e.target.checked})}/>
+      Supressão neural de ruído (RNNoise)
+    </label>
+    <p role="status">{settings.rnnoise ? effective || 'Preferência ligada · aguardando captura compatível' : 'Desligado · captura nativa'}</p>
+    <p className="text-slate-400">Reduz ruído localmente na transcrição e no Gemini Live. Não isola outras vozes. A próxima captura usará o filtro se a entrada for compatível. A biometria mantém o áudio nativo.</p>
+    <label className="flex items-center gap-2 font-semibold">
       <input type="checkbox" role="switch" className="accent-cyan-400" checked={settings.requireBiometrics}
         onChange={e => void save({requireBiometrics:e.target.checked})} />
       Exigir biometria vocal
     </label>
-    <p className="text-slate-400">Vale a partir da próxima interação. Sem biometria, uma sessão iniciada por clique no perfil do proprietário usa memória, histórico e ferramentas. A escuta ambiente e a palavra de ativação continuam restritas. Ações de risco ainda exigem confirmação.</p>
+    <p className="text-slate-400">Vale a partir da próxima interação. No Gemini Live, o acesso privado exige voz confirmada. No modo tradicional sem biometria, um clique no perfil do proprietário permite memória, histórico e ferramentas. A escuta ambiente e a palavra de ativação continuam restritas. Ações de risco ainda exigem confirmação.</p>
     {error && <p role="alert">{error}</p>}
+    {message && <p role="status">{message}</p>}
   </fieldset>;
 }
 
-export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { busy: boolean; modelsOnly?:boolean;onModelSaved?:()=>void }) {
+type VoiceProps={busy:boolean;modelsOnly?:boolean;onModelSaved?:()=>void};
+export function JarvisVoiceSettings(props:VoiceProps) {
+  return <>{!props.modelsOnly && <VoiceControls busy={props.busy}/>}<VoiceProfiles {...props}/></>;
+}
+
+function VoiceProfiles({busy,modelsOnly=false,onModelSaved}:VoiceProps) {
   const runtimeVoice = useSyncExternalStore(voiceChoice.subscribe, voiceChoice.snapshot);
   const [ttsState, setTtsState] = useState<TtsPublicState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -198,6 +220,7 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
   const [fallbackEnabled, setFallbackEnabled] = useState(false);
   const [fallbackId, setFallbackId] = useState<string>('');
   const [routingMsg, setRoutingMsg] = useState('');
+  const [routingBusy,setRoutingBusy]=useState(false);
 
   // Editor de perfil isolado (não altera o perfil ativo até salvar preferência)
   const [selectedEditId, setSelectedEditId] = useState<string>('');
@@ -299,20 +322,27 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
       setRoutingMsg('Escolha um perfil alternativo diferente da voz principal antes de ativar o fallback.');
       return;
     }
+    setRoutingBusy(true);
     const res = await window.electronAPI?.ttsSaveRouting?.({
       primaryProfileId: nextPrimary,
       fallbackEnabled: nextFallbackEnabled,
       fallbackProfileId: nextFallbackEnabled ? nextFallbackId : nextFallbackId || null,
-    });
+    }).catch(()=>undefined);
+    setRoutingBusy(false);
     if (!res?.success) {
-      setRoutingMsg(res?.error || 'Não foi possível salvar as preferências de voz.');
+      setPrimaryId(ttsState!.primaryProfileId);
+      setFallbackEnabled(ttsState!.fallbackEnabled);
+      setFallbackId(ttsState!.fallbackProfileId||'');
+      const error=hudResult('Não foi possível salvar as preferências de voz.',true);
+      setRoutingMsg(res?.error || error);
       return;
     }
     setTtsState(res.state);
     setPrimaryId(res.state.primaryProfileId);
     setFallbackEnabled(res.state.fallbackEnabled);
     setFallbackId(res.state.fallbackProfileId || '');
-    setRoutingMsg('Preferências de voz salvas.');
+    setRoutingMsg(hudResult(ttsState!.fallbackEnabled===res.state.fallbackEnabled?'Preferências de voz salvas.':
+      res.state.fallbackEnabled?'Fallback de voz ativado.':'Fallback de voz desativado.'));
   }
 
   function handleSelectProfileToEdit(id: string) {
@@ -361,15 +391,16 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
     const res = await window.electronAPI?.ttsSaveProfile?.({
       profile: draft,
       apiKey: draftKey.trim() || undefined,
-    });
+    }).catch(()=>undefined);
     if (!res?.success) {
-      setEditorMsg(res?.error || 'Falha ao salvar o perfil.');
+      const error=hudResult('Falha ao salvar o perfil.',true);
+      setEditorMsg(res?.error || error);
       return;
     }
     setDraftKey('');
     syncFromBackendState(res.state, res.savedProfileId || draft.id);
     onModelSaved?.();
-    setEditorMsg('Perfil salvo localmente.');
+    setEditorMsg(hudResult('Perfil salvo localmente.'));
   }
 
   async function handleClearSavedKey() {
@@ -391,14 +422,15 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
       if (ttsState) syncFromBackendState(ttsState, ttsState.primaryProfileId);
       return;
     }
-    const res = await window.electronAPI?.ttsDeleteProfile?.(draft.id);
+    const res = await window.electronAPI?.ttsDeleteProfile?.(draft.id).catch(()=>undefined);
     setConfirmDelete(false);
     if (!res?.success) {
-      setEditorMsg(res?.error || 'Não foi possível remover o perfil.');
+      const error=hudResult('Não foi possível remover o perfil.',true);
+      setEditorMsg(res?.error || error);
       return;
     }
     syncFromBackendState(res.state, res.state.primaryProfileId);
-    setEditorMsg('Perfil removido.');
+    setEditorMsg(hudResult('Perfil removido.'));
   }
 
   async function handleTestDraftProfile() {
@@ -577,7 +609,6 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
 
   return (
     <div className="shrink-0 flex flex-col flex-nowrap gap-3 min-w-0 w-full">
-      <VoiceControls busy={busy} />
       {/* SEÇÃO 1: VOZ PRINCIPAL E FALLBACK OPCIONAL */}
       <section className={`${card} space-y-3`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -592,7 +623,7 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
           <select
             aria-label="Voz principal"
             className={`${field} w-full`}
-            disabled={busy}
+            disabled={busy || routingBusy}
             value={primaryId}
             onChange={(e) => {
               const nextP = e.target.value;
@@ -619,7 +650,7 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
             <input
               type="checkbox"
               className="mt-1 accent-cyan-400"
-              disabled={busy}
+              disabled={busy || routingBusy}
               checked={fallbackEnabled}
               onChange={(e) => {
                 const enabled = e.target.checked;
@@ -649,7 +680,7 @@ export function JarvisVoiceSettings({ busy,modelsOnly=false,onModelSaved }: { bu
                   <select
                     aria-label="Perfil alternativo de fallback"
                     className={`${field} w-full`}
-                    disabled={busy}
+                    disabled={busy || routingBusy}
                     value={fallbackId}
                     onChange={(e) => {
                       const nextFb = e.target.value;

@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { bundleRnnoise } from './scripts/rnnoise.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,7 +21,17 @@ export default defineConfig(() => {
 
   return {
     envDir: false,
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), {
+      // Bundle the stock worklet and its embedded WASM as a lazy local module.
+      // A blob URL also works when packaged Electron loads the UI via file:.
+      name: 'jarvis-rnnoise',
+      resolveId(id) { if (id==='virtual:jarvis-rnnoise') return '\0'+id; },
+      async load(id) {
+        if (id!=='\0virtual:jarvis-rnnoise') return;
+        const {source,binary}=await bundleRnnoise();
+        return 'export const source='+JSON.stringify(source)+';export const binary='+JSON.stringify(binary)+';';
+      },
+    }],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),

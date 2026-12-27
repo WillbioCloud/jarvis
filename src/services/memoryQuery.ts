@@ -1,4 +1,4 @@
-import { shareable } from '../../electron/engines/liveMemory';
+import { countScope, shareable } from '../../electron/engines/liveMemory';
 import type { MemoryAtom, MemoryCategory } from './memoryCompressor';
 import { categories, categoryLabels, type MemoryInventory } from './memoryCategories';
 
@@ -35,7 +35,7 @@ export function parseMemoryQuery(query:string) {
   const named=q.match(/\b(?:titulo(?: exato)?|intitulad[oa]|chamad[oa]) (.+?)(?= (?:e |da |na |em |de |a )*categoria\b|$)/);
   const title=named?.[1];
   const id = query.match(/(?:^|\s)(?:id|identificador|chave)(?:\s*[:#=]\s*|\s+)([\p{L}\p{N}_.:-]+)/iu)?.[1]?.replace(/\.$/,'');
-  const scope=(named ? q.replace(named[0],'') : id ? q.split(/\b(?:id|identificador|chave)\b/)[0] : q)
+  const scope=countScope(named ? q.replace(named[0],'') : id ? q.split(/\b(?:id|identificador|chave)\b/)[0] : q)
     .replace(/\b(?:do |no )?(?:meu )?perfil ativo\b/g,'');
   const explicit=scope.match(/\bcategoria(?: de| do| da)? (.+)/);
   const category=explicit ? aliases.get(explicit[1].match(explicitCategory)?.[1]||'') :
@@ -45,7 +45,7 @@ export function parseMemoryQuery(query:string) {
   const count=/\b(?:quant[oa]s?|contagem|quantidade|total|numero de|conte|contar)\b/.test(scope);
   const style=!id && !title && (styleWords.test(q)||addressWords.test(q));
   const profiles = count && !explicit && /\b(?:perfis|pessoas cadastradas|perfis pessoais)\b/.test(scope);
-  const archived = /\b(?:historicos?|arquivad[oa]s?|expirad[oa]s?|vencid[oa]s?)\b/.test(scope);
+  const archived = /\b(?:historicos?|inativ[oa]s?|arquivad[oa]s?|expirad[oa]s?|vencid[oa]s?)\b/.test(scope);
   const both = archived && /\bativ[oa]s?\b/.test(scope);
   const projects = category==='projetos' && !archived && !id && !title &&
     !/\b(?:atomos|registros|categoria|itens|elementos|nos)\b/.test(scope);
@@ -113,6 +113,7 @@ export function selectInventory(snapshot:MemoryInventory, query:InventoryQuery) 
 // Só aceitar pedidos de inventário sem filtros ou ações adicionais. Uma pasta,
 // a tela ou um critério como "em andamento" exigem uma consulta diferente.
 export function inspectInventory(spoken:string):InventoryQuery|undefined {
+  spoken=countScope(fold(spoken));
   const counting = /\b(?:quant[oa]s|quantidade|total|numero|contagem|cont[ae]r?|recont[ae])\b/g;
   const listing = /\b(?:quais|nomes?|list[ae]r?|mostr[ae]|enumere|cite)\b/g;
   const spec = parseMemoryQuery(spoken);
@@ -132,7 +133,8 @@ export function inspectInventory(spoken:string):InventoryQuery|undefined {
   if (!scoped && category!=='projetos' && !/\b(?:registros|atomos|comportamentos|preferencias|perfil do usuario)\b/.test(spoken)) return;
   if (!count && !scoped && category==='projetos' && !/\b(?:meus|tenho|temos|salvos|registrados|cadastrados|guardados)\b/.test(spoken)) return;
   const rest = spoken
-    .replace(/\b(?:ativ[oa]s?|identificaveis|identificados|candidatos|auditoria|pessoais|distintos)\b/g,' ')
+    .replace(/\bperfil ativo\b/g,' ')
+    .replace(/\b(?:brut[oa]|exat[oa]|ativ[oa]s?|identificaveis|identificados|candidatos|auditoria|pessoais|distintos|unicos)\b/g,' ')
     .replace(/\b(?:com base|basead[oa]|de acordo com|a partir|de novo|mais uma vez|de contexto|de longo prazo|do usuario|perfil ativo)\b/g,' ')
     .replace(/\b(?:analis[ae]|consult[ae]|verifique|confira|leia|veja|olhe|procure|busque|segundo|usando|considerando|diga|diz|dizer|fal[ae]|informe|quero saber|quero ver|qual)\b/g,' ')
     .replace(counting,' ').replace(listing,' ')

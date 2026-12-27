@@ -68,7 +68,8 @@ const electronAPI = {
   cancelOrbTts:(id:string)=>ipcRenderer.send('orb:cancel-tts',id),
   orbTrace: (id:string, stage:string, value?:string) => {
     // Live may run in a different renderer than the diagnostics checkbox.
-    if (!value && ['legenda.atualizada','áudio.agendado','áudio.fim','áudio.falha','microfone.falha','perfil.alterado','fala.descartada'].includes(stage))
+    if (stage==='captura.qualidade') ipcRenderer.send('orb:diagnostic-event',id,stage,value);
+    else if (!value && ['legenda.atualizada','áudio.agendado','áudio.fim','áudio.falha','microfone.falha','perfil.alterado','fala.descartada'].includes(stage))
       ipcRenderer.send('orb:diagnostic-event',id,stage);
     else if (orbDiagnostics) ipcRenderer.send('orb:diagnostic-event',id,stage,value);
   },
@@ -93,7 +94,7 @@ const electronAPI = {
     ipcRenderer.on('engines:changed',listener);
     return () => {ipcRenderer.removeListener('engines:changed',listener);};
   },
-  openGeminiConversation:(id:string,profile:string,hasMemory:boolean)=>ipcRenderer.invoke('gemini:open',id,profile,hasMemory),
+  openGeminiConversation:(id:string,profile:string,hasMemory:boolean,activeName:string)=>ipcRenderer.invoke('gemini:open',id,profile,hasMemory,activeName),
   geminiInput:(id:string,op:string,buffer?:ArrayBuffer)=>ipcRenderer.send('gemini:input',id,op,buffer),
   onGeminiEvent:(cb:(id:string,event:import('./engines/geminiConversation').LiveNotice)=>void)=>{
     const listener=(_:Electron.IpcRendererEvent,id:string,event:import('./engines/geminiConversation').LiveNotice)=>cb(id,event);
@@ -385,7 +386,7 @@ const electronAPI = {
   transcribeAudio: (
     buffer: ArrayBuffer,
     mode: 'active' | 'ambient' = 'active',
-    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?:string }
+    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?:string; filteredStt?:ArrayBuffer }
   ): Promise<{
     success: boolean;
     text?: string;

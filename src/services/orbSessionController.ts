@@ -2,16 +2,28 @@ import type { ChatAttachment } from './chatAttachment';
 import { liveMemory } from './memoryFirst';
 import { memoryCompressor } from './memoryCompressor';
 import { vaults } from './vaults';
+import { identityAnswer, queryIdentity, signalReasons } from '../../electron/engines/liveIdentity';
 import { voiceRecorder, type ContinuousSessionCallbacks } from './voiceRecorder';
+import { enoughSpeech } from './captureInput';
 import { wakeWordService } from './wakeWordService';
 import { AudioStreamPlayer, jarvisStreamService, type StreamCallbacks, type AgentStep } from './geminiStream';
 import {
   orbAudioGate,
+  backgroundReason,
   type OrbDiagnosticSessionSummary,
   type OrbGateEvent,
   type OrbGateStats,
   type VoiceSegmentMetrics,
 } from './orbAudioGate';
+
+function traceCapture(id:string|undefined,metrics?:VoiceSegmentMetrics,blob?:Blob,reason?:string) {
+  if (!id || (!metrics && !reason) || typeof window==='undefined') return;
+  const {speechMs,activeMs,trimmedMs,activeDb,snrOverAmbientDb,inputRate,limitReached}=metrics??{};
+  window.electronAPI?.orbTrace?.(id,'captura.qualidade',JSON.stringify({
+    reason:reason??(metrics && backgroundReason(metrics) || 'accepted'),
+    audioMs:blob && (blob.size-44)/32,speechMs,activeMs,trimmedMs,activeDb,snrOverAmbientDb,inputRate,limitReached,
+  }));
+}
 
 // Never display the raw network error, request body or provider credentials.
 function transcriptionHint(message:string) {
@@ -67,6 +79,8 @@ export interface OrbSessionControllerDeps {
     getCurrentQuery: () => string;
     getOutputLevel?: () => number;
     checkOverlap?: (blob:Blob,metrics:VoiceSegmentMetrics,streamId?:string)=>Promise<string>;
+    suspendVoiceVerification?:()=>void;
+    activateVault?:typeof jarvisStreamService.activateVault;
     registerInterruption: () => void;
     readonly awaitingDesktopApproval?:boolean;
     stopCurrent: () => void;
@@ -124,6 +138,7 @@ export class OrbSessionController {
   private listeners = new Set<() => void>();
   private eventCallbacks: OrbSessionEventCallbacks = {};
   private startInFlightPromise: Promise<boolean> | null = null;
+  private cancelOpening?:()=>void;
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
   private isOrbModeActive = true;
 
@@ -164,7 +179,7 @@ export class OrbSessionController {
   }
 
   public dispose(): void {
-    if (this.liveStop) this.stopSession();
+    if (this.snapshot.sessionActive) this.stopSession();
     this.gateUnsubscribe?.();
     this.gateUnsubscribe = undefined;
   }
@@ -261,8 +276,12 @@ export class OrbSessionController {
     const api=window.electronAPI!;
     const id=crypto.randomUUID();
     const player=new AudioStreamPlayer();
-    const current=()=>this.isGenValid(gen) && profile===vaults.active.vault_id;
-    let connected=false, playing=false, segment=0;
+    const active=vaults.active;
+    const activeName=active.name;
+    const current=()=>this.isGenValid(gen) && profile===vaults.active.vault_id &&
+      vaults.active===active && active.name===activeName;
+    let connected=false, playing=false, segment=0, opening=true, closedWhileOpening=false;
+    let deadline:ReturnType<typeof setTimeout>|undefined;
     const stopAudio=()=>{
       playing=false;
       player.stopAll();
@@ -279,7 +298,9 @@ export class OrbSessionController {
         finish('Perfil alterado. Gemini Live encerrado.');
       }
     });
-    const listen=()=>this.updateSnapshot({phase:'awaiting_speech',statusHint:'Gemini Live · ouvindo'});
+    const listen=()=>this.updateSnapshot({phase:'awaiting_speech',statusHint:profile==='guest'?
+      'Gemini Live · Visitante · sem acesso privado':'Gemini Live · ouvindo'});
+    const unavailable=()=>finish('Gemini Live indisponível. Confira a conexão e tente novamente.');
     player.setOnEnd(()=>{
       if(playing && current()) trace('áudio.fim');
       playing=false;
@@ -289,23 +310,54 @@ export class OrbSessionController {
       if(session!==id || !current()) return;
       switch(event.type) {
         case 'identity': {
-          const next=vaults.items.find(v=>v.vault_id===event.data)??vaults.guest;
-          finish('Identidade alterada. A sessão anterior foi encerrada.');
-          jarvisStreamService.activateVault(next,'Voz');
-          if (next===vaults.guest) {
-            void jarvisStreamService.processSpeakerOnboardingTurn('Jarvis',undefined,
-              {verified:false,speaker:'Desconhecido',ownerEnrolled:true},{direct:true,speak:false});
-            this.setTemporaryHint('Visitante · Como se chama? Ative o microfone e diga o nome ou cancele.',10000);
+          const next=event.data==='guest'?vaults.guest:vaults.items.find(v=>v.vault_id===event.data);
+          if (!connected || !next || next===active || !this.streamService.activateVault)
+            return finish('Não foi possível confirmar a troca de perfil. Tente novamente.');
+          // Invalidate old audio, listeners, approvals and generation before switching.
+          this.stopSession();
+          try {
+            this.streamService.activateVault(next,'Voz');
+            if (vaults.active!==next) throw Error();
+            void this.startSession(true);
+          } catch {
+            this.setTemporaryHint('Não foi possível abrir o perfil. Tente novamente.',6000);
           }
           break;
         }
-        case 'ready': connected=true; listen(); break;
+        case 'voiceUnconfirmed':
+          stopAudio();
+          this.streamService.suspendVoiceVerification?.();
+          this.updateSnapshot({transcript:''});
+          listen();
+          this.setTemporaryHint('Voz não confirmada · '+signalReasons[event.issue]+'. Repita a fala.',6000);
+          break;
+        case 'countHint':
+        case 'identityHint': {
+          if (!connected || this.streamService.awaitingDesktopApproval) return;
+          // The Orb displays the caption ahead of a local hint.
+          this.updateSnapshot({phase:'awaiting_speech',transcript:'',partialId:undefined});
+          this.setTemporaryHint(event.type==='countHint'?event.data:identityAnswer(event.identity,true),8000);
+          break;
+        }
+        case 'ready': clearTimeout(deadline); connected=true; listen(); break;
         case 'reconnecting':
           connected=false; stopAudio(); segment++;
           this.updateSnapshot({phase:'opening',transcript:'',statusHint:'Reconectando ao Gemini Live…'});
           break;
-        case 'closed': finish('Gemini Live encerrado.'); break;
-        case 'error': finish('Gemini Live indisponível. Confira o acesso e a conexão.'); break;
+        case 'closed':
+          // Main can send closed before the open IPC resolves false.
+          if (opening) closedWhileOpening=true;
+          else finish('Gemini Live encerrado.');
+          break;
+        case 'toolDenied':
+          stopAudio();
+          listen();
+          this.setTemporaryHint('Pedido não autorizado. Diga um novo pedido.',6000);
+          break;
+        case 'toolLoop':
+          finish('Gemini Live interrompido por chamadas repetidas. Ative o microfone para continuar.');
+          break;
+        case 'error': unavailable(); break;
         case 'limit': this.updateSnapshot({transcript:'',statusHint:'Agente aguardando limite da API…'}); break;
         case 'caption':
           this.updateSnapshot({transcript:(this.snapshot.transcript+event.data).slice(-300)});
@@ -315,7 +367,10 @@ export class OrbSessionController {
           stopAudio();
           this.updateSnapshot({phase:'capturing_speech',statusHint:'Ouvindo…'});
           break;
-        case 'finished': player.markStreamFinished(); if (!playing) listen(); break;
+        case 'finished':
+          player.markStreamFinished();
+          if (!playing && this.phase!=='awaiting_speech') listen();
+          break;
         case 'audio':
           if(!connected || this.streamService.awaitingDesktopApproval) return;
           const firstAudio=!playing;
@@ -324,25 +379,31 @@ export class OrbSessionController {
             try { player.beginStream(); } catch { trace('áudio.falha'); finish('Saída de áudio indisponível.'); return; }
             this.updateSnapshot({phase:'speaking',statusHint:null});
           }
+          const failed=()=>{
+            if (!current()) return;
+            trace('áudio.falha');
+            finish('Falha ao reproduzir áudio do Gemini.');
+          };
           void player.playPcmChunk(event.data).then(ok=>{
             if(!current()) return;
-            if(!ok){trace('áudio.falha');finish('Falha ao reproduzir áudio do Gemini.');}
+            if(!ok) failed();
             else if(firstAudio) trace('áudio.agendado');
-          });
+          },failed);
           break;
       }
     });
-    const memoryOff=api.onLiveMemory?.(async(session,goal)=>{
+    const memoryOff=profile==='guest'?undefined:api.onLiveMemory?.(async(session,goal)=>{
       if(session!==id || !current() || !connected) return;
       const result=await liveMemory(profile,goal,true);
       return current() && connected ? result : undefined;
     });
-    const approvalOff=api.onDesktopApproval?.(card=>{
+    const approvalOff=profile!=='owner'?undefined:api.onDesktopApproval?.(card=>{
       if(!current() || !card) return;
       stopAudio();
       this.updateSnapshot({phase:'awaiting_speech',transcript:'',statusHint:'Aguardando sua confirmação…'});
     });
     this.liveStop=()=>{
+      clearTimeout(deadline);
       connected=false;
       off(); profileOff(); approvalOff?.(); memoryOff?.();
       player.dispose();
@@ -362,41 +423,61 @@ export class OrbSessionController {
       onSpeechStart:()=>{
         if(!current() || !connected) return;
         segment++;
-        this.updateSnapshot({phase:'capturing_speech',transcript:''});
-        if(!this.streamService.awaitingDesktopApproval) api.geminiInput!(id,'begin');
+        this.streamService.suspendVoiceVerification?.();
+        this.updateSnapshot({phase:'capturing_speech',transcript:'',statusHint:null});
+        if(connected && !this.streamService.awaitingDesktopApproval) api.geminiInput!(id,'begin');
       },
-      onDiscard:()=>{
+      onDiscard:(issue='discarded',metrics)=>{
         if(!current() || !connected) return;
+        traceCapture(id,metrics,undefined,issue);
         trace('fala.descartada');
-        api.geminiInput!(id,'end');
+        if(connected) api.geminiInput!(id,'end');
         if(!playing) listen();
       },
-      onSegmentReady:async(blob,_duration,_barge,_end,metrics)=>{
+      onSegmentReady:async(blob,duration,barge,_end,metrics)=>{
         if(!current() || !connected) return;
         if(!playing) listen();
+        if (!enoughSpeech(metrics?.speechMs??duration)) {
+          traceCapture(id,metrics,blob,'insufficient');
+          if (connected) api.geminiInput!(id,'end');
+          return;
+        }
+        const gate=this.audioGate.evaluatePreStt(metrics,barge);
+        traceCapture(id,metrics,blob,gate.reason==='rejected_tts_echo'?'echo':undefined);
+        if (!gate.acceptForStt) {
+          if (connected) api.geminiInput!(id,'end');
+          return;
+        }
         if(this.streamService.awaitingDesktopApproval) {
-          await this.streamService.streamAudioQuery(blob,{}, {text:'',manualSession:true,metrics});
+          if (profile!=='owner') return;
+          await this.streamService.streamAudioQuery(blob,{}, {text:'',manualSession:true,localOnly:true,metrics});
           return;
         }
         const turn=segment;
         const wav=await blob.arrayBuffer();
-        if(current() && connected && turn===segment) api.geminiInput!(id,'end',wav);
+        if(!current() || turn!==segment) return;
+        if(connected) api.geminiInput!(id,'end',wav);
       },
       onCaptureStopped:()=>{trace('microfone.falha');finish('Microfone desconectado.')},
       onError:()=>{trace('microfone.falha');finish('Microfone indisponível.')},
       isAssistantBusy:()=>({thinking:false,speaking:playing}),
     });
     if(!current()) return false;
-    if(!started || !await api.openGeminiConversation!(id,profile,!!memoryOff && memoryCompressor.isLoaded)) {
+    if(!started) {
       finish('Não foi possível iniciar o Gemini Live.');
       return false;
     }
+    const opened=await api.openGeminiConversation!(id,profile,!!memoryOff && memoryCompressor.isLoaded,activeName).catch(()=>false);
+    opening=false;
+    if(!current()) return false;
+    if(!opened || closedWhileOpening) unavailable();
+    else if (!connected) deadline=setTimeout(unavailable,20000);
     return current();
   }
 
-  public async startSession(): Promise<boolean> {
-    if (this.snapshot.sessionActive) return true;
+  public async startSession(resumeLive=false): Promise<boolean> {
     if (this.startInFlightPromise) return this.startInFlightPromise;
+    if (this.snapshot.sessionActive) return true;
 
     const myGen = this.snapshot.sessionGeneration + 1;
     this.audioGate.startDiagnosticSession(myGen);
@@ -415,16 +496,33 @@ export class OrbSessionController {
       this.wakeWord.setOrbModeSuspended(true);
     }
 
-    const p = (async () => {
+    // Bound preference lookup, permission, microphone and open IPC. Cancellation
+    // settles callers even when the underlying OS promise never resolves.
+    const cancelled=new Promise<false>(resolve=>{this.cancelOpening=()=>resolve(false)});
+    const timeout=setTimeout(()=>{
+      if(!this.isGenValid(myGen)) return;
+      const live=!!this.liveStop || resumeLive;
+      this.stopSession();
+      this.setTemporaryHint((live?'Gemini Live':'Microfone')+' indisponível. Tempo esgotado. Tente novamente.');
+    },20000);
+    const opening = (async () => {
       const api = typeof window === 'undefined' ? undefined : window.electronAPI;
       let profile = vaults.active.vault_id;
-      if(api?.openGeminiConversation && api.onGeminiEvent && api.geminiInput) {
-        const settings=await api.voicePreferences?.();
+      if(api?.voicePreferences || resumeLive) {
+        const settings=await api?.voicePreferences?.().catch(()=>undefined);
         if(!this.isGenValid(myGen) || profile!==vaults.active.vault_id) {
           if(this.isGenValid(myGen)) this.stopSession();
           return false;
         }
-        if(settings?.geminiLive && profile!=='guest') return this.startGemini(myGen,profile);
+        if (!settings || settings.geminiLive || resumeLive) {
+          if (!settings?.geminiLive || !api?.openGeminiConversation || !api.onGeminiEvent || !api.geminiInput) {
+            this.stopSession();
+            this.setTemporaryHint('Gemini Live indisponível. Confira a seleção e tente novamente.',5000);
+            return false;
+          }
+          this.streamService.stopCurrent();
+          return this.startGemini(myGen,profile);
+        }
       }
       let streamingStt = false;
       let previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -483,6 +581,7 @@ export class OrbSessionController {
         },
         onSpeechStart: () => {
           if (!this.isGenValid(myGen)) return;
+          this.streamService.suspendVoiceVerification?.();
           const id = this.diagnosticId ??= crypto.randomUUID();
           api?.orbTrace?.(id,'fala.inicio');
           const epoch = ++this.speechEpoch;
@@ -551,9 +650,11 @@ export class OrbSessionController {
           return txt;
         },
         // Local previews guide pause detection. Streaming captions are display-only.
-        onDiscard: () => {
+        onDiscard: (issue='discarded',metrics) => {
           overlapping=false;
           if (this.isGenValid(myGen)) {
+            traceCapture(this.diagnosticId,metrics,undefined,issue);
+            this.streamService.suspendVoiceVerification?.();
             if (this.diagnosticId) api?.orbTrace?.(this.diagnosticId,'turno.cancelado');
             this.diagnosticId = this.previewId = undefined;
             this.speechEpoch++;
@@ -583,6 +684,13 @@ export class OrbSessionController {
           }
           this.diagnosticId = undefined;
           this.streamId = undefined;
+          if (!enoughSpeech(metrics?.speechMs??durationMs)) {
+            if (streamId) api?.cancelOrbStt?.();
+            traceCapture(traceId,metrics,wavBlob,'insufficient');
+            this.streamService.suspendVoiceVerification?.();
+            if (this.phase==='capturing_speech') this.updateSnapshot({phase:'awaiting_speech',transcript:''});
+            return;
+          }
           void this.handleCapturedVoiceSegment(wavBlob, isBargeIn, myGen, speechEnd, metrics, streamId, traceId);
         },
         onError: (err) => {
@@ -621,6 +729,7 @@ export class OrbSessionController {
       return true;
     })();
 
+    const p=Promise.race([opening,cancelled]);
     this.startInFlightPromise = p;
     try {
       return await p;
@@ -631,15 +740,20 @@ export class OrbSessionController {
       }
       return false;
     } finally {
+      clearTimeout(timeout);
       if (this.startInFlightPromise === p) {
+        this.cancelOpening=undefined;
         this.startInFlightPromise = null;
       }
     }
   }
 
   public stopSession(): void {
-    this.liveStop?.();
+    this.cancelOpening?.();
+    this.cancelOpening=undefined;
+    const stopLive=this.liveStop;
     this.liveStop=undefined;
+    stopLive?.();
     if (this.diagnosticId && typeof window !== 'undefined') window.electronAPI?.orbTrace?.(this.diagnosticId,'turno.cancelado');
     this.diagnosticId = this.previewId = undefined;
     this.releasePreview?.();
@@ -854,9 +968,11 @@ export class OrbSessionController {
 
     // Separa detecção de som/fala de aceitação como pedido: descarta fundo/TV e eco antes de iniciar turno ou STT
     const preGate = this.audioGate.evaluatePreStt(metrics, wasBargeIn);
+    traceCapture(diagnosticId,metrics,wavBlob,preGate.reason==='rejected_tts_echo'?'echo':undefined);
     if (streamId && (!preGate.acceptForStt || this.streamService.awaitingDesktopApproval))
       window.electronAPI?.cancelOrbStt?.();
     if (!preGate.acceptForStt) {
+      this.streamService.suspendVoiceVerification?.();
       if (metrics?.startedDuringTts) mark('interrupcao.continuar','ruido');
       mark('turno.cancelado');
       if (this.snapshot.phase === 'capturing_speech') {
@@ -925,7 +1041,7 @@ export class OrbSessionController {
             if (!isTurnValid()) return;
             if (this.previewId === streamId) this.previewId = undefined;
             hasTranscript=true;
-            mark('usuario.final',transcript);
+            mark('usuario.final',queryIdentity(transcript)?'[identidade local]':transcript);
             this.audioGate.recordDiagnostic('whisper_deliver', {
               kind: 'final',
               outcome: 'decoded',
@@ -981,7 +1097,7 @@ export class OrbSessionController {
             turnCompleted = true;
             const resolvedQuery = (userQuery || this.streamService.getCurrentQuery() || '').trim();
             const trimmed = (finalText || '').trim();
-            if (trimmed) mark('jarvis.final',trimmed);
+            if (trimmed) mark('jarvis.final',queryIdentity(resolvedQuery)?'[identidade local]':trimmed);
             if (this.snapshot.statusHint === 'Verificando…') {
               this.updateSnapshot({ statusHint: null });
             }

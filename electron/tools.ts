@@ -433,13 +433,14 @@ export async function write_file(filePath: string, content: string): Promise<Too
   }
 }
 
-export function desktopFiles() {
+export function desktopFiles(beforeOpen?:()=>Promise<void>) {
   const roots: Record<string, string> = { projeto: getProjectRoot() };
   for (const key of ['desktop','documents','downloads','pictures','music','videos']) {
     const root = getAppPathSafe(key);
     if (root && root !== os.homedir()) roots[key] = root;
   }
   return localFiles(roots, isPathAllowed, async dir => {
+    await beforeOpen?.();
     const error = await shell.openPath(dir);
     if (error) return 'O Explorador não conseguiu abrir a pasta, senhor.';
     return await confirmOpened('folder', dir) ? '' : 'Não consegui confirmar a pasta solicitada no Explorador, senhor.';

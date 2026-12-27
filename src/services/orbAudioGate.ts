@@ -1,4 +1,9 @@
+import { enoughSpeech } from './captureInput';
+
 export interface VoiceSegmentMetrics {
+  trimmedMs?:number;
+  inputRate?:number;
+  limitReached?:boolean;
   rawPeak: number;
   activeRms: number;
   activeDb: number;
@@ -32,7 +37,7 @@ export class InterruptionGate {
   private last?: {turn:number; speaker:string; words:string; at:number};
 
   decide(turn:number, speaker:string|undefined, final:string, echo:boolean, m:VoiceSegmentMetrics) {
-    if (backgroundReason(m) || m.speechMs<220) return 'ruido';
+    if (backgroundReason(m)) return 'ruido';
     if (echo) return 'eco';
     if (!speaker) return 'locutor';
     const words=final.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'')
@@ -325,6 +330,7 @@ export function computePcmSegmentMetrics(
  * Nunca armazena áudio ambiente nem texto de conversa nos eventos ou contadores.
  */
 export function backgroundReason(m: VoiceSegmentMetrics) {
+  if (!enoughSpeech(m.speechMs)) return 'insufficient';
   // A duração estimada pelo VAD não substitui a energia sustentada no PCM.
   if (!Number.isFinite(m.activeDb) || m.speechMs >= 200 &&
       ((m.activeMs ?? Infinity) < 125 || (m.modulationDb ?? Infinity) < 1.5 || (m.voicedFrames ?? 2) < 2))

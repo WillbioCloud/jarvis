@@ -1,4 +1,5 @@
 import { safeVoiceText } from './engines/orbDiagnostics';
+import { explorerDestination } from './uiPlan';
 import { takeCursor } from './nativeCursor';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -499,6 +500,7 @@ export async function describeScreen(goal:string,window:WindowRef,
 }
 
 export type Context = {
+  openFolder?:(folder:string,checkpoint:()=>Promise<void>)=>Promise<boolean>;
   live?:import('./engines/liveCoordinator').TaskContext;
   initial?: number;
   card?: number;
@@ -559,6 +561,8 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
     let pendingProfile: { profile: Profile; previous: Set<number> } | undefined;
     let draft = '';
     let sent = false;
+    const folder=ctx.live?.mode==='action' && intent==='ordinary' && ctx.openFolder ? explorerDestination(goal) : undefined;
+    let folderOpened=false;
     let typed = '';
     let textWindow = 0;
     const requests = ctx.context?.continuation
@@ -676,6 +680,15 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
       previousTitle = view.choice.title;
       ctx.onApp?.(window.app);
       await checkpoint();
+      if (folder && !folderOpened) {
+        if (view.password || view.surface || view.choice.hwnd!==window.choice.hwnd) throw Error('focus');
+        if (!await ctx.openFolder!(folder,checkpoint)) throw Error('unverified');
+        folderOpened=true;
+        ctx.onAction?.('abertura conferida no Explorador');
+        history.push('Explorer destination opened and matched in foreground. Verify the entire goal.');
+        preferred=0;
+        continue;
+      }
       if (view.visualOnly) feedback+=' Accessibility failed. Use only visible, distinct image targets via point or hover. No typing or keys.';
       const data = present(view, windows, history, feedback, goal, ctx.context);
       const pixels=createHash('sha256').update(view.png).digest('hex');
@@ -699,8 +712,8 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
       if (view.surface) {
         for(let i=tools.length-1;i>=0;i--) if(['focus','launch'].includes(tools[i].name)) tools.splice(i,1);
       }
-      if (view.visualOnly || sent) {
-        const allowed=sent ? ['done','wait'] : ['done','point','hover','wait','focus'];
+      if (view.visualOnly || sent || folderOpened) {
+        const allowed=sent || folderOpened ? ['done','wait'] : ['done','point','hover','wait','focus'];
         for(let i=tools.length-1;i>=0;i--) if(!allowed.includes(tools[i].name)) tools.splice(i,1);
       }
       if (canDraft && !sent && !draft && !view.visualOnly)
@@ -770,7 +783,7 @@ export async function runAgent(goal: string, intent: string, ctx: Context) {
       signal.throwIfAborted();
       await checkpoint();
       let { name, args } = tool;
-      if (sent && name!=='done' && name!=='wait') throw Error('unverified');
+      if ((sent || folderOpened) && name!=='done' && name!=='wait') throw Error('unverified');
       if (!tools.some((t) => t.name === name)) {
         feedback = 'Unsupported operation. Pick only the available tools.';
         last = sig;

@@ -21,6 +21,19 @@ export function safeVoiceText(value: string) {
 }
 
 export class OrbDiagnostics {
+  capture(mode:'Live'|'Orb',value?:string) {
+    if (!this.enabled || !value || value.length>512) return;
+    try {
+      const data=JSON.parse(value);
+      const reason=['accepted','silence','noise','insufficient','technical','discarded','echo',
+        'rejected_stationary_or_transient','rejected_background_low_level','rejected_background_ambient_snr',
+        'rejected_background_far_field'].includes(data.reason)?data.reason:'discarded';
+      const fields=['audioMs','speechMs','activeMs','trimmedMs','activeDb','snrOverAmbientDb','inputRate'];
+      const quality=Object.fromEntries(fields.filter(k=>Number.isFinite(data[k]) && Math.abs(data[k])<=384000)
+        .map(k=>[k,Math.round(data[k]*10)/10]));
+      this.write('['+mode+'] captura '+reason+' '+JSON.stringify({...quality,limite:data.limitReached===true}));
+    } catch { /* Ignore malformed diagnostic events. */ }
+  }
   search(provider: import('./schema').SearchProvider | undefined, status: import('./webSearch').SearchResponse['status'],
     count:number, latencyMs:number) {
     if (!this.enabled) return;

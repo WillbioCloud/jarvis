@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadMemoryFromDisk, saveMemoryToDisk } from '../../electron/memory';
-import { validLookup } from '../../electron/engines/liveMemory';
+import { asksLocalCount, countHint, validLookup } from '../../electron/engines/liveMemory';
 import type { MemoryAtom, MemoryEdit, CompressedMemoryStore } from '../../src/services/memoryCompressor';
 
 async function run(dir:string) {
@@ -60,6 +60,43 @@ async function run(dir:string) {
     return result.page;
   };
   const owner=vaults.active;
+  {
+    const {memoryInventory}=await import('../../src/services/memoryCategories');
+    const {queryLiveAtoms}=await import('../../src/services/liveMemoryQuery');
+    const {inventoryReport}=await import('../../src/services/hudControl');
+    const sample=memoryInventory([
+      ...Array.from({length:63},(_,i)=>atom('proj_'+i,'Projeto: Item '+(i%9),'projetos')),
+      atom('notas','Anotações','projetos'),atom('outra','Exemplo','decisoes'),
+      atom('antigo','Expirado','projetos',{expiresAt:1}),
+      atom('proj_fora','Projeto: Fora','projetos',{vault_id:'outra'}),
+    ],'owner');
+    for (const [q,n] of [
+      ['Qual o total de registros ativos do perfil ativo?',65],
+      ['Total de registros ativos do perfil',65],
+      ['Total bruto da categoria Projetos incluindo os registros que não são projetos',64],
+      ['Quantos projetos distintos identificados?',64],
+      ['Total bruto de registros na categoria Projetos',64],
+      ['Total incluindo os registros que não são projetos',64],
+      ['Quantos registros inativos?',1],
+      ['Quantos registros ativos e históricos?',65],
+    ] as const) {
+      assert(asksLocalCount(q),q);
+      const intent=parseHudChatIntent(q,'Teste');
+      assert(intent?.kind==='inspect' && intent.query.kind==='memory' && intent.query.inventory,q);
+      const reply=inventoryReport(intent.query.inventory,sample);
+      const lookup=await queryLiveAtoms(sample,'owner',q,()=>false,()=>false,'');
+      assert(validLookup(lookup));
+      assert.equal(lookup.page.total,n,q);
+      assert.equal(lookup.page.registros.length,0);
+      assert(reply.includes(n+' registro'),q);
+      if(n===64) {
+        assert.match(reply,/64 registros.*9 projetos/);
+        assert.match(countHint(lookup.page),/64 registros ativos.*9 nomes distintos/);
+      }
+    }
+    assert(!asksLocalCount('Abra a pasta e conte os registros'));
+    console.log('PASS inventário isolado >40, contagem local, nomes, histórico e núcleo');
+  }
   const before=memory.inventory();
   assert.deepEqual([before.profiles,before.profileRecords,before.historical,before.total],[1,2,1,11]);
   const profileQ='Quantos perfis pessoais cadastrados?';

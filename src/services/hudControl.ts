@@ -72,12 +72,12 @@ export function inventoryReport(query:InventoryQuery, snapshot:MemoryInventory) 
     return 'Senhor, há '+number+' na memória deste perfil.'+limited+'\n'+counts.join(', ')+'.';
   }
   let answer='Senhor, há '+number+' na categoria '+categoryLabels[category]+'.'+limited;
-  if (projects) {
+  if (projects || (category==='projetos' && !list)) {
     const n=identified.names.length;
     answer+=' Nos registros compartilháveis, identifiquei '+n+(n===1?' projeto pelo nome.':' projetos pelos nomes.');
     if (identified.candidates) answer+=identified.candidates===1?' Há 1 candidato apenas da auditoria.':
       ' Há '+identified.candidates+' candidatos apenas da auditoria.';
-    answer+=' Os nomes não confirmam quantos projetos pessoais distintos existem.';
+    answer+=' O total bruto inclui repetições e anotações. Os nomes não confirmam quantos projetos pessoais distintos existem.';
   }
   const names=projects ? identified.names.map(name=>name+(identified.candidateKeys.has(fold(name))?' (candidato da auditoria)':'')) : visible.map(titleOf);
   if(!list || !names.length) return answer;

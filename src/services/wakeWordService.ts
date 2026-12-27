@@ -1,4 +1,5 @@
 import { vaults } from './vaults';
+import { enoughSpeech,openMicrophone } from './captureInput';
 /**
  * Serviço de detecção de palavra de ativação contínua em segundo plano ('Jarvis')
  * Suporta Web Speech API com fallback resiliente para Sentinela de Áudio Nativo (Web Audio + Whisper)
@@ -20,7 +21,7 @@ export interface WakeWordCallbacks {
 }
 
 export interface VADEventHandlers {
-  onSpeechValid: (durationMs: number) => void;
+  onSpeechValid: (durationMs: number, effectiveMs:number) => void;
   onDiscard: (durationMs: number, reason: 'curto' | 'longo') => void;
 }
 
@@ -51,6 +52,7 @@ export function getAmbientTranscriptionWindowMs(speechDurationMs: number): numbe
 export class SentinelVADStateMachine {
   private hasSpoken = false;
   private speechStartTimestamp = 0;
+  private effectiveMs=0;
   private lastAboveThresholdTime = 0;
   private silenceTimer: any = null;
   public isAssistantSpeaking = false;
@@ -67,7 +69,7 @@ export class SentinelVADStateMachine {
     } = {}
   ) {}
 
-  public processFrame(volume: number, now: number = Date.now()) {
+  public processFrame(volume: number, now: number = Date.now(), blockMs?:number) {
     const threshold = this.isAssistantSpeaking
       ? (this.options.assistantThreshold ?? 38)
       : (this.options.threshold ?? 18);
@@ -81,7 +83,11 @@ export class SentinelVADStateMachine {
       if (!this.hasSpoken) {
         this.hasSpoken = true;
         this.speechStartTimestamp = now;
+        this.effectiveMs=0;
       }
+      // Keep the full span for slicing the ring buffer, but never credit quiet
+      // gaps or elapsed UI-thread time as above-threshold PCM.
+      if (blockMs!==undefined) this.effectiveMs+=blockMs;
       if (this.silenceTimer) {
         clearTimeout(this.silenceTimer);
         this.silenceTimer = null;
@@ -100,7 +106,7 @@ export class SentinelVADStateMachine {
         } else {
           if (!this.silenceTimer) {
             this.silenceTimer = setTimeout(() => {
-              this.handlers.onSpeechValid(speechDuration);
+              this.handlers.onSpeechValid(speechDuration,this.effectiveMs);
               this.hasSpoken = false;
               this.silenceTimer = null;
             }, debounceMs);
@@ -672,9 +678,7 @@ export class WakeWordService {
 
     try {
       if (!this.mediaStream) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {echoCancellation:true,noiseSuppression:true,autoGainControl:true},
-        });
+        const stream = await openMicrophone(true);
         if (this.isPaused || epoch !== this.captureEpoch) {
           stream.getTracks().forEach(track=>track.stop());
           return;
@@ -702,9 +706,7 @@ export class WakeWordService {
       }
 
       if (!this.mediaStream) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {echoCancellation:true,noiseSuppression:true,autoGainControl:true},
-        });
+        const stream = await openMicrophone(true);
         if (this.isPaused || epoch !== this.captureEpoch) {
           stream.getTracks().forEach(track=>track.stop());
           return;
@@ -729,7 +731,8 @@ export class WakeWordService {
       this.sourceNode.connect(this.analyser);
 
       this.vad = new SentinelVADStateMachine({
-        onSpeechValid: async (speechDurationMs) => {
+        onSpeechValid: async (speechDurationMs,effectiveMs) => {
+          if (!enoughSpeech(effectiveMs)) return;
           if (this.isRunning && !this.isPaused && !this.isCheckingWakeWord) {
             if (this.greetingProtected || (this.isInAntiEchoWindow() && this.callbacks?.interruptionTurn?.() === undefined)) {
               return;
@@ -785,7 +788,7 @@ export class WakeWordService {
 
         if (this.vad) {
           this.vad.isAssistantSpeaking = this._isAssistantSpeaking;
-          this.vad.processFrame(volume, now);
+          this.vad.processFrame(volume, now,1000*input.length/(this.audioContext?.sampleRate || 44100));
         }
       };
 

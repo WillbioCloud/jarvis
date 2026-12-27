@@ -1,4 +1,4 @@
-import {destination,shortcut} from '../../electron/uiPlan';
+import {destination,explorerDestination,shortcut} from '../../electron/uiPlan';
 import type { LocalAction } from '../../electron/localTypes';
 
 type Decision = LocalAction | { kind: 'review' | 'cancel' | 'send' } | { kind: 'reply'; message: string };
@@ -47,6 +47,8 @@ export function directDesktop(raw: string): Decision | null {
     return goal ? {kind:'prepare_antigravity',draft:buildDraft(goal)} : ask('Qual é o objetivo do prompt, senhor?');
   }
   if (compound.test(q)) return null;
+  const target=explorerDestination(q);
+  if (target) return {kind:'open_folder',folder:target};
   const list = q.match(/^(?:liste?|listar|mostr[ae]|o que tem)\s+(?:(?:os|as) )?(?:(?:arquivos|pastas)(?: e (?:arquivos|pastas))? )?(?:da|do|no|na|em)\s+(?:pasta )?(.+)$/i);
   if (list && /pastas?|arquivos?|desktop|downloads|documentos|[aá]rea de trabalho|projeto/i.test(q))
     return {kind:'search_files',query:'*',root:clean(list[1]),foldersOnly:/pastas/i.test(q) && !/arquivos/i.test(q),shallow:true};

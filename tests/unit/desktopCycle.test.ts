@@ -162,6 +162,31 @@ test('Live memory keeps style separate from atoms and reserves embeddings for to
   }
 });
 
+test('Live · saudação local, alerta e pipeline avulso não acionam modelo, STT ou síntese',async t=>{
+  fixture();
+  const service=new JarvisStreamService();
+  let live=true,providers=0;
+  const unexpected=async()=>{providers++;throw Error('offline')};
+  Object.assign(window.electronAPI!,{voicePreferences:async()=>({geminiLive:live}),
+    completeModel:unexpected,transcribeAudio:unexpected,ttsSpeak:unexpected,engineLive:unexpected});
+  const sink=t.mock.method((service as any).ttsSink,'speak',async()=>({success:false}));
+  const replies:string[]=[];
+  const activity:boolean[]=[];
+  const unsubscribe=service.subscribeActivity(()=>activity.push(service.isTurnInFlight));
+  await service.streamQuery('[SISTEMA: INÍCIO DE SESSÃO]',{onComplete:s=>replies.push(s)},undefined,'system');
+  assert.deepEqual(replies,['À disposição, senhor.']);
+  await service.streamAudioQuery(new Blob(['voz']),{onError:()=>replies.push('live')});
+  assert.equal(replies.at(-1),'live');
+  assert.deepEqual(activity,[true,false]);
+  unsubscribe();
+  assert.equal(await service.speakTextFallback('alerta'),false);
+  assert.equal(providers+sink.mock.callCount(),0);
+  live=false;
+  await service.speakTextFallback('teste');
+  assert.equal(sink.mock.callCount(),1);
+  assert(!service.isTurnInFlight);
+});
+
 test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e cartão isolado',async t=>{
   const f=fixture();
   let rec!:ContinuousSessionCallbacks, receive!:(id:string,event:any)=>void;
@@ -174,7 +199,11 @@ test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e car
     voicePreferences:async()=>({live:true,geminiLive:true}),
     orbTrace:(_:string,stage:string)=>trace.push(stage),
     onGeminiEvent:(cb:typeof receive)=>{receive=cb;return ()=>{}},
-    openGeminiConversation:async(id:string)=>{opened++;active=id;return true},
+    openGeminiConversation:async(id:string,profile:string,_memory:boolean,name:string)=>{
+      assert.equal(profile,vaults.active.vault_id);
+      assert.equal(name,vaults.active.name);
+      opened++;active=id;return true;
+    },
     geminiInput:(id:string,op:string)=>{assert.equal(id,active);sent.push(op)},
   });
   const voice=Object.assign(f.service,{streamAudioQuery:async()=>{approvals++}});
@@ -184,9 +213,18 @@ test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e car
   });
   try {
     assert(await controller.startSession());
+    assert(player.includes('stop')); // Previous TTS is cancelled before opening Live.
+    player.length=0;
     receive(active,{type:'ready'});
+    receive(active,{type:'caption',data:'Quem sou eu?'});
+    receive(active,{type:'identityHint',identity:{nome:'Violeta',papel:'owner',reconhecimento:'voz_confirmada'}});
+    receive(active,{type:'finished'});
+    assert.equal(controller.getSnapshot().transcript,'');
+    assert.match(controller.getSnapshot().statusHint!,/Violeta/);
+    trace.length=0;
     rec.onContinuousPcm!(new ArrayBuffer(1600));
     rec.onSpeechStart!();
+    assert.doesNotMatch(controller.getSnapshot().statusHint||'',/Violeta/);
     await rec.onSegmentReady(new Blob([new ArrayBuffer(16044)]),500,false);
     receive(active,{type:'caption',data:'teste'});
     assert.equal(controller.getSnapshot().transcript,'teste');
@@ -198,6 +236,22 @@ test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e car
     assert.deepEqual(player,['begin','AAAA','stop']);
     assert.deepEqual(sent,['pcm','begin','end','pcm']);
     assert.equal(approvals,0);
+    // A long WAV with 319 ms of actual speech must never reach verification.
+    const ends:ArrayBuffer[]=[];
+    window.electronAPI!.geminiInput=(_id,op,wav)=>{if(op==='end' && wav) ends.push(wav)};
+    rec.onSpeechStart?.();
+    await rec.onSegmentReady(new Blob([new ArrayBuffer(64044)]),319,false);
+    const short=new Blob([new ArrayBuffer(30082)]);
+    const metrics={speechMs:282,startedDuringTts:true} as any;
+    await rec.onSegmentReady(short,938.7,true,undefined,metrics);
+    assert.equal(await f.service.checkOverlap(short,metrics),'incerta');
+    assert.deepEqual(f.calls,[]);
+    assert.equal(ends.length,0);
+    assert(controller.sessionActive);
+    rec.onSpeechStart?.();
+    await rec.onSegmentReady(new Blob([new ArrayBuffer(64044)]),900,false);
+    assert.equal(ends.length,1);
+    window.electronAPI!.geminiInput=(_id,op)=>{sent.push(op)};
     Object.defineProperty(voice,'awaitingDesktopApproval',{value:true});
     rec.onContinuousPcm!(new ArrayBuffer(1600));
     await rec.onSegmentReady(new Blob([new ArrayBuffer(16044)]),500,false);
@@ -218,7 +272,177 @@ test('Orb Gemini Live · um microfone, áudio contínuo, fala interrompida e car
       assert.equal(stopped,2);
       assert.equal(sent.at(-1),'stop');
     } finally {vaults.active=previous;vaults.notify()}
+    assert(await controller.startSession());
+    receive(active,{type:'ready'});
+    receive(active,{type:'toolDenied'});
+    assert.match(controller.getSnapshot().statusHint!,/novo pedido/);
+    assert(controller.sessionActive);
+    receive(active,{type:'toolLoop'});
+    receive(active,{type:'closed'});
+    await Promise.resolve();
+    assert(!controller.sessionActive);
+    assert.equal(stopped,3);
+    assert.equal(opened,3);
+    assert.match(controller.getSnapshot().statusHint!,/chamadas repetidas.*microfone/);
+    assert(await controller.startSession());
+    assert.equal(opened,4);
+    receive(active,{type:'ready'});
+    assert(controller.sessionActive);
   } finally {controller.dispose()}
+});
+
+test('Orb · falha de STT ou TTS libera o turno e permite parar e reabrir',async()=>{
+  const f=fixture();
+  let rec!:ContinuousSessionCallbacks, tracks=0, attempts=0;
+  f.service.streamAudioQuery=async(_blob,callbacks)=>{
+    f.service.stopCurrent();
+    attempts++;
+    if (attempts===1) {callbacks.onError?.('STT timeout');return}
+    callbacks.onTranscriptDetected?.('Teste');
+    callbacks.onAudioStart?.();
+    throw Error('TTS indisponível');
+  };
+  const controller=new OrbSessionController({
+    recorder:{startContinuousSession:async cb=>{rec=cb;tracks++;return true},stopContinuousSession(){tracks--},cancel(){}},
+    wakeWord:{setManualSessionActive(){},setOrbModeSuspended(){}},streamService:f.service,
+  });
+  try {
+    for (let i=0;i<2;i++) {
+      assert(await controller.startSession());
+      assert.equal(tracks,1);
+      rec.onSpeechStart?.();
+      await rec.onSegmentReady(new Blob([new ArrayBuffer(30082)]),938.7,true,undefined,{speechMs:282} as any);
+      assert.equal(attempts,i);
+      rec.onSpeechStart?.();
+      await rec.onSegmentReady(new Blob([new ArrayBuffer(32044)]),900,false);
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      assert.equal(attempts,i+1);
+      assert.equal(controller.getSnapshot().phase,'awaiting_speech');
+      controller.stopSession();
+      assert.equal(controller.getSnapshot().phase,'off');
+      assert.equal(tracks,0);
+    }
+    assert(await controller.startSession());
+    controller.stopSession();
+  } finally {controller.dispose()}
+});
+
+test('Orb tradicional · transcrição final e vínculo do mesmo WAV resolvem identidade sem agente',async()=>{
+  const f=fixture();
+  let remote=0, checks=0;
+  const offline=async()=>{remote++;throw Error('HTTP 503')};
+  Object.assign(window.electronAPI!,{
+    voicePreferences:async()=>({stt:'local',requireBiometrics:true}),
+    desktopAgent:offline,completeModel:offline,
+    transcribeAudio:async(_:ArrayBuffer,_mode:string,opts:any)=>{
+      assert(opts.localOnly && opts.passiveSpeakerCheck);
+      checks++;
+      return {success:true,text:'Qual é o meu perfil ativo, Jarvis?',speakerVerification:checks===2?
+        {verified:false,ownerEnrolled:true,issue:'insufficient',speaker:'Inconclusivo'}:
+        {verified:true,ownerEnrolled:true,role:'owner',vault_id:'owner',speaker:'Violeta'}};
+    },
+  });
+  const wav=new Uint8Array(32044);
+  wav.set([82,73,70,70]);
+  for (let i=0;i<3;i++) await f.service.streamAudioQuery(new Blob([wav],{type:'audio/wav'}),
+    {onComplete:s=>f.replies.push(s)},{manualSession:true,text:''});
+  assert.equal(checks,3);
+  assert.equal(f.replies.length,3);
+  assert.match(f.replies[0],/Voz confirmada.*proprietário/);
+  assert.match(f.replies[1],/sinal insuficiente/);
+  assert.equal(f.replies[0],f.replies[2]);
+  assert.equal(remote+f.calls.length,0);
+  assert(!f.service.getPendingSpeakerOnboarding());
+});
+
+test('Live · timeout e cancelamento da abertura liberam o HUD e o microfone, sem reconexão tardia',async t=>{
+  const f=fixture();
+  t.mock.timers.enable({apis:['setTimeout']});
+  let opened=0,tracks=0;
+  const replies:Array<(ok:boolean)=>void>=[];
+  Object.assign(window.electronAPI!,{
+    voicePreferences:async()=>({geminiLive:true}),
+    onGeminiEvent:()=>()=>{},
+    openGeminiConversation:()=>{opened++;return new Promise<boolean>(resolve=>replies.push(resolve))},
+    geminiInput:()=>{},
+  });
+  const controller=new OrbSessionController({
+    recorder:{startContinuousSession:async()=>{tracks++;return true},stopContinuousSession(){tracks--},cancel(){}},
+    wakeWord:{setManualSessionActive(){},setOrbModeSuspended(){}},streamService:f.service,
+  });
+  try {
+    for (const reason of ['timeout','cancel']) {
+      const opening=controller.startSession();
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      assert.equal(tracks,1);
+      if (reason==='timeout') t.mock.timers.tick(20001);
+      else controller.stopSession();
+      assert.equal(await opening,false);
+      if (reason==='timeout') assert.match(controller.getSnapshot().statusHint!,/Tempo esgotado/);
+      assert.equal(tracks,0);
+      assert.equal(controller.getSnapshot().phase,'off');
+    }
+    const retry=controller.startSession();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    for (const [i,reply] of replies.entries()) reply(i===2);
+    assert(await retry);
+    assert.equal(tracks,1);
+    assert.equal(opened,3);
+    assert(controller.sessionActive);
+  } finally {controller.dispose()}
+});
+
+test('Live · indisponibilidade libera a captura sem fallback, nova tentativa troca contextos uma vez',async t=>{
+  const f=fixture(), owner=vaults.active;
+  let receive!:(id:string,event:any)=>void, active='', captures=0, other=0;
+  const profiles:string[]=[], stopped:string[]=[], played:string[]=[];
+  t.mock.method(AudioStreamPlayer.prototype,'playPcmChunk',async(data:string)=>{played.push(data);return true});
+  t.mock.method(f.service,'activateVault',(next:typeof owner)=>{vaults.active=next;vaults.notify()});
+  t.mock.method(f.service,'streamAudioQuery',async()=>{other++});
+  Object.assign(window.electronAPI!,{
+    voicePreferences:async()=>({geminiLive:true,requireBiometrics:true}),
+    onGeminiEvent:(cb:typeof receive)=>{receive=cb;return ()=>{}},
+    openGeminiConversation:async(id:string,profile:string,memory:boolean)=>{
+      active=id;profiles.push(profile);
+      if(profile==='guest') assert.equal(memory,false);
+      if(profiles.length===1) throw Error('HTTP 503');
+      return true;
+    },
+    geminiInput:(id:string,op:string)=>{if(op==='stop') stopped.push(id)},
+    transcribeAudio:async()=>{other++},
+  });
+  const controller=new OrbSessionController({
+    recorder:{startContinuousSession:async()=>{captures++;return true},stopContinuousSession(){captures--},cancel(){}},
+    wakeWord:{setManualSessionActive(){},setOrbModeSuspended(){}},streamService:f.service,
+  });
+  try {
+    assert.equal(await controller.startSession(),false);
+    assert.equal(captures,0);
+    assert.match(controller.getSnapshot().statusHint!,/indisponível/);
+    assert(await controller.startSession());
+    receive(active,{type:'ready'});
+    receive(active,{type:'voiceUnconfirmed',issue:'discarded'});
+    assert.equal(vaults.active,owner);
+    for(const next of [vaults.guest,owner]) {
+      const old=active, callback=receive;
+      receive(old,{type:'identity',data:next.vault_id});
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      assert.equal(stopped.at(-1),old);
+      assert.equal(vaults.active,next);
+      assert.notEqual(old,active);
+      callback(old,{type:'closed'});
+      callback(old,{type:'audio',data:'old'});
+      receive(active,{type:'ready'});
+      assert.equal(captures,1);
+      assert(controller.sessionActive);
+    }
+    receive(active,{type:'error'});
+    assert(!controller.sessionActive);
+    assert.equal(captures,0);
+    assert.deepEqual(profiles,['owner','owner','guest','owner']);
+    assert.equal(other+played.length+f.calls.length,0);
+    assert(!f.service.getPendingSpeakerOnboarding());
+  } finally {controller.dispose();vaults.active=owner}
 });
 
 test('Orb STT · previews are display-only, final uses speaker path and profile switch cancels',async()=>{

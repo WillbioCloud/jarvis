@@ -124,7 +124,7 @@ export function registerAgent(
         return;
       p.busy = true;
       try {
-        const { text, owner } = await transcribe(wav, localOnly === true);
+        const { text, owner } = await transcribe(wav, localOnly === true || store.selected('realtime')?.provider==='gemini');
         if (pending !== p || p.controller.signal.aborted) return;
         const response = voiceDecision(text, owner, false, p.action);
         console.info('[Desktop] aprovação por voz',p.id,response);
@@ -307,6 +307,14 @@ export function registerAgent(
         view!.show('Executando', 'Etapa ' + step + ' de 18 · Esc duas vezes para parar');
       await runAgent(goal, intent, {
         live:live?.task,
+        openFolder:async(folder,checkpoint)=>{
+          const {desktopFiles}=await import('./tools');
+          const {openRecycleBin}=await import('./windowsApps');
+          await checkpoint();
+          const result=folder==='@lixeira' ? await openRecycleBin() :
+            await desktopFiles(checkpoint)({kind:'open_folder',folder});
+          return result.ok && result.verified===true;
+        },
         exe,
         initial,
         card:view.win.getNativeWindowHandle().readUInt32LE(),
@@ -352,7 +360,7 @@ export function registerAgent(
             Comprar: 'Autoriza a compra',
           };
           const question = (questions[action] || 'Autoriza esta ação') + ', senhor?';
-          const speech = spawn(
+          const speech = live || store.selected('realtime')?.provider==='gemini' ? undefined : spawn(
             'powershell.exe',
             [
               '-NoProfile',
@@ -374,8 +382,10 @@ export function registerAgent(
                 owner.webContents.send('desktop:approval', p.id, true, voice === true);
             }, 620);
           };
-          speech.on('error', () => console.warn('[Desktop] Pergunta de voz indisponível'));
-          speech.once('close', ready);
+          if (speech) {
+            speech.on('error', () => console.warn('[Desktop] Pergunta de voz indisponível'));
+            speech.once('close', ready);
+          } else ready();
           try {
             await card;
             execution.approved=true;
@@ -383,7 +393,7 @@ export function registerAgent(
             live?.task.event('autorizada',action+' · ainda sem disparo');
             console.info('[Desktop] cartão',p.id,'aprovado · disparo ainda não confirmado');
           } finally {
-            if (speech.exitCode === null) speech.kill();
+            if (speech?.exitCode === null) speech.kill();
             if (pending === p) pending = undefined;
             if (!owner.isDestroyed()) owner.webContents.send('desktop:approval', 0, false, false);
           }

@@ -19,6 +19,7 @@ import { JarvisOrb } from './components/JarvisOrb';
 import { Agenda } from './components/HudTools';
 import { OrbBar } from './components/OrbBar';
 import { orbSessionController } from './services/orbSessionController';
+import { hudResult } from './services/hudResult';
 import { VaultPanel } from './components/VaultPanel';
 import { Hud, Reactor, SymbolIcon, type HudPanel } from './components/Hud';
 import { safeImage, type HudMedia } from './components/HudStage';
@@ -166,6 +167,7 @@ export default function App() {
   const liveStepsRef = useRef<AgentStep[]>([]);
   const pendingImagesRef = useRef<string[]>([]);
   useSyncExternalStore(vaults.subscribe,()=>vaults.revision);
+  const requestInFlight=useSyncExternalStore(jarvisStreamService.subscribeActivity,()=>jarvisStreamService.isTurnInFlight);
   const hasRunningTasks = useSyncExternalStore(
     backgroundTaskRunner.subscribe,
     backgroundTaskRunner.getHasRunningTasks,
@@ -433,9 +435,14 @@ export default function App() {
 
   // Os eventos de voz ficam no snapshot do Orb, inclusive enquanto o HUD está aberto.
   // Sincroniza assistantState visual com a fase da sessão do Orb quando no modo Orb
+  const orbWasActive = useRef(false);
   useEffect(() => {
+    const ended=orbWasActive.current && !orbSession.sessionActive;
+    orbWasActive.current=orbSession.sessionActive;
+    if (ended && !jarvisStreamService.isTurnInFlight) turnActiveRef.current=false;
     if (mode !== 'orb' && !orbSession.sessionActive) {
-      if (assistantStateRef.current === 'listening' && !isRecordingOrStartingRef.current) setAssistantState('idle');
+      if ((ended || assistantStateRef.current === 'listening') && !isRecordingOrStartingRef.current &&
+          !jarvisStreamService.isTurnInFlight) setAssistantState('idle');
       return;
     }
     if (orbSession.phase === 'speaking') {
@@ -581,9 +588,8 @@ export default function App() {
     }, wake);
     } finally {
       turnActiveRef.current = false;
-      if (assistantStateRef.current === 'thinking') {
-        setAssistantState('idle');
-      }
+      if (!orbSessionController.sessionActive && !jarvisStreamService.isTurnInFlight &&
+          !jarvisStreamService.approvalPlaybackActive && !isRecordingOrStartingRef.current) setAssistantState('idle');
     }
   }, []);
 
@@ -630,14 +636,22 @@ export default function App() {
       setLiveStreamText('');
       blob = await voiceRecorder.stop(manual);
       setMicVolume(0);
+    } catch {
+      voiceRecorder.cancel();
+      setAssistantState('idle');
+      return;
     } finally {
       isProcessingVoiceRef.current = false;
     }
     const hasBlob = !!blob && blob.size >= 500;
     if (approvalId) {
       // Never turn a late answer to a dismissed card into a new user request.
-      if (jarvisStreamService.readyApprovalId === approvalId)
-        await jarvisStreamService.streamAudioQuery(hasBlob ? blob : null, {});
+      try {
+        if (jarvisStreamService.readyApprovalId === approvalId)
+          await jarvisStreamService.streamAudioQuery(hasBlob ? blob : null, {});
+      } finally {
+        if (!orbSessionController.sessionActive && !isRecordingOrStartingRef.current) setAssistantState('idle');
+      }
       return;
     }
     if (!hasBlob && !jarvisStreamService.hasPending()) {
@@ -678,6 +692,16 @@ export default function App() {
         (!jarvisStreamService.readyApprovalId || jarvisStreamService.approvalPlaybackActive)) return;
     approvalRecordingRef.current = jarvisStreamService.readyApprovalId;
     isRecordingOrStartingRef.current = true;
+    if (!approvalRecordingRef.current && !await jarvisStreamService.traditionalVoiceAllowed()) {
+      if (!isRecordingOrStartingRef.current) return;
+      isRecordingOrStartingRef.current=false;
+      if (!dictation.isActive() && !orbSessionController.sessionActive) await orbSessionController.startSession(true);
+      return;
+    }
+    if (!isRecordingOrStartingRef.current || orbSessionController.sessionActive || dictation.isActive()) {
+      isRecordingOrStartingRef.current=false;
+      return;
+    }
 
     if (assistantStateRef.current === 'speaking' || isInterruption) {
       jarvisStreamService.registerInterruption();
@@ -801,7 +825,7 @@ export default function App() {
       },
       registeringVoice: () => !!jarvisStreamService.getPendingSpeakerOnboarding(),
       cancelRegistration: () => jarvisStreamService.clearPendingSpeakerOnboarding(),
-      onWakeDetected: (commandRemainder, auth, sample) => {
+      onWakeDetected: async (commandRemainder, auth, sample) => {
         if (wakeWordService.greetingProtected || orbSessionController.sessionActive || dictation.isActive()) return;
         console.log(`[Jarvis Wake] Palavra-chave detectada! Ordem: ${commandRemainder ? `${commandRemainder.length} chars` : '0 chars'}`);
         const wasSpeaking = assistantStateRef.current === 'speaking';
@@ -824,11 +848,21 @@ export default function App() {
         setAssistantState('listening');
         wakeWordService.pause();
 
+        const generation=orbSessionController.getSnapshot().sessionGeneration;
+        const traditional=await jarvisStreamService.traditionalVoiceAllowed();
+        if (generation!==orbSessionController.getSnapshot().sessionGeneration ||
+            modeRef.current!=='orb' || dictation.isActive() || isRecordingOrStartingRef.current) return;
+        if (!traditional) {
+          // A wake transcript is never a verified turn in the new session.
+          await orbSessionController.startSession(true);
+          return;
+        }
         // 4. Se o usuário falou uma ordem completa junto ("Jarvis, que horas são"), processa direto
         if (commandRemainder && commandRemainder.trim().length >= 2) {
           const session=startupMemory.inventory().version.session;
           setTimeout(() => {
-            if (startupMemory.inventory().version.session!==session) return;
+            if (startupMemory.inventory().version.session!==session ||
+                generation!==orbSessionController.getSnapshot().sessionGeneration || dictation.isActive()) return;
             setAssistantState('thinking');
             void runVoicePipeline(null, {text:commandRemainder.trim(), auth, sample});
           }, 400);
@@ -837,10 +871,11 @@ export default function App() {
 
         // Se só falou o nome, aguarda a continuação.
         setTimeout(() => {
-          startVoiceListeningRef.current(wasSpeaking);
+          if (generation===orbSessionController.getSnapshot().sessionGeneration) startVoiceListeningRef.current(wasSpeaking);
         }, 900);
       },
-      onAmbientDoubtDetected: (doubtText) => {
+      onAmbientDoubtDetected: async (doubtText) => {
+        if (!await jarvisStreamService.traditionalVoiceAllowed()) return;
         if (wakeWordService.greetingProtected || orbSessionController.sessionActive || dictation.isActive()) return;
         console.log(`[Ambiente] Dúvida detectada (${doubtText ? doubtText.length : 0} chars)`);
         // Só oferece se não estiver em escuta ativa nem falando
@@ -1018,13 +1053,11 @@ export default function App() {
       if (orb.sessionActive) await orbSessionController.submitText(query, content, callbacks);
       else await jarvisStreamService.streamQuery(query, callbacks, content, system ? 'system' : 'hud');
     } finally {
-      if (version !== draftVersion.current || orbSessionController.sessionActive) return;
-      if ((isProcessingVoiceRef.current || wakeWordService.isAssistantSpeaking) && jarvisStreamService.getCurrentQuery() !== query) return;
+      if (orbSessionController.sessionActive || jarvisStreamService.isTurnInFlight ||
+          isProcessingVoiceRef.current || isRecordingOrStartingRef.current) return;
       turnActiveRef.current = false;
-      setCapturedSelection(null);
-      if (assistantStateRef.current === 'thinking') {
-        setAssistantState('idle');
-      }
+      if (version===draftVersion.current) setCapturedSelection(null);
+      if (!jarvisStreamService.approvalPlaybackActive) setAssistantState('idle');
     }
   }, [prompt, file, isVoiceRecording, cancelVoiceListening]);
 
@@ -1179,7 +1212,8 @@ export default function App() {
           window.dispatchEvent(new Event('jarvis:setup-owner'));
           return;
         }
-        if ((await window.electronAPI?.voicePreferences?.())?.requireBiometrics === false) return;
+        const settings=await window.electronAPI?.voicePreferences?.();
+        if (settings?.requireBiometrics === false) return;
         const status = await window.electronAPI?.voiceStatus?.();
         if (!status || !startupMemory.isLoaded) return;
         if (!status.ownerEnrolled) {
@@ -1190,6 +1224,10 @@ export default function App() {
         const profile = vaults.active;
         const rule = startupGreeting();
         if (!rule) return;
+        if (settings?.geminiLive) {
+          if (!orbSessionController.sessionActive && !turnActiveRef.current) hudResult('À disposição, senhor.');
+          return;
+        }
         let greetingExtra = '';
         try {
           const agenda = /agenda|compromisso/i.test(rule), reminders = /lembrete/i.test(rule);
@@ -1476,9 +1514,15 @@ export default function App() {
     setSettingsInitialTab('Voz');
     setActiveTab('memory');
   };
+  const busyReason = orbSession.sessionActive ? 'Sessão do Orb ativa. Pare o microfone do Orb para alterar voz ou perfil.'
+    : dictating ? 'Encerre o ditado para alterar voz ou perfil.'
+    : isVoiceRecording || isRecordingOrStartingRef.current ? 'Gravação em andamento.'
+    : isTestingVoice || jarvisStreamService.approvalPlaybackActive ? 'Reprodução de voz em andamento.'
+    : isProcessingVoiceRef.current || requestInFlight ? 'Aguarde o fim do pedido atual.'
+    : undefined;
   const toolView = activeTab === 'memory' ? (
     <VaultPanel key={`${ownerSetup}-${settingsInitialTab || 'default'}`} setup={needsOwner} initialTab={settingsInitialTab} onSaved={() => setNeedsOwner(false)}
-      busy={assistantState !== 'idle' || isVoiceRecording || dictating || orbSession.sessionActive} onClose={dismiss} />
+      busy={!!busyReason} busyReason={busyReason} onClose={dismiss} />
   ) : activeTab === 'graph' ? (
     <KnowledgeGraphView key={vaults.active.vault_id} onClose={dismiss} />
   ) : activeTab === 'notes' ? (

@@ -1,4 +1,5 @@
 import { assistantPersona, vocabulary } from '../services/assistantPersona';
+import {hudResult} from '../services/hudResult';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CATEGORY_CONFIG } from './neuralGraphLayout';
 import { categories, isActiveAtom, type MemoryVersion } from '../services/memoryCategories';
@@ -154,7 +155,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
       }
     }
 
-    const ok = await r.start({ onSilenceDetected: finish, onNoSpeech: finish }).catch(() => false);
+    const ok = await r.start({ purpose:'enrollment',onSilenceDetected: finish, onNoSpeech: finish }).catch(() => false);
     if (!alive.current) r.cancel();
     else if (!ok) {
       if (!samples.current.length) discard();
@@ -218,6 +219,7 @@ function VoiceCard({ v, busy, onSaved }: { onSaved?: () => void; v: Vault; busy:
 
 export function VaultPanel({
   busy,
+  busyReason,
   onClose,
   setup,
   initialTab,
@@ -227,6 +229,7 @@ export function VaultPanel({
   initialTab?: Tab;
   onSaved?: () => void;
   busy: boolean;
+  busyReason?: string;
   onClose: () => void;
 }) {
   useSyncExternalStore(vaults.subscribe, () => vaults.revision);
@@ -265,6 +268,22 @@ export function VaultPanel({
   const [diagnosis, setDiagnosis] = useState('');
   const [liveTranscript,setLiveTranscript] = useState(false);
   const [voiceDebug,setVoiceDebug] = useState(false);
+  const [savingDiagnostic,setSavingDiagnostic]=useState(false);
+  async function changeDiagnostic(live:boolean,enabled:boolean) {
+    setSavingDiagnostic(true);
+    try {
+      const apply=live?window.electronAPI?.liveTranscript:window.electronAPI?.orbDiagnostics;
+      const actual=await apply?.(enabled);
+      if (actual!==enabled) throw Error();
+      if (live) setLiveTranscript(actual);
+      else setVoiceDebug(actual);
+      const label=live?'Transcrição Live '+(actual?'ativada':'desativada'):'Diagnóstico do Orb '+(actual?'ativado':'desativado');
+      setDiagnosis(hudResult(label+' nesta sessão.'));
+    } catch {
+      setDiagnosis(hudResult(live?'Não foi possível alterar a transcrição do Gemini Live.':
+        'Não foi possível confirmar o modo de diagnóstico.',true));
+    } finally {setSavingDiagnostic(false)}
+  }
   useEffect(()=>{
     window.electronAPI?.liveTranscript?.().then(setLiveTranscript).catch(()=>setLiveTranscript(false));
     window.electronAPI?.orbDiagnostics?.().then(setVoiceDebug).catch(()=>setVoiceDebug(false));
@@ -431,6 +450,7 @@ export function VaultPanel({
           Modo visitante temporário: conversas e memórias não são gravadas em disco.
         </div>
       )}
+      {busy && busyReason && <p role="status">{busyReason}</p>}
       {voiceRestricted && <p>Para trocar de perfil, fale com o Jarvis usando uma voz cadastrada.</p>}
 
       {(msg || vaults.error) && (
@@ -737,20 +757,15 @@ export function VaultPanel({
         {window.electronAPI?.orbDiagnostics && <section className={card}>
           <label className="flex items-start gap-2 cursor-pointer">
             <input type="checkbox" className="mt-1 accent-cyan-400" checked={voiceDebug}
-              onChange={async e=>{
-                try { setVoiceDebug(await window.electronAPI?.orbDiagnostics?.(e.target.checked) ?? false); }
-                catch { setDiagnosis('Não foi possível confirmar o modo de diagnóstico.'); }
-              }}/>
+              disabled={savingDiagnostic} onChange={e=>void changeDiagnostic(false,e.target.checked)}/>
             <span>Diagnóstico do orbe no terminal
               <small className="block text-slate-400">Inclui tempos, frase final e resposta. Dados sensíveis detectados são ocultados. Revise antes de compartilhar. Desliga ao reiniciar.</small>
             </span>
           </label>
           {window.electronAPI.liveTranscript && <label className="mt-3 flex items-start gap-2 cursor-pointer">
             <input type="checkbox" className="mt-1 accent-cyan-400" checked={liveTranscript}
-              disabled={!voiceDebug && !liveTranscript} onChange={async e=>{
-                try { setLiveTranscript(await window.electronAPI?.liveTranscript?.(e.target.checked) ?? false); }
-                catch { setDiagnosis('Não foi possível alterar a transcrição do Gemini Live.'); }
-              }}/>
+              disabled={savingDiagnostic || (!voiceDebug && !liveTranscript)}
+              onChange={e=>void changeDiagnostic(true,e.target.checked)}/>
             <span>Transcrever respostas do Gemini Live no terminal
               <small className="block text-slate-400">Requer diagnóstico. Vale a partir da próxima sessão e pode gerar consumo adicional. Revise o texto antes de compartilhar. Desliga ao reiniciar.</small>
             </span>

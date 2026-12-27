@@ -28,6 +28,7 @@ import { registerRemindersIPC, startReminderLoop } from './reminders';
 import { registerNotesIPC } from './notes';
 import { loadMemoryFromDisk, saveMemoryToDisk } from './memory';
 import { speakerAuth } from './speakerAuth';
+import { bindLiveSpeaker } from './engines/liveIdentity';
 import { systemOne } from './systemOne';
 import { projectAuditor } from './projectAuditor';
 import { checkDestructiveToolPermission } from './toolPolicy';
@@ -1533,7 +1534,7 @@ function setupIPC() {
     const result = await localStt.transcribeBuffer(buffer, { orb: true, partial: true });
     return result.success ? result.text || '' : '';
   });
-  const transcribeTurn = async (arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active', hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?: string }) => {
+  const transcribeTurn = async (arrayBuffer: ArrayBuffer, mode: 'active' | 'ambient' = 'active', hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?: string; filteredStt?:ArrayBuffer }) => {
     const tTotalStart = Date.now();
     try {
       if (!arrayBuffer || arrayBuffer.byteLength < 500) {
@@ -1564,6 +1565,7 @@ function setupIPC() {
         try {
           speakerVerification = await speakerAuth.verifySpeaker(arrayBuffer);
         } catch (authErr) {
+          speakerVerification={verified:false,role:'unknown',speaker:'Inconclusivo',issue:'technical'};
           console.warn('[SpeakerAuth] Falha na verificação vocal.');
         }
       } else if (passiveSpeakerCheck) {
@@ -1583,14 +1585,22 @@ function setupIPC() {
             };
           }
         } catch (authErr) {
+          speakerVerification={verified:false,role:'unknown',speaker:'Inconclusivo',issue:'technical'};
           console.warn('[SpeakerAuth] Falha na verificação passiva.');
         }
       }
 
+      // Verification, consent and enrollment always use the original capture.
+      // The optional mono channel only replaces the STT input of this frame.
+      const paired=hints?.filteredStt;
+      const sttAudio=mode==='active' && preferences.rnnoise && paired instanceof ArrayBuffer &&
+        paired.byteLength===arrayBuffer.byteLength && paired.byteLength<=1100000 &&
+        Buffer.from(paired,0,44).equals(Buffer.from(arrayBuffer,0,44)) ? paired : arrayBuffer;
       const formatSpeakerPayload = (sv: any) =>
         sv
           ? {
               verified: sv.verified,
+              issue: sv.issue,
               vault_id: sv.vault_id,
               speaker: sv.speaker,
               role: sv.role,
@@ -1602,12 +1612,12 @@ function setupIPC() {
 
       if (customStt) {
         try {
-          const text = await engines.stt(arrayBuffer, hints?.id, hints?.streamId);
+          const text = await engines.stt(sttAudio, hints?.id, hints?.streamId);
           return {success:true,text,provider:customStt.name,latencyMs:Date.now()-tTotalStart,
             speakerVerification:formatSpeakerPayload(speakerVerification)};
         } catch (err) {return {success:false,error:engineError(err)};}
       }
-      const routingOutcome = await executeModeAwareStt(arrayBuffer, {
+      const routingOutcome = await executeModeAwareStt(sttAudio, {
         mode,
         localOnly: isLocalOnlySession,
         selected,
@@ -1710,12 +1720,12 @@ function setupIPC() {
     return {owner:true,text:result.success && 'text' in result ? result.text || '' : ''};
   },engines.diagnostics);
   registerUiTasks(() => mainWindow,engines.closeConversation);
-  engines.enableConversation(delegate,async (wav,profile)=>{
-    if (!speakerAuth.getVoiceStatus().ownerEnrolled) return profile==='owner' && !voice.read().requireBiometrics;
+  engines.enableConversation(delegate,async (wav,profile,activeName)=>{
+    // No enrollment can prove a private Live session, even with a manually selected HUD.
+    if (!speakerAuth.getVoiceStatus().ownerEnrolled) return false;
     const who=await speakerAuth.verifySpeaker(wav,{skipClusterRegistration:true});
-    const matched=who.verified && who.role==='owner' && who.vault_id==='owner' ? 'owner' :
-      (who.role==='family' || who.role==='guest') && who.vault_id!=='owner' ? who.vault_id : undefined;
-    return matched && matched===profile ? true : matched || false;
+    if (who.issue) return {issue:who.issue};
+    return bindLiveSpeaker(who,profile,activeName);
   },()=>{
     const vision=engines.store.selected('vision');
     const model=[vision,engines.store.selected('planner')].find(m=>
@@ -1974,6 +1984,7 @@ function setupIPC() {
 
   // Síntese de Voz Primária OpenRouter Fish Audio S2.1 Pro Free (Etapa 13)
   ipcMain.handle('tts:speak-openrouter', async (_e, text: string, options?: any) => {
+    if (voiceSettings().geminiLive) return {success:false,error:'Gemini Live selecionado.'};
     const result = await openRouterTts.speak(text, options);
     if (result.provider==='cheaper_s3_pro') engines.usage.use('CheaperInference');
     else {
@@ -2006,6 +2017,7 @@ function setupIPC() {
   });
 
   ipcMain.handle('tts:speak', async (_e, text: string, options?: any) => {
+    if (voiceSettings().geminiLive) return {success:false,error:'Gemini Live selecionado.'};
     if (engines.store.selected('tts')) return engines.tts(text);
     if (voiceSettings().tts === 'pocket') {
       engines.usage.use('Pocket TTS');
@@ -2017,6 +2029,7 @@ function setupIPC() {
   });
 
   ipcMain.handle('tts:test-profile', async (_e, payload: any) => {
+    if (voiceSettings().geminiLive) return {success:false,error:'Gemini Live selecionado.'};
     return traceVoiceProfile('Testar perfil',payload?.profile?.model,()=>jarvisTts.testProfile(payload));
   });
 

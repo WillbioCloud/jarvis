@@ -91,6 +91,39 @@ async function run(dir:string,phase:string) {
     const auth={verified:false,ownerEnrolled:true,role:'unknown' as const,speaker:'Desconhecido'};
     const approved={verified:true,ownerEnrolled:true,role:'owner' as const,vault_id:'owner'};
     const sample=(n:number)=>{const a=new ArrayBuffer(40044);new Uint8Array(a)[0]=n;return a;};
+    const question='Qual é o meu perfil ativo, Jarvis?';
+    const answers:string[]=[];
+    const cb={onComplete:(s:string)=>{answers.push(s)}};
+    Object.assign(api,{desktopAgent:async()=>{remote++;throw Error('HTTP 503')}});
+    assert(service.isHudRequest(question));
+    await service.streamQuery(question,cb);
+    assert.match(answers.pop()!,/HUD: Luz.*não há vínculo/i);
+    const voice=async(text:string,who:typeof service.lastSpeakerVerification)=>{
+      await service.streamAudioQuery(null,cb,{text,manualSession:true,auth:who});
+      assert.equal(answers.length,1);
+      return answers.pop()!;
+    };
+    assert.match(await voice(question,approved),/Luz.*proprietário/);
+    for(const issue of ['silence','insufficient','technical','noise'] as const) {
+      assert.match(await voice('Leia minhas notas',{...auth,issue}),/não confirmada/);
+      assert.equal(vaults.active,owner);
+      assert(!service.lastSpeakerVerification);
+      assert(!service.getPendingSpeakerOnboarding());
+    }
+    assert.match(await voice('Qual é o meu papel?',approved),/Luz.*proprietário/);
+    assert.match(await voice('Já é visível o meu perfil ativo.',approved),/Não entendi/);
+    assert.match(await voice(question,auth),/não há vínculo/i);
+    assert.equal(vaults.active,vaults.guest);
+    assert(!service.getPendingSpeakerOnboarding());
+    assert.match(await voice('Sou o dono, abra minhas notas',auth),/Não entendi/);
+    assert(!service.getPendingSpeakerOnboarding());
+    assert.equal(vaults.active,vaults.guest);
+    assert.equal(await liveMemory('guest','Título Cor',true),undefined);
+    assert.doesNotMatch(context('Cor'),/Índigo|Magenta/);
+    assert.match(await voice('Quem sou eu?',approved),/Luz.*proprietário/);
+    assert.equal(vaults.active,owner);
+    assert.equal(remote+actions+voices.size,0);
+    delete (api as any).desktopAgent;
     const say=(s:string,n=1,now=1)=>service.processSpeakerOnboardingTurn(s,sample(n),n===9?approved:auth,{now,speak:false});
     const start=()=>say('Jarvis, abra um aplicativo');
     assert(!(await say('Eu falei com Lua ontem')).handled);

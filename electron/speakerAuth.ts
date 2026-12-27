@@ -53,6 +53,7 @@ export interface UnknownClusterConfig {
 }
 
 export interface SpeakerVerificationResult {
+  issue?: import('./engines/liveIdentity').SignalIssue;
   vault_id?: string;
   verified: boolean;
   speaker: string;
@@ -1048,7 +1049,7 @@ export class SpeakerAuthEngine {
           }
         }
       } catch (err: any) {
-        console.warn('[SpeakerAuth] Falha na extração sherpa-onnx, amostra descartada:', err?.message || err);
+        console.warn('[SpeakerAuth] Falha na extração local. Amostra descartada.');
       }
     }
 
@@ -1436,22 +1437,17 @@ export class SpeakerAuthEngine {
     const ownerEnrolled = !!(ownerProfile && ownerProfile.centroid?.length >= 64);
 
     const pcmSamples = extractPcmSamples(wavBuffer);
+    const inconclusive=(issue:'silence'|'insufficient'|'technical'):SpeakerVerificationResult=>({
+      verified:false, issue, speaker:issue==='silence'?'Silêncio':'Inconclusivo',role:'unknown',
+      score:0,ownerEnrolled,latencyMs:Date.now()-t0,reason:'Verificação vocal inconclusiva.',
+    });
+    if (pcmSamples.length<1600) return inconclusive('insufficient');
+    if (!pcmSamples.some(v=>v!==0)) return inconclusive('silence');
     const voiceChars = estimateVoiceCharacteristics(pcmSamples);
     const embedding = await this.extractEmbedding(wavBuffer);
-    const hasEnergy = embedding.some((v) => Math.abs(v) > 1e-4);
-
-    if (!hasEnergy) {
-      return {
-        verified: false,
-        speaker: 'Silêncio',
-        role: 'unknown',
-        voiceHint: 'indefinida',
-        score: 0,
-        ownerEnrolled,
-        latencyMs: Date.now() - t0,
-        reason: 'Áudio sem dados vocais suficientes.',
-      };
-    }
+    if (!embedding.every(Number.isFinite)) return inconclusive('technical');
+    if (!embedding.some(v=>Math.abs(v)>1e-4))
+      return inconclusive(this.engineType==='spectral-signature-ts'?'insufficient':'technical');
 
     if (!ownerEnrolled && this.profiles.size === 0) {
       if (options?.skipClusterRegistration) {
@@ -1488,9 +1484,8 @@ export class SpeakerAuthEngine {
 
     for (const p of this.profiles.values()) {
       if (p.engine && p.engine !== this.engineType) continue;
-      const score = p.centroid.length === embedding.length
-        ? cosineSimilarity(embedding, p.centroid)
-        : 0;
+      if (p.centroid.length!==embedding.length) continue;
+      const score = cosineSimilarity(embedding, p.centroid);
       if (score > bestScore) {
         secondBestScore = bestScore;
         bestScore = score;
@@ -1500,6 +1495,7 @@ export class SpeakerAuthEngine {
       }
     }
 
+    if (!bestProfile) return inconclusive('technical');
     const thresholdOk = bestScore >= this.verifyThreshold && bestProfile !== null;
     const marginOk = this.profiles.size < 2 || (bestScore - Math.max(0, secondBestScore)) >= MIN_SCORE_MARGIN;
     let f0Consistent = true;

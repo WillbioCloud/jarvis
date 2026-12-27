@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { directDesktop, planDesktop } from '../../src/services/localIntent';
 import { localFiles } from '../../electron/localFiles';
-import { matchesFor, openInstalled, startCatalogApp } from '../../electron/windowsApps';
+import { matchesFor, openInstalled, openRecycleBin, startCatalogApp } from '../../electron/windowsApps';
+import { explorerDestination } from '../../electron/uiPlan';
 
 async function run() {
   const epic = {name:'Epic Games Launcher', id:'Epic',target:'Epic.exe'};
@@ -47,6 +48,32 @@ async function run() {
   fs.mkdirSync(path.resolve('scratch'),{recursive:true});
   const base = fs.mkdtempSync(path.resolve('scratch','local-spec-'));
   const root = path.join(base,'root');
+  const desktop=path.join(base,'desktop');
+  const label='Pasta Azul '+path.basename(base);
+  const target=path.join(desktop,label);
+  fs.mkdirSync(target,{recursive:true});
+  let foreground=false;
+  const launches:string[]=[];
+  const explorer=localFiles({desktop},()=>true,async dir=>{
+    launches.push(dir);
+    return foreground?'':'Janela fora de foco';
+  });
+  const spoken='Jarvis, abra a pasta '+label+' na Área de Trabalho';
+  const folder=explorerDestination(spoken);
+  assert.equal(folder,'desktop/'+label);
+  assert.deepEqual(directDesktop(spoken),{kind:'open_folder',folder});
+  assert(!(await explorer({kind:'open_folder',folder:folder!})).ok);
+  foreground=true;
+  assert(!(await explorer({kind:'open_folder',folder:'desktop/Inexistente'})).ok);
+  assert(!(await explorer({kind:'open_folder',folder:'desktop/../outra'})).ok);
+  assert((await explorer({kind:'open_folder',folder:target})).verified);
+  assert.deepEqual(launches,[target,target]);
+  assert.equal(explorerDestination('Abra a Lixeira'),'@lixeira');
+  assert.deepEqual(directDesktop('Abra a Lixeira'),{kind:'open_folder',folder:'@lixeira'});
+  assert(!explorerDestination('Esvazie a Lixeira'));
+  assert(!explorerDestination('Abra a Lixeira e depois apague tudo'));
+  assert(!(await openRecycleBin(async()=>false,async()=>'')).ok);
+  assert((await openRecycleBin(async(kind,id)=>kind==='folder' && id.startsWith('::{645FF040-'),async()=>'')).verified);
   const outside = path.join(base,'outside');
   const link = path.join(root,'junction');
   fs.mkdirSync(root);

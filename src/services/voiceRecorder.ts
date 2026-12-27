@@ -1,6 +1,9 @@
 import { backgroundReason, computePcmSegmentMetrics, type VoiceSegmentMetrics } from './orbAudioGate';
+import { openMicrophone, transcriptionAudio, enoughSpeech, MIN_VOICE_MS } from './captureInput';
+import { neuralInput } from './neuralInput';
 
 export interface VoiceRecorderCallbacks {
+  purpose?:'enrollment'|'dictation';
   onVolume?: (volume: number, frequencyBands: number[]) => void;
   onSilenceDetected?: () => void;
   onError?: (err: Error) => void;
@@ -28,7 +31,7 @@ export interface ContinuousSessionCallbacks {
     metrics?: VoiceSegmentMetrics
   ) => void;
   preview?: (buffer: ArrayBuffer) => Promise<string>;
-  onDiscard?: () => void;
+  onDiscard?: (issue?:import('../../electron/engines/liveIdentity').SignalIssue,metrics?:VoiceSegmentMetrics) => void;
   onBargeInConfirmed?: () => void;
   onBargeInRejected?: (activeDb: number, snrOverAmbientDb: number) => void;
   onCaptureStopped?: (reason: string) => void;
@@ -55,6 +58,38 @@ export class VoiceRecorder {
   private analyser: AnalyserNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
   private pcmBuffers: Float32Array[] = [];
+  private neural?:Awaited<ReturnType<typeof neuralInput>>;
+  private readonly filtered=new WeakMap<Float32Array,Float32Array>();
+  private captureBlock(input:AudioBuffer) {
+    const original=new Float32Array(input.getChannelData(0));
+    const processed=this.neural?.read(input);
+    if (processed) this.filtered.set(original,processed);
+    return original;
+  }
+  private forStt=(block:Float32Array)=>this.filtered.get(block)??block;
+  private makeBlob(samples:Float32Array[],rate:number,wav:ArrayBuffer,prefix:ArrayBuffer[]=[]) {
+    const blob=new Blob([wav],{type:'audio/wav'});
+    if (this.neural && samples.some(s=>this.filtered.has(s))) {
+      const filtered=downsampleAndEncodeWav(samples.map(this.forStt),rate);
+      let pos=44;
+      for (const part of prefix) {
+        new Uint8Array(filtered,pos,part.byteLength).set(new Uint8Array(part));
+        pos+=part.byteLength;
+      }
+      transcriptionAudio.set(blob,filtered);
+    }
+    return blob;
+  }
+
+  private async prepareInput(source:MediaStreamAudioSourceNode, epoch:number) {
+    const ctx=this.audioContext!,track=this.mediaStream!.getAudioTracks()[0];
+    const settings=await window.electronAPI?.voicePreferences?.().catch(()=>undefined);
+    if (epoch!==this.continuousEpoch || !settings?.rnnoise) return;
+    const path=await neuralInput(ctx,source,track);
+    if (epoch!==this.continuousEpoch) {path?.close();return;}
+    this.neural=path;
+    return path;
+  }
   private preRollBuffers: Float32Array[] = [];
   private animFrameId: number | null = null;
   private continuousTimerId: any = null;
@@ -64,6 +99,7 @@ export class VoiceRecorder {
   private continuousEpoch = 0;
   private hasSpoken = false;
   private peakRms = 0;
+  private purpose?:VoiceRecorderCallbacks['purpose'];
   public speechMs = 0;
   private speechRecognition: any = null;
   public lastTranscript = '';
@@ -81,16 +117,11 @@ export class VoiceRecorder {
 
   public async start(callbacks: VoiceRecorderCallbacks = {}): Promise<boolean> {
     this.cancel();
+    this.purpose=callbacks.purpose;
     const epoch = this.continuousEpoch;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: false,
-        },
-      });
+      const stream = await openMicrophone(false,()=>epoch===this.continuousEpoch);
 
       if (epoch !== this.continuousEpoch) {
         stream.getTracks().forEach(track => track.stop());
@@ -105,6 +136,8 @@ export class VoiceRecorder {
       if (epoch !== this.continuousEpoch) return false;
       const source = this.audioContext.createMediaStreamSource(this.mediaStream);
       this.sourceNode = source;
+      const neural=this.purpose==='enrollment'?undefined:await this.prepareInput(source,epoch);
+      if (epoch!==this.continuousEpoch) return false;
 
       this.analyser = this.audioContext.createAnalyser();
       this.analyser.fftSize = 1024;
@@ -116,14 +149,13 @@ export class VoiceRecorder {
       // ScriptProcessor para coletar amostras PCM brutas em tempo real
       this.pcmBuffers = [];
       const bufferSize = 4096;
-      this.scriptNode = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
+      this.scriptNode = this.audioContext.createScriptProcessor(bufferSize, neural?2:1, 1);
       this.scriptNode.onaudioprocess = (e) => {
         if (!this.isRecording) return;
-        const input = e.inputBuffer.getChannelData(0);
-        this.pcmBuffers.push(new Float32Array(input));
+        this.pcmBuffers.push(this.captureBlock(e.inputBuffer));
       };
 
-      source.connect(this.scriptNode);
+      (neural?.node??source).connect(this.scriptNode);
       // Ganho zero para manter onaudioprocess ativo sem eco nos alto-falantes
       const silentGain = this.audioContext.createGain();
       silentGain.gain.value = 0;
@@ -272,8 +304,11 @@ export class VoiceRecorder {
       this.animFrameId = null;
     }
 
-    // Se !this.hasSpoken || this.speechMs < 180, chama cleanup() e retorna null
-    if (((!this.hasSpoken || this.speechMs < 180) && !(manual && this.peakRms > 0.00056)) || this.pcmBuffers.length === 0 || !this.audioContext) {
+    // A click alone cannot supply voice for verification. Preserve dictation
+    // and enrollment's separate duration rules.
+    const short=this.purpose==='enrollment' ? (!this.hasSpoken || this.speechMs<180) && !(manual && this.peakRms>0.00056)
+      : !this.hasSpoken || !enoughSpeech(this.speechMs);
+    if (short || this.pcmBuffers.length === 0 || !this.audioContext) {
       this.cleanup();
       return null;
     }
@@ -281,6 +316,7 @@ export class VoiceRecorder {
     const inputSampleRate = this.audioContext.sampleRate || 44100;
     const wavBuffer = downsampleAndEncodeWav(this.pcmBuffers, inputSampleRate);
     this.lastWavBuffer = wavBuffer;
+    const blob=this.makeBlob(this.pcmBuffers,inputSampleRate,wavBuffer);
 
     this.cleanup();
 
@@ -289,7 +325,7 @@ export class VoiceRecorder {
       return null;
     }
 
-    return new Blob([wavBuffer], { type: 'audio/wav' });
+    return blob;
   }
 
   public cancel() {
@@ -325,13 +361,7 @@ export class VoiceRecorder {
     const myEpoch = ++this.continuousEpoch;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: false,
-        },
-      });
+      const stream = await openMicrophone(false,()=>myEpoch===this.continuousEpoch);
 
       if (myEpoch !== this.continuousEpoch) {
         stream.getTracks().forEach((t) => t.stop());
@@ -348,6 +378,8 @@ export class VoiceRecorder {
 
       const source = this.audioContext.createMediaStreamSource(this.mediaStream);
       this.sourceNode = source;
+      const neural=await this.prepareInput(source,myEpoch);
+      if (myEpoch!==this.continuousEpoch) return false;
       this.analyser = this.audioContext.createAnalyser();
       this.analyser.fftSize = 1024;
       this.analyser.smoothingTimeConstant = 0.25;
@@ -360,17 +392,12 @@ export class VoiceRecorder {
       // Limite rígido de segurança: 30s por trecho (~350 buffers) — nunca acumula indefinidamente
       const maxUtteranceBuffers = Math.ceil((30 * sampleRate) / bufferSize);
 
-      const input = stream.getAudioTracks()[0];
-      const settings = input?.getSettings?.();
-      const loopback = /stereo mix|mixagem est[eé]reo|what u hear|loopback/i.test(input?.label || '');
-      console.info('[Orb] Entrada efetiva', { loopback, defaultInput: settings?.deviceId === 'default',
-        sampleRate: settings?.sampleRate, channels: settings?.channelCount, agc: settings?.autoGainControl });
-      if (loopback) throw Error('A entrada selecionada é de reprodução. Selecione um microfone no Windows.');
 
       let lastPcmAt = performance.now();
       this.preRollBuffers = [];
       this.pcmBuffers = [];
       let inUtterance = false;
+      let sentLiveBlocks=0;
       let utteranceSpeechMs = 0;
       let speechMsAfterSpeaking = 0;
       let utteranceStartAt = 0;
@@ -396,11 +423,10 @@ export class VoiceRecorder {
         });
       }
 
-      this.scriptNode = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
+      this.scriptNode = this.audioContext.createScriptProcessor(bufferSize, neural?2:1, 1);
       this.scriptNode.onaudioprocess = (e) => {
         if (!this.isContinuousMode || myEpoch !== this.continuousEpoch) return;
-        const copy = new Float32Array(e.inputBuffer.getChannelData(0));
-        callbacks.onContinuousPcm?.(downsampleAndEncodeWav([copy],sampleRate,false).slice(44));
+        const copy = this.captureBlock(e.inputBuffer);
         receivedBlocks++;
         lastPcmAt = performance.now();
         if (inUtterance) {
@@ -413,9 +439,21 @@ export class VoiceRecorder {
             this.preRollBuffers.shift();
           }
         }
+        // Keep server VAD alive with silence. Release pre-roll once, only after
+        // sustained speech (including interruptions), then stream normally.
+        if (callbacks.onContinuousPcm) {
+          if (inUtterance && announced && enoughSpeech(utteranceSpeechMs)) {
+            while (sentLiveBlocks<this.pcmBuffers.length) {
+              const block=this.pcmBuffers[sentLiveBlocks++];
+              callbacks.onContinuousPcm(downsampleAndEncodeWav([this.forStt(block)],sampleRate,false).slice(44));
+            }
+          } else {
+            callbacks.onContinuousPcm(new ArrayBuffer(2*Math.round(copy.length*16000/sampleRate)));
+          }
+        }
       };
 
-      source.connect(this.scriptNode);
+      (neural?.node??source).connect(this.scriptNode);
       const silentGain = this.audioContext.createGain();
       silentGain.gain.value = 0;
       this.silentGainNode = silentGain;
@@ -445,6 +483,7 @@ export class VoiceRecorder {
       let previewBusy = false;
       let streamedBlocks = 0;
       let streamed: ArrayBuffer[] = [];
+      let nativePrefix:ArrayBuffer[]=[];
       let nextPreviewMs = 850;
       let preview = '';
       let soundPulseActive = false;
@@ -453,15 +492,21 @@ export class VoiceRecorder {
       let lastAmbientSourceDb = -62;
       let maxTtsOutputRmsDuringUtterance = 0;
       const MAX_SEGMENT_MS = 30000;
-      const MIN_SPEECH_NORMAL_MS = 240;
-      const MIN_SPEECH_SPEAKING_BARGE_MS = 240;
-      const MIN_SPEECH_THINKING_BARGE_MS = 260;
+      const MIN_SPEECH_NORMAL_MS = MIN_VOICE_MS;
 
       let lastTickAt = performance.now();
+      let announced=false;
+      const announceSpeech=()=>{
+        if (!announced) callbacks.onSpeechStart?.();
+        announced=true;
+      };
 
       const resetUtteranceBuffers = () => {
+        announced=false;
+        sentLiveBlocks=0;
         streamedBlocks = 0;
         streamed = [];
+        nativePrefix=[];
         utteranceId++;
         preview = '';
         nextPreviewMs = 850;
@@ -502,7 +547,6 @@ export class VoiceRecorder {
         const wasSpeaking = startedDuringSpeaking;
         const capturedStartEpoch = utteranceStartEpochMs || (endedAtEpochMs - Math.round(capturedSpeechMs));
         const capturedTtsRms = maxTtsOutputRmsDuringUtterance;
-        const minReqMs = wasSpeaking ? MIN_SPEECH_SPEAKING_BARGE_MS : MIN_SPEECH_NORMAL_MS;
         const activeRate = this.audioContext?.sampleRate || sampleRate;
         const metrics = computePcmSegmentMetrics(capturedBuffers, activeRate, {
           quietFloorDb: lastQuietFloorDb,
@@ -514,11 +558,15 @@ export class VoiceRecorder {
           ttsOutputRms: capturedTtsRms,
         });
         const segmentId = utteranceId;
+        metrics.trimmedMs=Math.round(trim*bufferSize*1000/activeRate);
+        metrics.inputRate=activeRate;
+        metrics.limitReached=this.pcmBuffers.length>=maxUtteranceBuffers || performance.now()-utteranceStartAt>=MAX_SEGMENT_MS;
         const prefix = streamed;
+        const originalPrefix=nativePrefix;
         resetUtteranceBuffers();
         this.preRollBuffers = [];
 
-        if (capturedSpeechMs < minReqMs || capturedBuffers.length === 0 || !this.audioContext) {
+        if (!enoughSpeech(capturedSpeechMs) || capturedBuffers.length === 0 || !this.audioContext) {
           trace('vad_rejected', { utteranceId: segmentId });
           if (
             !wasSpeaking &&
@@ -529,16 +577,16 @@ export class VoiceRecorder {
             ambientDbWindow.push(metrics.activeDb);
             if (ambientDbWindow.length > 125) ambientDbWindow.shift();
           }
-          callbacks.onDiscard?.();
+          callbacks.onDiscard?.(!this.audioContext?'technical':metrics.rawPeak===0?'silence':'insufficient',metrics);
           return;
         }
         const wavBuffer = downsampleAndEncodeWav(capturedBuffers, activeRate);
         // The normalizer uses the peak of each batch. Keep the exact PCM sent
         // during capture in the WAV that goes through the existing speaker check.
         let pos = 44;
-        for (const part of prefix) {
+        for (const part of originalPrefix) {
           if (pos + part.byteLength > wavBuffer.byteLength) {
-            callbacks.onDiscard?.();
+            callbacks.onDiscard?.('technical',metrics);
             return;
           }
           new Uint8Array(wavBuffer,pos,part.byteLength).set(new Uint8Array(part));
@@ -547,10 +595,10 @@ export class VoiceRecorder {
         // Rejeita segmentos muito curtos (< ~0.4s WAV 16kHz = 12844 bytes)
         if (wavBuffer.byteLength < 12800) {
           trace('short_wav', { utteranceId: segmentId });
-          callbacks.onDiscard?.();
+          callbacks.onDiscard?.('insufficient',metrics);
           return;
         }
-        const blob = new Blob([wavBuffer], { type: 'audio/wav' });
+        const blob = this.makeBlob(capturedBuffers,activeRate,wavBuffer,prefix);
         trace('wav', { utteranceId: segmentId, audioMs: Math.round((blob.size - 44) / 32) });
         callbacks.onSegmentReady(blob, Math.round(capturedSpeechMs), wasBargeIn, speechEnd, metrics);
       };
@@ -595,7 +643,7 @@ export class VoiceRecorder {
           }
         }
         if (liveTrack?.muted || now - lastPcmAt > Math.max(250, 2000 * bufferSize / sampleRate)) {
-          if (inUtterance) callbacks.onDiscard?.();
+          if (inUtterance) callbacks.onDiscard?.('technical');
           resetUtteranceBuffers();
           this.preRollBuffers = [];
           lastTickAt = now;
@@ -734,7 +782,7 @@ export class VoiceRecorder {
             trace('start', { preRollBlocks: this.pcmBuffers.length });
             this.preRollBuffers = [];
             if (!busy.speaking && !busy.thinking) {
-              callbacks.onSpeechStart?.();
+              announceSpeech();
             }
           }
 
@@ -745,20 +793,17 @@ export class VoiceRecorder {
           if (inUtterance && startedDuringSpeaking && !busy.speaking && speechMsAfterSpeaking >= MIN_SPEECH_NORMAL_MS) {
             startedDuringSpeaking = false;
             trace('promoted_post_tts', { speechMsAfterSpeaking: Math.round(speechMsAfterSpeaking) });
-            callbacks.onSpeechStart?.();
+            announceSpeech();
           }
 
           // Confirmação de barge-in durante thinking ou speaking após fala humana sustentada de primeiro plano
           if (inUtterance && !bargeInTriggeredForUtterance && (busy.speaking || busy.thinking)) {
-            const bargeThresholdMs = busy.speaking
-              ? MIN_SPEECH_SPEAKING_BARGE_MS
-              : MIN_SPEECH_THINKING_BARGE_MS;
-            if (utteranceSpeechMs >= bargeThresholdMs) {
+            if (enoughSpeech(utteranceSpeechMs)) {
               const meetsSpeakingGuard = !busy.speaking || (db >= Math.max(bargeBaseDb, ttsGuardDb));
               if (meetsSpeakingGuard && foreground()) {
                 bargeInTriggeredForUtterance = true;
                 callbacks.onBargeInConfirmed?.();
-                callbacks.onSpeechStart?.();
+                announceSpeech();
               } else {
                 callbacks.onBargeInRejected?.(Math.round(db * 10) / 10, Math.round((db - ambientSourceDb) * 10) / 10);
               }
@@ -778,11 +823,14 @@ export class VoiceRecorder {
           const maxSilenceForPreview = preview ? 320 : 650;
           if (callbacks.streaming?.()) {
             // Include the pre-roll once. Never send the trailing silence removed at flush.
-            if (callbacks.onSpeechPcm && utteranceSpeechMs >= MIN_SPEECH_NORMAL_MS &&
+            if (callbacks.onSpeechPcm && enoughSpeech(utteranceSpeechMs) &&
                 (!startedDuringSpeaking || bargeInTriggeredForUtterance) &&
                 (speechBlock - streamedBlocks) * bufferSize >= sampleRate * 0.16 &&
                 (streamedBlocks > 0 || foreground())) {
-              const part = downsampleAndEncodeWav(this.pcmBuffers.slice(streamedBlocks,speechBlock),sampleRate).slice(44);
+              const batch=this.pcmBuffers.slice(streamedBlocks,speechBlock);
+              const native=downsampleAndEncodeWav(batch,sampleRate).slice(44);
+              nativePrefix.push(native);
+              const part=neural?downsampleAndEncodeWav(batch.map(this.forStt),sampleRate).slice(44):native;
               streamedBlocks = speechBlock;
               streamed.push(part);
               callbacks.onSpeechPcm(part);
@@ -796,7 +844,7 @@ export class VoiceRecorder {
             nextPreviewMs = totalElapsed + 850;
             if (foreground()) {
               previewBusy = true;
-              void callbacks.preview(downsampleAndEncodeWav(buffers, sampleRate)).then(text => {
+              void callbacks.preview(downsampleAndEncodeWav(buffers.map(this.forStt), sampleRate)).then(text => {
                 if (myEpoch !== this.continuousEpoch || id !== utteranceId || !text.trim()) return;
                 preview = text.trim();
               }).catch(() => { /* A confirmação usa o WAV completo. */ }).finally(() => { previewBusy = false; });
@@ -807,8 +855,13 @@ export class VoiceRecorder {
             flushUtterance();
           } else if (utteranceSpeechMs < MIN_SPEECH_NORMAL_MS && silenceElapsed >= 900) {
             trace('brief_noise');
+            const brief=computePcmSegmentMetrics(this.pcmBuffers,sampleRate,{
+              quietFloorDb:lastQuietFloorDb,ambientSourceDb:lastAmbientSourceDb,
+              speechMs:utteranceSpeechMs,startedAtEpochMs:utteranceStartEpochMs,
+              endedAtEpochMs:Date.now(),startedDuringTts:startedDuringSpeaking,
+            });
             resetUtteranceBuffers();
-            callbacks.onDiscard?.();
+            callbacks.onDiscard?.(brief.rawPeak===0?'silence':'noise',brief);
           }
         }
 
@@ -848,6 +901,8 @@ export class VoiceRecorder {
   }
 
   private cleanup() {
+    this.neural?.close();
+    this.neural=undefined;
     if (this.speechRecognition) {
       try { this.speechRecognition.stop(); } catch {}
       this.speechRecognition = null;

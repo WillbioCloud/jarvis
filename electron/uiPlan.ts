@@ -46,6 +46,21 @@ const ops:Record<UiStep['op'],RegExp> = {
 function parts(raw:string) {
   return raw.trim().replace(/[.!?]+$/,'').split(/\s*(?:,?\s+e\s+|,\s*|;\s*)(?:depois\s+|em seguida\s+)?(?=(?:minimiz|ativ|foqu|traga|rol|desça|suba|cliq|clic|aperte|acion|pression|digit|preench|selecion|fech|localiz|aponte|mostre|escrev))/i);
 }
+// Only a single, literal Explorer destination. No shell expression, search
+// result, model argument or text from the screen can supply the target.
+export function explorerDestination(raw:string) {
+  const target=raw.trim().replace(/[.!?]+$/,'').replace(/,?\s+por favor$/i,'')
+    .match(/^(?:jarvis[, ]+)?(?:por favor[, ]+)?(?:pode(?:ria)? )?(?:abr[ae]|abrir|acesse|acessar)\s+(?:[ao] )?(.+)$/i)?.[1];
+  if (!target || /(?:[,;]|\s+e\s+(?:depois|abr\w*|exclu\w*|apag\w*|execut\w*|esvazi\w*)\b)/i.test(target)) return;
+  if (/^(?:lixeira(?: do windows)?|recycle bin)$/i.test(target)) return '@lixeira';
+  const folder=target.replace(/^(?:pasta|diret[oó]rio) (?:chamad[ao] |de nome |d[ao] )?/i,'');
+  const specific=folder.match(/^(.+?) (?:n[ao]|d[ao]|em) (?:minha |meu )?(?:[aá]rea de trabalho|desktop)$/i);
+  if (specific && folder!==target) {
+    const name=specific[1].replace(/^[“"']|[”"']$/g,'').trim();
+    if (name && !/[\\/:]/.test(name)) return 'desktop/'+name;
+  }
+  if (/^(?:desktop|downloads|documentos|[aá]rea de trabalho|[a-z]:[\\/].+)$/i.test(folder)) return folder;
+}
 export function destination(raw:string){
   const body=raw.trim().replace(/[.!?]+$/,'').replace(/,?\s+(?:para mim|pra mim|por favor)$/i,'');
   const m=body.match(/^(?:jarvis[, ]+)?(?:por favor[, ]+)?(?:pode(?:ria)? )?(?:abr[ae]|abrir|entre|entrar|acesse?|visite|ir|v[aá]|navegue|mostre|selecione|mude)\s+(?:(?:para|em)\s+)?(?:(?:n?[oa]s?|uma?)\s+)?(configura[cç][oõ]es|ajustes|prefer[eê]ncias|aba|guia|perfil|p[aá]gina|site|se[cç][aã]o|menu)\b(.*)$/i);

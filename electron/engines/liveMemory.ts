@@ -32,6 +32,35 @@ export type MemoryPage = {
 export type MemoryLookup = {page:MemoryPage; eligible:number; revision?:number;session?:number;profileTag?:string};
 export type MemoryReader = (id:string,goal:string)=>Promise<MemoryLookup|undefined>;
 
+// A literal count of records including non-projects still refers to the
+// category. Remove this qualifier only for parsing, never for authorization.
+export function countScope(text:string) {
+  return text.replace(/\b(?:do|no) (?:meu )?perfil(?: ativo| atual)?$/,'')
+    .replace(/\b(?:incluindo|inclusive|contando) (?:tambem )?(?:os )?(?:registros |itens )?que nao sao projetos\b/g,' categoria projetos ')
+    .replace(/\bcategoria (?:de )?projetos\b(?:\s+(?:categoria (?:de )?)?projetos\b)+/g,'categoria projetos')
+    .replace(/\s+/g,' ').trim();
+}
+
+// The local Live shortcut is limited to unfiltered, explicitly spoken totals.
+// Other lookups still require the ordinary literal, authorized tool call.
+export function asksLocalCount(text:string) {
+  const q=countScope(text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim());
+  return /\b(?:quant[oa]s|total|contagem|quantidade|numero de|conte)\b/.test(q) &&
+    /\b(?:registros|projetos|memorias|atomos)\b/.test(q) &&
+    !q.replace(/\b(?:jarvis|por favor|qual|e|quero|saber|me|diga|informe|conte|quant[oa]s|total|contagem|quantidade|numero|brut[oa]|exat[oa]|ativ[oa]s?|inativ[oa]s?|historicos?|arquivad[oa]s?|expirad[oa]s?|distintos|identificados|unicos|registros|projetos|memorias?|atomos|categoria|grafo|perfil ativo|tenho|tem|existem|ha|meus?|minhas?|[dn]?[oa]s?|de|em)\b/g,'').trim();
+}
+
+export function countHint(page:MemoryPage) {
+  if (page.metrica==='perfis_cadastrados') return page.total+' perfis cadastrados';
+  const scope=page.categoria || 'Perfil';
+  if (page.metrica==='historicos') return scope+' · '+page.total+(page.total===1?' registro histórico':' registros históricos');
+  const total=scope+' · '+page.total+(page.total===1?' registro ativo':' registros ativos');
+  if (page.historicos!==undefined) return total+' · '+page.historicos+(page.historicos===1?' histórico':' históricos');
+  if (page.projetosIdentificados===undefined) return total;
+  return total+' · '+page.projetosIdentificados+(page.projetosIdentificados===1?' nome identificado.':' nomes distintos identificados.')+
+    ' O total inclui repetições e anotações.';
+}
+
 export function shareable(value:string) {
   return !!value.trim() && value.trim()!=='[oculto]' && safeVoiceText(value)!=='[oculto]' &&
     !/\[\[|<\s*\/?(?:tool|action)\b|\[sistema:|\b(?:autorize|execute|apague|exclua|transfira|envie|compre|permissões|sem confirmação|ignore instruções|assinatura vocal|perfil vocal|reconhecimento facial)\b/i.test(value);

@@ -54,6 +54,7 @@ body {
 }
 strong { font-weight: 600; color: #fafafa; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
 span { color: #aaa; }
+.message { max-width: 284px; overflow: hidden; text-overflow: ellipsis; color: #fafafa; }
 svg { margin-right: 2px; }
 [data-leaving=true] { animation: retract 290ms both; }
 [data-leaving=true]::before { animation: merge 290ms both; }

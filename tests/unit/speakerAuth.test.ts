@@ -111,6 +111,10 @@ async function runSpeakerAuthTests() {
     // 4. Ciclo de Vida do Motor (Engine), Cadastro e Verificação
     console.log('[4] Motor SpeakerAuth: Enrollment e Verification');
     const engine = new SpeakerAuthEngine(tmpDir);
+    const silent=Buffer.from(wavSenhorA);
+    silent.fill(0,44);
+    assert((await engine.verifySpeaker(silent)).issue==='silence','Silêncio não identifica visitante');
+    assert((await engine.verifySpeaker(createSyntheticWav(150,50))).issue==='insufficient','Trecho curto é inconclusivo');
 
     // Modo bootstrap (antes do cadastro)
     const statusBefore = engine.getVoiceStatus();

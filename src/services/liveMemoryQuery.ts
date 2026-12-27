@@ -13,7 +13,7 @@ export async function queryLiveAtoms(source:MemoryAtom[]|MemoryInventory,profile
   const {q,pagina,id,title,category,profiles,projects,historical,both,unknown,inventory,count,style}=parseMemoryQuery(query);
   const {version}=snapshot;
   const audit={revision:version.revision,session:version.session,profileTag:version.auditId};
-  const exact=title ?? (!category && !id && snapshot.atoms.some(a=>titleKey(titleOf(a))===titleKey(q)) ? q : undefined);
+  const exact=title ?? (!count && !inventory && !category && !id && snapshot.atoms.some(a=>titleKey(titleOf(a))===titleKey(q)) ? q : undefined);
   const stats=selectInventory(snapshot,{category:category??'all',projects,
     list:false,profiles,historical,both,title:exact,id});
   const blocked=unknown || !q || snapshot.version.profile!==profile || profile==='guest';

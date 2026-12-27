@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { voiceRecorder } from '../services/voiceRecorder';
+import { transcriptionAudio } from '../services/captureInput';
 import { wakeWordService } from '../services/wakeWordService';
 import { orbSessionController } from '../services/orbSessionController';
 import { observeEngine } from '../services/hudControl';
@@ -56,7 +57,7 @@ export function useHudDictation(append: (text: string) => void, notify: (text: s
         const buffer = await audio.arrayBuffer();
         if (!active()) return;
         const result = await window.electronAPI?.transcribeAudio(buffer, 'active', {
-          id: profile.vault_id, words: [], localOnly: true, skipSpeakerAuth: true,
+          id: profile.vault_id, words: [], localOnly: true, skipSpeakerAuth: true, filteredStt:transcriptionAudio.get(audio),
         });
         if (!active()) return;
         if (!result?.success) throw Error();
@@ -77,7 +78,7 @@ export function useHudDictation(append: (text: string) => void, notify: (text: s
     wakeWordService.setManualSessionActive(true);
     setPhase('recording');
     try {
-      if (!await voiceRecorder.start({ onNoSpeech: finish, onSilenceDetected: finish, onError: fail })) fail();
+      if (!await voiceRecorder.start({ purpose:'dictation',onNoSpeech: finish, onSilenceDetected: finish, onError: fail })) fail();
     } catch { fail(); }
   };
   return { phase, toggle, cancel, isActive: () => current.current !== null };

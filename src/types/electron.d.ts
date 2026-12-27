@@ -148,14 +148,14 @@ export interface ElectronAPI {
   cancelOrbTts?: (id:string)=>void;
   orbTrace?: (id:string,stage:string,value?:string)=>void;
   orbSttPcm?: (id:string, profile:string, pcm:ArrayBuffer, first:boolean)=>void;
-  openGeminiConversation?:(id:string,profile:string,hasMemory:boolean)=>Promise<boolean>;
+  openGeminiConversation?:(id:string,profile:string,hasMemory:boolean,activeName:string)=>Promise<boolean>;
   geminiInput?:(id:string,op:'begin'|'pcm'|'end'|'stop',buffer?:ArrayBuffer)=>void;
   onGeminiEvent?:(cb:(id:string,event:import('../../electron/engines/geminiConversation').LiveNotice)=>void)=>()=>void;
   onOrbSttPreview?: (cb:(id:string,text:string)=>void)=>()=>void;
   transcribeAudio: (
     buffer: ArrayBuffer,
     mode?: 'active' | 'ambient',
-    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?:string }
+    hints?: { id: string; words: string[]; localOnly?: boolean; skipSpeakerAuth?: boolean; passiveSpeakerCheck?: boolean; streamId?:string; filteredStt?:ArrayBuffer }
   ) => Promise<{
     success: boolean;
     text?: string;
@@ -166,6 +166,7 @@ export interface ElectronAPI {
     localWhisperUnavailable?: boolean;
     error?: string;
     speakerVerification?: {
+      issue?: import('../../electron/engines/liveIdentity').SignalIssue;
       vault_id?: string;
       verified: boolean;
       speaker: string;
@@ -244,7 +245,7 @@ export interface ElectronAPI {
   voicePreferences?: () => Promise<import('../../electron/voicePreferences').VoiceSettings & {engineStt?:boolean;live?:boolean;geminiLive?:boolean;streamingTts?:boolean;streamingStt?:boolean}>;
   saveVoicePreferences?: (patch: Partial<import('../../electron/voicePreferences').VoicePreferences>) =>
     Promise<import('../../electron/voicePreferences').VoiceSettings>;
-  voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; vault_id?:string; role?:'owner'|'guest'|'family'|'unknown'; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
+  voiceVerify?: (wavBuffer: ArrayBuffer) => Promise<{ verified: boolean; issue?:import('../../electron/engines/liveIdentity').SignalIssue; vault_id?:string; role?:'owner'|'guest'|'family'|'unknown'; speaker: string; score: number; ownerEnrolled: boolean; latencyMs: number; reason?: string }>;
   localAction?: (action: import('../../electron/localTypes').LocalAction | {kind:'review'|'cancel'|'send'}) =>
     Promise<Pick<import('../../electron/localTypes').LocalResult, 'ok'|'message'|'verified'|'notFound'> | null>;
   dismissLocal?: () => void;
